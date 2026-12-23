@@ -631,3 +631,18 @@ fn scrolling_does_not_depend_on_an_older_screen() {
     let out = r.hand.scroll(-0.5).unwrap();
     assert!(out.starts_with("ok:"), "{out}");
 }
+
+#[test]
+fn a_key_after_a_fill_needs_the_keyboard_in_that_field() {
+    for (focused, runs) in [(false, false), (true, true)] {
+        let mut r = rig_mode(true, |_| (), Consent::NoAsk);
+        {
+            let mut tree = r.fake.tree.borrow_mut();
+            let field = &mut tree[0].children[0];
+            (field.value, field.focused) = (Some("cats".into()), focused);
+        }
+        let out = act(&mut r, &["fill \"Search\" \"cats\"", "press Return"]).unwrap();
+        assert_eq!(out.contains("ok: press Return"), runs, "{out}");
+        assert_eq!(out.contains("keyboard is not in"), !runs, "{out}");
+    }
+}

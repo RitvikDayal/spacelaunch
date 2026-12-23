@@ -308,6 +308,8 @@ pub struct Hand {
     typed: String,
     /// Nothing but waiting came after the last typing.
     just_typed: bool,
+    /// That was put in a field directly, which does not need the keyboard.
+    just_filled: bool,
     count: u64,
     /// The last lines that worked, as `outcome` writes them.
     worked: VecDeque<String>,
@@ -339,6 +341,7 @@ impl Hand {
             in_text: false,
             typed: String::new(),
             just_typed: false,
+            just_filled: false,
             count: 0,
             worked: VecDeque::new(),
         })
@@ -667,6 +670,9 @@ impl Hand {
     }
 
     fn run(&mut self, raw: &str, line: &Line, cmd: &Command) -> Result<(), String> {
+        if self.just_filled && matches!(line, Line::Press { .. }) {
+            self.has_keyboard()?;
+        }
         let seen = self.seen.as_ref().ok_or("look first")?;
         link::tell(State::Acting, &shorten(&seen.saying(line)), seen.on_screen(line));
         self.count += 1;
@@ -688,10 +694,10 @@ impl Hand {
                 self.client.results.clear();
                 if result.ok {
                     self.note_typed(line, cmd);
-                    self.just_typed = match line {
-                        Line::Wait { .. } => self.just_typed,
-                        _ => matches!(line, Line::Type { .. } | Line::TypeElement { .. }),
-                    };
+                    if !matches!(line, Line::Wait { .. }) {
+                        self.just_filled = matches!(line, Line::TypeElement { .. });
+                        self.just_typed = self.just_filled || matches!(line, Line::Type { .. });
+                    }
                 }
                 return if result.ok {
                     Ok(())
@@ -701,6 +707,25 @@ impl Hand {
             }
         }
         Err("timed out".into())
+    }
+
+    /// Err when a key would miss the field that was just filled: the app takes
+    /// such a key and does nothing.
+    fn has_keyboard(&mut self) -> Result<(), String> {
+        let typed = self.typed.clone();
+        for _ in 0..5 {
+            let now = self.view()?;
+            let held = now.holding(&typed);
+            if held.is_empty() || held.iter().any(|e| e.focused) {
+                return Ok(());
+            }
+            std::thread::sleep(SETTLE);
+        }
+        Err(
+            "the text is in the field, but the keyboard is not in it, so the key would do nothing. \
+             Press a button or a suggestion instead, or ask the user to click the field"
+                .into(),
+        )
     }
 
     /// What must stay the same while the user decides about a key or a drag.
@@ -950,6 +975,9 @@ fn explain(code: &str) -> String {
     match code {
         "secure_field" => "that is a password field, or the focus could not be read; the user must type there".into(),
         "stale_target" => "that control changed or is gone; look again".into(),
+        "key_behind" => "this app ignores keys while another window is in front of it. Press a button or a \
+                         suggestion instead, or ask the user to bring the app to the front"
+            .into(),
         "off_target_window" => "that point or field is outside the app or covered by another window".into(),
         other => other.into(),
     }

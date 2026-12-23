@@ -37,7 +37,9 @@ use windows::Win32::UI::Accessibility::{
     UIA_ProcessIdPropertyId, UIA_ScrollPatternId, UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId,
     UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
-use windows::Win32::UI::WindowsAndMessaging::{SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETTEXTLENGTH};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETTEXTLENGTH,
+};
 use windows::core::{BSTR, Interface};
 
 // The pure module's ids are the SDK's: checked when this compiles for Windows.
@@ -380,6 +382,18 @@ unsafe fn perform(live: &IUIAutomationElement, act: &UiaAct) -> windows::core::R
     }
 }
 
+/// Setting a value leaves the keyboard where it was, so a Return after it
+/// would miss the field. Only while the app is in front: focusing would bring
+/// it there. A field that refuses is found out before the next key.
+fn take_keyboard(live: &IUIAutomationElement, target: TargetBinding) {
+    // SAFETY: a plain query, and a call on a live element of the target.
+    unsafe {
+        if probe::owner_of(GetForegroundWindow()).0 == target.pid {
+            let _ = live.SetFocus();
+        }
+    }
+}
+
 fn map_rects(e: &mut UiaElement, region: [f64; 4], frame: [u32; 2]) {
     let r = e.rect;
     e.rect = uia::frame_rect([r[0] as f64, r[1] as f64, r[2] as f64, r[3] as f64], region, frame);
@@ -466,6 +480,7 @@ impl Accessibility for WinAx {
             && let Some(h) = edit_window(&live, target)
         {
             type_into(h, text, matches!(action, AxAction::Replace(_)))?;
+            take_keyboard(&live, target);
             return Ok("ax-insert");
         }
         if matches!(act, UiaAct::Invoke | UiaAct::DefaultAction)
@@ -475,6 +490,9 @@ impl Accessibility for WinAx {
         }
         // SAFETY: a live element of the bound target.
         unsafe { perform(&live, &act) }.map_err(err("act"))?;
+        if matches!(act, UiaAct::SetValue(_)) {
+            take_keyboard(&live, target);
+        }
         Ok(act.via())
     }
 }
@@ -646,7 +664,21 @@ impl AtPoint {
                 return Ok(None);
             };
             p.SetScrollPercent(h, v).map_err(err("scroll"))?;
-            Ok(Some("ax-value"))
+            // A page under an open box takes the call and stays where it is.
+            let at = || (p.CurrentHorizontalScrollPercent(), p.CurrentVerticalScrollPercent());
+            let moved = |to: f64, from: f64, now: windows::core::Result<f64>| {
+                to == surface::NO_SCROLL || (to - from).abs() < 0.5 || now.is_ok_and(|n| (n - from).abs() > 0.01)
+            };
+            for _ in 0..10 {
+                let (x, y) = at();
+                if moved(h, horizontal.percent, x) && moved(v, vertical.percent, y) {
+                    return Ok(Some("ax-value"));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(surface::refused(
+                "it did not scroll; something open in the app may hold it",
+            ))
         }
     }
 }
