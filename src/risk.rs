@@ -64,6 +64,9 @@ pub fn takes_text(el: &AxElement) -> bool {
     matches!(el.role.as_str(), "field" | "document" | "combobox" | "terminal")
 }
 
+/// The reason for a word from `always_ask`, which asks in every mode.
+pub const OWN_WORD: &str = "your settings say to ask about it";
+
 /// Why using this control needs a yes, or None. Words the list cannot judge,
 /// in another script or with accents, ask: that also covers lookalike letters.
 pub fn reason(el: &AxElement) -> Option<String> {
@@ -71,13 +74,15 @@ pub fn reason(el: &AxElement) -> Option<String> {
     if names.is_empty() && !takes_text(el) {
         return Some("the control has no name".into());
     }
-    for n in &names {
-        if ALWAYS_ASK
+    let own = |n: &&str| {
+        ALWAYS_ASK
             .get()
             .is_some_and(|words| words.iter().any(|w| n.to_lowercase().contains(w)))
-        {
-            return Some("your settings say to ask about it".into());
-        }
+    };
+    if names.iter().any(own) {
+        return Some(OWN_WORD.into());
+    }
+    for n in &names {
         if RISKY.is_match(&CAMEL.replace_all(n, "$1 $2").replace('_', " ")) {
             return Some("its name suggests an action that may be hard to undo".into());
         }

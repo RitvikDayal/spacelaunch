@@ -7,6 +7,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::agent::Model;
+use crate::hand::Consent;
 
 pub enum Agent {
     /// The AI's own app, started in this terminal with the request.
@@ -20,6 +21,7 @@ pub struct Config {
     agents: Vec<(String, Value)>,
     pub always_ask: Vec<String>,
     pub never_apps: Vec<String>,
+    pub mode: Consent,
 }
 
 /// AIs that work without a settings file once their app or key is there.
@@ -79,7 +81,7 @@ fn words(v: &Value, key: &str) -> Result<Vec<String>, String> {
 /// would be worse than not starting.
 fn parse(text: &str) -> Result<Config, String> {
     let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
-    let known_keys = ["default", "agents", "always_ask", "never_apps"];
+    let known_keys = ["default", "agents", "always_ask", "never_apps", "mode"];
     let top = v.as_object().ok_or("the settings must be an object")?;
     if let Some(k) = top.keys().find(|k| !known_keys.contains(&k.as_str())) {
         return Err(format!("unknown setting {k:?}; there is {}", known_keys.join(", ")));
@@ -106,7 +108,17 @@ fn parse(text: &str) -> Result<Config, String> {
     if !agents.iter().any(|(n, _)| *n == default) {
         return Err(format!("\"default\" names {default:?}, which is not an agent"));
     }
+    let mode = match &v["mode"] {
+        Value::Null => Consent::Ask,
+        m => match m.as_str() {
+            Some("ask") => Consent::Ask,
+            Some("no-ask") => Consent::NoAsk,
+            Some("dry-run") => Consent::DryRun,
+            _ => return Err("\"mode\" must be \"ask\", \"no-ask\" or \"dry-run\"".into()),
+        },
+    };
     Ok(Config {
+        mode,
         default,
         agents,
         always_ask: words(&v["always_ask"], "always_ask")?,
@@ -251,6 +263,12 @@ mod tests {
     }
 
     #[test]
+    fn asking_is_the_default() {
+        assert_eq!(parse("{}").unwrap().mode, Consent::Ask);
+        assert_eq!(parse(r#"{"mode":"no-ask"}"#).unwrap().mode, Consent::NoAsk);
+    }
+
+    #[test]
     fn the_longer_name_wins() {
         let c = parse(r#"{"agents":{"qwen":{"run":["x"]},"qwen-local":{"run":["x"]}}}"#).unwrap();
         assert_eq!(c.pick("use qwen-local to read this").unwrap().0, "qwen-local");
@@ -268,6 +286,8 @@ mod tests {
             r#"{"agents":{"a":{"url":"http://x"}}}"#,
             r#"{"agents":{"a":{"run":["x"],"key":"sk-1"}}}"#,
             r#"{"default":5}"#,
+            r#"{"mode":"yolo"}"#,
+            r#"{"mode":true}"#,
             r#"{"agents":{"a":{"url":"http://x","model":"m","key_env":5}}}"#,
             "[]",
         ] {

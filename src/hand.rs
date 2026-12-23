@@ -30,6 +30,17 @@ const LINE_TIMEOUT: Duration = Duration::from_secs(10);
 const BATCH: Duration = Duration::from_secs(8);
 const SETTLE: Duration = Duration::from_millis(150);
 
+/// How the user wants to be asked. Set by the user only, never by the AI.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Consent {
+    #[default]
+    Ask,
+    /// No questions, except for the user's own `always_ask` words.
+    NoAsk,
+    /// Say what would happen; send nothing.
+    DryRun,
+}
+
 pub type Ask = Box<dyn FnMut(&str) -> bool>;
 
 #[derive(Default)]
@@ -129,6 +140,7 @@ pub struct Hand {
     client: Client<Wire>,
     wire: Wire,
     ask: Ask,
+    consent: Consent,
     rules: Rules,
     /// What the AI last saw: its coordinates and #N refer to this.
     seen: Option<View>,
@@ -140,7 +152,7 @@ pub struct Hand {
 }
 
 impl Hand {
-    pub fn new(app: &str, opened: Opened, ask: Ask) -> Result<Hand, String> {
+    pub fn new(app: &str, opened: Opened, ask: Ask, consent: Consent) -> Result<Hand, String> {
         let display =
             display_of(opened.backends.capture.as_ref(), opened.target).ok_or("the app has no visible window")?;
         let mut cfg = ClientConfig::new("spacelaunch");
@@ -159,6 +171,7 @@ impl Hand {
             client,
             wire,
             ask,
+            consent,
             rules: Rules::new(Platform::host()),
             seen: None,
             in_text: false,
@@ -240,6 +253,9 @@ impl Hand {
             let cmd = gate_command(&line).map_err(|e| format!("{r:?}: {e}. Nothing was run"))?;
             parsed.push((r, line, cmd));
         }
+        if self.consent == Consent::DryRun {
+            return Ok(self.rehearse(parsed));
+        }
         let mut out = String::new();
         let started = Instant::now();
         for (r, line, cmd) in parsed {
@@ -264,6 +280,38 @@ impl Hand {
         }
         std::thread::sleep(SETTLE);
         Ok(out)
+    }
+
+    /// What these lines would do. Nothing is sent, so all are judged on the
+    /// screen as it is now.
+    fn rehearse(&mut self, lines: Vec<(&String, Line, Command)>) -> String {
+        let mut out = String::from("DRY RUN: nothing was sent to the app.\n");
+        for (raw, line, cmd) in lines {
+            match self.needs_yes(&line, &cmd) {
+                Ok(None) => out += &format!("would run: {raw}\n"),
+                Ok(Some((what, why))) => out += &format!("would ask first: {}: {why}\n", shorten(&what)),
+                Err(e) => {
+                    out += &format!("would fail: {raw}: {e}\n");
+                    break;
+                }
+            }
+            self.note_typed(&line, &cmd);
+        }
+        out
+    }
+
+    /// Keep what was typed since the last Return, for the shell-text rule.
+    fn note_typed(&mut self, line: &Line, cmd: &Command) {
+        match line {
+            Line::Type { text } | Line::TypeElement { text, .. } => self.typed.push_str(text),
+            Line::Press { .. } => match cmd.keys.as_deref() {
+                Some([k]) if k == "return" => self.typed.clear(),
+                Some([k]) if k == "space" => self.typed.push(' '),
+                Some([k]) if k.chars().count() == 1 => self.typed.push_str(k),
+                _ => {}
+            },
+            _ => {}
+        }
     }
 
     /// How often the app's fields show the text a line types; None when it
@@ -293,7 +341,9 @@ impl Hand {
 
     fn run(&mut self, raw: &str, line: &Line, cmd: &Command) -> Result<(), String> {
         self.check_stop()?;
-        if let Some((what, why)) = self.needs_yes(line, cmd)? {
+        let question = self.needs_yes(line, cmd)?;
+        let asks = |why: &str| self.consent == Consent::Ask || why == risk::OWN_WORD;
+        if let Some((what, why)) = question.filter(|(_, why)| asks(why)) {
             let before = self.view()?.outline();
             let question = format!(
                 "The AI wants to {} in {:?}.\n\nAsking because {why}.\n\nAllow it?",
@@ -332,16 +382,7 @@ impl Hand {
             if let Some(result) = done.into_iter().find(|r| r.cmd_id == id) {
                 self.client.results.clear();
                 if result.ok {
-                    match line {
-                        Line::Type { text } | Line::TypeElement { text, .. } => self.typed.push_str(text),
-                        Line::Press { .. } => match cmd.keys.as_deref() {
-                            Some([k]) if k == "return" => self.typed.clear(),
-                            Some([k]) if k == "space" => self.typed.push(' '),
-                            Some([k]) if k.chars().count() == 1 => self.typed.push_str(k),
-                            _ => {}
-                        },
-                        _ => {}
-                    }
+                    self.note_typed(line, cmd);
                 }
                 return if result.ok {
                     Ok(())
@@ -434,7 +475,12 @@ impl Hand {
                     std::ptr::eq(**el, *inner) || !risk::takes_text(el) && !risk::names(el).is_empty()
                 };
                 let on = format!("{what}, on");
-                if let Some(risky) = under.iter().filter(judged).find(|el| risk::reason(el).is_some()) {
+                if let Some(risky) = under
+                    .iter()
+                    .filter(judged)
+                    .filter(|el| risk::reason(el).is_some())
+                    .max_by_key(|el| risk::reason(el).as_deref() == Some(risk::OWN_WORD))
+                {
                     let was = seen.at(x, y);
                     let same = was.iter().any(|e| {
                         risk::describe(e) == risk::describe(risky)

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use freefall_client_core::privacy::is_password_manager;
 
-use crate::hand::{Hand, Look, MAX_LINES};
+use crate::hand::{Consent, Hand, Look, MAX_LINES};
 use crate::platform;
 
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -67,15 +67,17 @@ fn shown(look: Look, images: bool) -> Vec<Value> {
 pub struct Session {
     /// Apps the settings rule out.
     never: Vec<String>,
+    consent: Consent,
     hand: Option<Hand>,
     /// Apps the user said no to, and when.
     refused: Vec<(String, Instant)>,
 }
 
 impl Session {
-    pub fn new(never: Vec<String>) -> Session {
+    pub fn new(never: Vec<String>, consent: Consent) -> Session {
         Session {
             never,
+            consent,
             ..Default::default()
         }
     }
@@ -131,7 +133,7 @@ pub fn call(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
                 "Let the AI see and use {app:?}{also}?\n\nScreenshots of its windows go to the AI app you are using and its model, which can then click and type in it.\n{}",
                 platform::STOP_HINT
             );
-            if !platform::ask(&question) {
+            if s.consent != Consent::NoAsk && !platform::ask(&question) {
                 s.refused.push((app.into(), Instant::now()));
                 return Err(
                     "the user said no to sharing this app. Do not ask again; tell them what you needed it for".into(),
@@ -140,7 +142,7 @@ pub fn call(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
             let opened = platform::open(app)?;
             // An app can answer to several names; the settings may use another.
             ruled_out(&s.never, &platform::names(opened.target.pid))?;
-            let mut h = Hand::new(app, opened, Box::new(platform::ask))?;
+            let mut h = Hand::new(app, opened, Box::new(platform::ask), s.consent)?;
             // Browsers list a page's controls only a moment after the first look.
             h.look()?;
             std::thread::sleep(Duration::from_millis(700));
@@ -200,8 +202,7 @@ fn answer(session: &mut Session, images: bool, method: &str, params: &Value) -> 
 }
 
 /// `images: false` leaves screenshots out, for models that only read text.
-pub fn serve(input: impl BufRead, mut output: impl Write, images: bool, never: Vec<String>) -> io::Result<()> {
-    let mut session = Session::new(never);
+pub fn serve(input: impl BufRead, mut output: impl Write, images: bool, mut session: Session) -> io::Result<()> {
     for line in input.lines() {
         let line = line?;
         if line.trim().is_empty() {
@@ -304,7 +305,7 @@ mod tests {
             "\n",
         );
         let mut out = Vec::new();
-        serve(input.as_bytes(), &mut out, true, Vec::new()).unwrap();
+        serve(input.as_bytes(), &mut out, true, Session::default()).unwrap();
         let r: Vec<Value> = String::from_utf8(out)
             .unwrap()
             .lines()

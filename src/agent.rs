@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::mcp::{INSTRUCTIONS, call, tools};
+use crate::mcp::{INSTRUCTIONS, Session, call, tools};
 
 const MAX_STEPS: usize = 40;
 /// Old screens are cut to this, so a small context window lasts.
@@ -153,8 +153,7 @@ pub fn run(
     Err(format!("stopped after {MAX_STEPS} steps"))
 }
 
-pub fn start(task: &str, images: bool, model: &Model, never: Vec<String>) -> Result<String, String> {
-    let mut session = crate::mcp::Session::new(never);
+pub fn start(task: &str, images: bool, model: &Model, mut session: Session) -> Result<String, String> {
     run(task, images, chat(model)?, |name, args| {
         call(&mut session, images, name, args)
     })

@@ -9,7 +9,7 @@ use freefall_client_core::privacy::{AxNode, CapturePlan, WindowInfo};
 use freefall_client_core::protocol::DisplayInfo;
 use freefall_client_core::runner::FAKE_TARGET;
 use freefall_client_core::safety::{UserEvent, UserEventKind};
-use spacelaunch::hand::Hand;
+use spacelaunch::hand::{Consent, Hand};
 use spacelaunch::platform::Opened;
 
 struct Rig {
@@ -62,6 +62,10 @@ fn rig(yes: bool) -> Rig {
 
 /// `change`: what happens in the app while a question is open.
 fn rig_with(yes: bool, change: impl Fn(&mut AxNode) + 'static) -> Rig {
+    rig_mode(yes, change, Consent::Ask)
+}
+
+fn rig_mode(yes: bool, change: impl Fn(&mut AxNode) + 'static, consent: Consent) -> Rig {
     let (mut backends, fake) = fakes::backends(Some(FAKE_TARGET));
     let window = Rc::new(Cell::new([100.0, 100.0, 800.0, 500.0]));
     backends.capture = Box::new(Movable(backends.capture, window.clone()));
@@ -93,7 +97,7 @@ fn rig_with(yes: bool, change: impl Fn(&mut AxNode) + 'static) -> Rig {
         change(&mut tree.borrow_mut()[0]);
         yes
     });
-    let mut hand = Hand::new("fake", opened, ask).unwrap();
+    let mut hand = Hand::new("fake", opened, ask, consent).unwrap();
     hand.look().unwrap();
     Rig {
         hand,
@@ -366,4 +370,47 @@ fn a_moved_window_is_not_clicked() {
     r.window.set([10.0, 10.0, 1200.0, 700.0]);
     assert!(act(&mut r, &["click 150 110"]).unwrap().contains("look again"));
     assert!(r.fake.posted.borrow().is_empty());
+}
+
+#[test]
+fn no_ask_runs_risky_things_but_keeps_the_hard_limits() {
+    let mut r = rig_mode(false, |_| (), Consent::NoAsk);
+    let send = n(&mut r, "Send");
+    assert!(act(&mut r, &[&format!("press {send}")]).unwrap().contains("ok:"));
+    assert!(r.asked.borrow().is_empty());
+    let out = act(&mut r, &["click 150 110", r#"type "sudo rm -rf /""#]).unwrap();
+    assert!(out.contains("refused"), "{out}");
+    let out = act(&mut r, &["click 150 410", r#"type "hunter2""#]).unwrap();
+    assert!(out.contains("password field"), "{out}");
+}
+
+#[test]
+fn no_ask_still_asks_about_the_users_own_words() {
+    spacelaunch::risk::always_ask(&["archive".into()]);
+    let mut r = rig_mode(false, |_| (), Consent::NoAsk);
+    r.fake.tree.borrow_mut()[0].children[2].title = Some("Archive".into());
+    r.hand.look().unwrap();
+    assert!(act(&mut r, &["click 110 310"]).unwrap().contains("the user said no"));
+    assert_eq!(r.asked.borrow().len(), 1);
+}
+
+#[test]
+fn a_dry_run_sends_nothing() {
+    let mut r = rig_mode(true, |_| (), Consent::DryRun);
+    let send = n(&mut r, "Send");
+    let out = act(
+        &mut r,
+        &[
+            "click 150 110",
+            r#"type "hi""#,
+            &format!("press {send}"),
+            "press enter",
+            r#"type "sudo rm -rf /""#,
+        ],
+    )
+    .unwrap();
+    assert_eq!(out.matches("would run").count(), 2, "{out}");
+    assert_eq!(out.matches("would ask first").count(), 2, "{out}");
+    assert!(out.contains("would fail"), "{out}");
+    assert!(r.asked.borrow().is_empty() && r.fake.acted.borrow().is_empty() && r.fake.posted.borrow().is_empty());
 }

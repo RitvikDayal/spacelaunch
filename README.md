@@ -92,15 +92,26 @@ Optional. `%APPDATA%\spacelaunch\config.json` on Windows, `~/.config/spacelaunch
     "claude": { "run": ["claude", "--model", "opus"] }
   },
   "always_ask": ["archive", "merge"],
-  "never_apps": ["slack", "outlook"]
+  "never_apps": ["slack", "outlook"],
+  "mode": "ask"
 }
 ```
 
 - `always_ask`: controls whose name contains one of these always need your yes.
 - `never_apps`: apps that can never be shared, by the name `apps` lists.
+- `mode`: how much it asks. `--no-ask` and `--dry-run` on the command line set it for one run.
+
+| Mode | What it does |
+|---|---|
+| `ask` | The default: asks before sharing an app and before risky actions |
+| `no-ask` | Asks nothing. **It can then send, buy and delete on its own**, so use it only where a mistake costs nothing. Words in `always_ask` still ask; passwords, password managers, `never_apps` and dangerous shell text stay blocked; Esc twice still stops it |
+| `dry-run` | Asks before sharing an app, looks at it and says what it would do and where it would ask, but sends nothing to it |
+
 - Keys stay in the environment; the file only names the variable.
 
 ## What it does to stay safe
+
+In the default mode:
 
 - You approve each app in a system dialog before the AI sees it. Only that app's windows are captured. No answer in 40 seconds is a no, and a no holds for two minutes.
 - It asks again before a control that may send, delete, pay, sign in or close, before one it cannot read, and before Enter or a drag.

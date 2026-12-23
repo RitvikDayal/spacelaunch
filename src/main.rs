@@ -2,6 +2,8 @@ use std::process::exit;
 
 use spacelaunch::agent::{self, Model};
 use spacelaunch::config::{self, Agent};
+use spacelaunch::hand::Consent;
+use spacelaunch::mcp::Session;
 use spacelaunch::{mcp, platform, risk};
 
 const USAGE: &str = "usage:
@@ -12,6 +14,8 @@ const USAGE: &str = "usage:
 --url   the model server's chat API; default http://127.0.0.1:11434/v1 (Ollama).
         llama.cpp: http://127.0.0.1:8080/v1
 --text  no screenshots, for models that only read text
+--no-ask   do not ask before sharing an app or before risky actions. Be careful
+--dry-run  look and say what it would do, but send nothing to the app
 run reads an API key, when the server needs one, from SPACELAUNCH_API_KEY.
 Settings: see the README.";
 
@@ -30,12 +34,25 @@ fn or_fail<T>(r: Result<T, String>) -> T {
 fn main() {
     let settings = or_fail(config::load());
     risk::always_ask(&settings.always_ask);
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut flag = |name: &str| {
+        let before = args.len();
+        args.retain(|a| a != name);
+        args.len() < before
+    };
+    let (no_ask, dry_run) = (flag("--no-ask"), flag("--dry-run"));
+    let consent = match (no_ask, dry_run) {
+        (true, true) => usage(),
+        (true, false) => Consent::NoAsk,
+        (false, true) => Consent::DryRun,
+        (false, false) => settings.mode,
+    };
+    let session = Session::new(settings.never_apps.clone(), consent);
     let answer = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] | ["--text"] => {
             or_fail(platform::init());
             let (input, output) = (std::io::stdin().lock(), std::io::stdout().lock());
-            return or_fail(mcp::serve(input, output, args.is_empty(), settings.never_apps).map_err(|e| e.to_string()));
+            return or_fail(mcp::serve(input, output, args.is_empty(), session).map_err(|e| e.to_string()));
         }
         ["run", ref rest @ ..] => {
             let (mut images, mut name, mut task) = (true, None, None);
@@ -65,17 +82,21 @@ fn main() {
                     name: name.to_string(),
                     key,
                 },
-                settings.never_apps,
+                session,
             )
         }
         [request] if request.contains(' ') => {
             let (name, chosen) = or_fail(settings.pick(request));
             eprintln!("starting {name}");
             match chosen {
+                Agent::App(_) if no_ask || dry_run => {
+                    eprintln!("spacelaunch: {name} starts SpaceLaunch itself, so set \"mode\" in the settings instead");
+                    exit(2)
+                }
                 Agent::App(run) => exit(or_fail(config::open(&run, request)).code().unwrap_or(1)),
                 Agent::Model { model, images } => {
                     or_fail(platform::init());
-                    agent::start(request, images, &model, settings.never_apps.clone())
+                    agent::start(request, images, &model, session)
                 }
             }
         }
