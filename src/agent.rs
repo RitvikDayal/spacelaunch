@@ -157,13 +157,17 @@ pub fn run(
 
 /// What goes with a screenshot. It is a message of its own, which some models
 /// take for a new request, so it says what they are still doing.
-fn now(messages: &[Value]) -> String {
+fn now(messages: &[Value], acted: bool) -> String {
     let asked = requests(messages).pop().and_then(|i| messages[i]["content"].as_str());
     let asked = asked.map(|a| said_in(a).map_or(a, |(_, said, _)| said));
     format!(
-        "The app now. The request was: {:?}. If it is not done yet, send the next lines with `act`, \
-         other ones if the last failed. If it is done, say so.",
-        asked.unwrap_or_default()
+        "The app now. The request was: {:?}. {}",
+        asked.unwrap_or_default(),
+        match acted {
+            true =>
+                "If it is not done yet, send the next lines with `act`, other ones if the last failed. If it is done, say so.",
+            false => "Nothing has been done yet, only looked at. If it needs doing, send the lines with `act`.",
+        }
     )
 }
 
@@ -186,6 +190,7 @@ fn work(
 ) -> Result<String, String> {
     let mut last = (Value::Null, 0);
     let (mut why, mut failed) = (None::<String>, 0);
+    let mut acted = false;
     for _ in 0..MAX_STEPS {
         let mut reply = chat(&json!(messages))?;
         let mut results = Vec::new();
@@ -214,6 +219,7 @@ fn work(
                 Err(e) => Err(e),
             });
             if let Some(result) = results.last() {
+                acted |= name == "act" && result.is_ok();
                 let repeated = last.1 > 2;
                 match failure(result) {
                     Some(e) if !repeated => (why, failed) = (Some(e), failed + 1),
@@ -241,7 +247,7 @@ fn work(
         }
         if let Some(data) = screen.filter(|_| images) {
             messages.push(json!({ "role": "user", "content": [
-                { "type": "text", "text": now(messages) },
+                { "type": "text", "text": now(messages, acted) },
                 { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{data}") } } ] }));
         }
         if failed >= MAX_FAILED {
@@ -437,6 +443,7 @@ mod tests {
         assert_eq!(answer.unwrap(), "done");
         let text = messages[3]["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("\"scroll to the end\""), "{text}");
+        assert!(text.contains("Nothing has been done yet"), "{text}");
     }
 
     #[test]
