@@ -31,6 +31,8 @@ const LINE_TIMEOUT: Duration = Duration::from_secs(10);
 const BATCH: Duration = Duration::from_secs(8);
 /// How long a named control may take to show up.
 const APPEARS: Duration = Duration::from_secs(3);
+/// To reach a control further down; a page can grow while it scrolls.
+const MAX_SCROLLS: usize = 5;
 const SETTLE: Duration = Duration::from_millis(150);
 /// How many lines that worked are kept.
 const WORKED: usize = 50;
@@ -190,17 +192,17 @@ impl View {
     fn below(&self) -> impl Iterator<Item = &AxElement> {
         self.elements.iter().filter(|e| e.n.is_none())
     }
+    fn further_down(&self, name: &str) -> Option<&AxElement> {
+        let wanted = name.trim().to_lowercase();
+        self.below()
+            .find(|e| risk::names(e).iter().any(|n| n.trim().to_lowercase() == wanted))
+    }
     /// The number of the one control with this name; a text field when `field`.
     fn named(&self, name: &str, field: bool) -> Result<u32, String> {
         let found = self.called(name, field);
         match found[..] {
             [one] => one.n.ok_or("no number".into()),
-            [] if self.below().any(|e| {
-                risk::names(e)
-                    .iter()
-                    .any(|n| n.trim().eq_ignore_ascii_case(name.trim()))
-            }) =>
-            {
+            [] if self.further_down(name).is_some() => {
                 Err(format!("{name:?} is further down; scroll down, then press it"))
             }
             [] => Err(format!(
@@ -235,15 +237,22 @@ impl View {
     }
 }
 
-/// One line the AI sent: ready to run, or a control by its name and what to
-/// type there.
+/// One line the AI sent: ready to run, or what to do with a control.
 enum Step {
     Line(Line, Command),
-    Named(String, Option<String>),
+    Named(String, Do),
+    /// Double-click #N.
+    Double(u32),
 }
 
-/// `press "Name"` and `fill "Name" "text"`.
-fn by_name(raw: &str) -> Option<(String, Option<String>)> {
+enum Do {
+    Press,
+    Double,
+    Fill(String),
+}
+
+/// `press "Name"`, `double "Name"` and `fill "Name" "text"`.
+fn by_name(raw: &str) -> Option<(String, Do)> {
     let (verb, rest) = raw.trim().split_once(' ')?;
     if !rest.trim_start().starts_with('"') {
         return None;
@@ -251,10 +260,18 @@ fn by_name(raw: &str) -> Option<(String, Option<String>)> {
     let words = serde_json::Deserializer::from_str(rest).into_iter::<String>();
     let mut words = words.collect::<Result<Vec<_>, _>>().ok()?.into_iter();
     match (verb, words.next()?, words.next(), words.next()) {
-        ("press", name, None, _) => Some((name, None)),
-        ("fill", name, Some(text), None) => Some((name, Some(text))),
+        ("press", name, None, _) => Some((name, Do::Press)),
+        ("double" | "double_click", name, None, _) => Some((name, Do::Double)),
+        ("fill", name, Some(text), None) => Some((name, Do::Fill(text))),
         _ => None,
     }
+}
+
+/// N of `double #N`.
+fn double_number(raw: &str) -> Option<u32> {
+    let (verb, rest) = raw.trim().split_once(' ')?;
+    let n = rest.trim().strip_prefix('#')?;
+    ["double", "double_click"].contains(&verb).then(|| n.parse().ok())?
 }
 
 fn to_pixels(line: &mut Line, (width, height): (u32, u32)) -> Result<(), String> {
@@ -281,6 +298,7 @@ fn to_pixels(line: &mut Line, (width, height): (u32, u32)) -> Result<(), String>
     Ok(())
 }
 
+/// A line with places as the client reads it; None for a line without.
 fn in_pixels(line: &Line) -> Option<String> {
     Some(match line {
         Line::Move { x, y } => format!("move {x} {y}"),
@@ -310,7 +328,7 @@ pub fn has_fixed_place(steps: &str) -> bool {
     let fixed = |l: Line| on_old_screen(&l) && !matches!(l, Line::Scroll { .. });
     steps
         .lines()
-        .any(|l| by_name(l).is_none() && lines::parse(l.trim()).is_ok_and(fixed))
+        .any(|l| by_name(l).is_none() && (double_number(l).is_some() || lines::parse(l.trim()).is_ok_and(fixed)))
 }
 
 fn on_old_screen(line: &Line) -> bool {
@@ -324,27 +342,31 @@ fn on_old_screen(line: &Line) -> bool {
 /// Read one line. `#N` and coordinates belong to a screen the model has seen.
 /// `size`: the screenshot's, when the model counts places in thousandths of it.
 fn read(raw: &str, shown: Shown, after_name: bool, size: Option<(u32, u32)>) -> Result<Step, String> {
-    if let Some((name, text)) = by_name(raw) {
-        return Ok(Step::Named(name, text));
+    if let Some((name, what)) = by_name(raw) {
+        return Ok(Step::Named(name, what));
+    }
+    let fits_screen = || match (shown, after_name) {
+        (Shown::Nothing, _) => Err(format!("{raw:?}: you have not seen this app yet; here it is")),
+        (_, true) => Err(format!(
+            "{raw:?}: after a line with a name, #N and coordinates no longer fit the screen; use names"
+        )),
+        _ => Ok(()),
+    };
+    if let Some(n) = double_number(raw) {
+        return fits_screen().map(|()| Step::Double(n));
     }
     let mut line = lines::parse(raw).map_err(|e| format!("{raw:?}: {e}"))?;
     if let Some(size) = size {
         to_pixels(&mut line, size).map_err(|e| format!("{raw:?}: {e}"))?;
     }
     let cmd = gate_command(&line).map_err(|e| format!("{raw:?}: {e}"))?;
-    let old_screen = on_old_screen(&line);
-    if old_screen && shown == Shown::Nothing {
-        return Err(format!("{raw:?}: you have not seen this app yet; here it is"));
+    if on_old_screen(&line) {
+        fits_screen()?;
     }
     // Without a picture a place is a guess, and a guess can open or delete anything.
     if line.point().is_some() && shown == Shown::Controls && !matches!(line, Line::Scroll { .. }) {
         return Err(format!(
             "{raw:?}: you get no picture, so you cannot know what is there; use a name or #N from the controls"
-        ));
-    }
-    if old_screen && after_name {
-        return Err(format!(
-            "{raw:?}: after a line with a name, #N and coordinates no longer fit the screen; use names"
         ));
     }
     Ok(Step::Line(line, cmd))
@@ -374,7 +396,9 @@ pub fn needs_no_look(raw: &str) -> bool {
 /// A line without the words it typed, which differ each time.
 fn outcome(raw: &str) -> String {
     match by_name(raw) {
-        Some((name, text)) => format!("{} {name:?}", if text.is_some() { "fill" } else { "press" }),
+        Some((name, Do::Press)) => format!("press {name:?}"),
+        Some((name, Do::Double)) => format!("double {name:?}"),
+        Some((name, Do::Fill(_))) => format!("fill {name:?}"),
         None => raw.trim().into(),
     }
 }
@@ -452,7 +476,10 @@ impl Hand {
     pub fn just_did(&self, steps: &str) -> bool {
         let mut lines = steps.lines().filter(|l| !l.trim().is_empty());
         lines.all(|l| {
-            let words = by_name(l).and_then(|(_, text)| text).unwrap_or_default();
+            let words = match by_name(l) {
+                Some((_, Do::Fill(text))) => text,
+                _ => String::new(),
+            };
             words.chars().count() <= 60 && self.worked.contains(&outcome(l))
         })
     }
@@ -615,7 +642,8 @@ impl Hand {
                 Line::TypeElement { n, text, replace } => {
                     format!("{} #{n} {}", if *replace { "fill" } else { "type" }, json!(text))
                 }
-                _ => r.clone(),
+                // The very line that is checked, also when the model wrote other numbers.
+                other => in_pixels(other).unwrap_or_else(|| r.clone()),
             };
             let before = self.showing(&line);
             let allowed = self.permit(&line, &cmd);
@@ -651,27 +679,61 @@ impl Hand {
     /// The line for a step. A name is looked up on the screen as it is now,
     /// so a menu or field that the line before opened counts.
     fn settle_on(&mut self, step: Step, wait: bool) -> Result<(Line, Command), String> {
-        let (name, text) = match step {
+        let (name, what) = match step {
             Step::Line(line, cmd) => return Ok((line, cmd)),
-            Step::Named(name, text) => (name, text),
+            Step::Double(n) => return self.double(n),
+            Step::Named(name, what) => (name, what),
         };
         let deadline = Instant::now() + APPEARS;
+        let mut scrolls = 0;
         let n = loop {
             let view = self.view()?;
-            let found = view.named(&name, text.is_some());
+            let found = view.named(&name, matches!(what, Do::Fill(_)));
+            let below = view.further_down(&name).map(|e| (e.x + e.w / 2, e.y + e.h / 2));
+            let (width, height) = (view.meta.width as i64, view.meta.height as i64);
             self.seen = Some(view);
-            match found {
-                Ok(n) => break n,
-                Err(e) if !wait || Instant::now() > deadline => return Err(e),
-                Err(_) => {
+            match (found, below) {
+                (Ok(n), _) => break n,
+                (Err(_), Some((x, y))) if wait && scrolls < MAX_SCROLLS => {
+                    scrolls += 1;
+                    let line = Line::Scroll {
+                        x: x.clamp(0, width - 1),
+                        y: height / 2,
+                        dx: 0,
+                        dy: y - height / 2,
+                    };
+                    let cmd = gate_command(&line)?;
+                    self.permit(&line, &cmd)?;
+                    self.run(&in_pixels(&line).unwrap_or_default(), &line, &cmd)
+                        .map_err(|e| format!("{name:?} is further down, and scrolling there failed: {e}"))?;
+                    std::thread::sleep(SETTLE);
+                }
+                (Err(e), _) => {
+                    if !wait || Instant::now() > deadline {
+                        return Err(e);
+                    }
                     self.check_stop()?;
                     std::thread::sleep(SETTLE);
                 }
             }
         };
-        let line = match text {
-            Some(text) => Line::TypeElement { n, text, replace: true },
-            None => Line::PressElement { n },
+        let line = match what {
+            Do::Double => return self.double(n),
+            Do::Fill(text) => Line::TypeElement { n, text, replace: true },
+            Do::Press => Line::PressElement { n },
+        };
+        let cmd = gate_command(&line)?;
+        Ok((line, cmd))
+    }
+
+    /// A double-click on the middle of a control.
+    fn double(&self, n: u32) -> Result<(Line, Command), String> {
+        let seen = self.seen.as_ref().ok_or("look first")?;
+        let e = seen.elements.iter().find(|e| e.n == Some(n));
+        let e = e.ok_or("no such control; look again")?;
+        let line = Line::Double {
+            x: e.x + e.w / 2,
+            y: e.y + e.h / 2,
         };
         let cmd = gate_command(&line)?;
         Ok((line, cmd))
@@ -708,7 +770,7 @@ impl Hand {
 
     /// A search button often refuses while its field is already open.
     fn is_open(&self, pressed: &Line, next: Option<&Result<(String, Step), String>>) -> bool {
-        let (Line::PressElement { n }, Some(Ok((_, Step::Named(name, Some(_))))), Some(view)) =
+        let (Line::PressElement { n }, Some(Ok((_, Step::Named(name, Do::Fill(_))))), Some(view)) =
             (pressed, next, &self.seen)
         else {
             return false;
@@ -802,9 +864,7 @@ impl Hand {
             }
             _ => None,
         };
-        // The very line that was checked, not what the model wrote.
-        let sent = in_pixels(line).filter(|_| self.thousandths);
-        let command = json!({ "cmd_id": id, "line": sent.as_deref().unwrap_or(raw), "frame_seq": seen.meta.seq, "element": element });
+        let command = json!({ "cmd_id": id, "line": raw, "frame_seq": seen.meta.seq, "element": element });
         let event = json!({ "type": ev::COMMANDS, "ts": 0.0, "data": { "cmds": [command] } });
         self.wire.0.borrow_mut().commands.push_back(event.to_string());
         let deadline = Instant::now() + LINE_TIMEOUT;

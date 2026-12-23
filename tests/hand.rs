@@ -741,7 +741,30 @@ fn it_says_what_is_further_down() {
         );
         assert!(!text.contains("#0"), "{text}");
     }
+    // This page never moves, so it gives up without pressing anything.
     let out = act(&mut r, &["press \"Save draft\""]).unwrap();
     assert!(out.contains("is further down"), "{out}");
     assert!(r.fake.acted.borrow().is_empty());
+}
+
+#[test]
+fn a_control_can_be_double_clicked_by_name_or_number() {
+    let mut r = rig(true);
+    let posted = |r: &mut Rig, line: &str| {
+        r.fake.posted.borrow_mut().clear();
+        r.hand.look().unwrap();
+        let out = act(r, &[line]).unwrap();
+        assert!(out.starts_with("ok"), "{out}");
+        format!("{:?}", r.fake.posted.borrow())
+    };
+    let place = posted(&mut r, "double 140 215");
+    assert!(place.contains("MouseDown"), "{place}");
+    assert_eq!(posted(&mut r, "double \"Bold\""), place);
+    let text = r.hand.look().unwrap().text;
+    let line = text.lines().find(|l| l.contains("\"Bold\"")).unwrap();
+    let n = line.split(' ').next().unwrap();
+    assert_eq!(posted(&mut r, &format!("double {n}")), place);
+    let unseen = r.hand.act(&[format!("double {n}")], Shown::Nothing);
+    assert!(unseen.unwrap_err().contains("not seen"));
+    assert!(spacelaunch::hand::has_fixed_place("double #3"));
 }

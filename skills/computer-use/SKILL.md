@@ -30,6 +30,8 @@ Each message says which app is in front and what the user said. Speech recogniti
 - Controls inside an app can be called by name before they are on screen: the line waits for them. `#N` and coordinates only fit the last screenshot.
 - Look between steps only when you do not know what comes next.
 - Prefer `press #N` and `type #N "text"`. Use coordinates only for things that are not in the list.
+- `double "Name"` opens a file or folder in a list; `press` only selects it.
+- A name under "Further down" works like any other: the line scrolls there first.
 - A search is often an icon first, and the field appears after you press it.
 - `fill` replaces what a field holds, but refuses when that is a long text. `type` always adds.
 - Something is loading: `wait 1000`, then look. Not on the screen: scroll, and look again.

@@ -21,7 +21,8 @@ pub fn tools() -> Value {
     let none = json!({ "type": "object", "properties": {} });
     let act = format!(
         "Run up to {MAX_LINES} lines in the attached app, in order, then return a new screenshot. Lines: `press #N`, `press \"Name\"`, `fill \"Field name\" \"text\"` (replaces what a short field holds), \
-         (a name is looked up when its line runs and waited for, so it can be in a menu or page that an earlier line opens; use names for several steps in one call), \
+         (a name is looked up when its line runs and waited for, so it can be in a menu or page that an earlier line opens; use names for several steps in one call; it scrolls to one further down by itself), \
+         `double #N` or `double \"Name\"` (opens a file or folder in a list), \
          `type #N \"text\"` (adds to what the field holds), `click X Y [right] [x2]`, `double X Y`, `scroll X Y DX DY` (positive DY scrolls down), \
          `type \"text\"` (after clicking a text field), `press KEY` (no Ctrl/Alt/Shift shortcuts), `drag X1 Y1 X2 Y2`, `wait MS`. \
          The user is asked before anything that may send, delete, pay, sign in or close."
