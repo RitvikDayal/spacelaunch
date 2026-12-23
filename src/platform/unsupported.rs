@@ -22,3 +22,11 @@ pub fn open(_: &str) -> Result<Opened, String> {
 pub fn ask(_: &str) -> bool {
     false
 }
+
+/// Apps that can be started, as name and system id.
+pub fn installed() -> Result<Vec<(String, String)>, String> {
+    Err("starting apps works on Windows only so far; ask the user to open it".into())
+}
+pub fn launch(_: &str) -> Result<(), String> {
+    installed().map(|_| ())
+}

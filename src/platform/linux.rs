@@ -58,3 +58,11 @@ pub fn ask(question: &str) -> bool {
         .inspect_err(|e| eprintln!("spacelaunch: install zenity, so it can ask you; until then the answer is no ({e})"))
         .is_ok_and(|s| s.success())
 }
+
+/// Apps that can be started, as name and system id.
+pub fn installed() -> Result<Vec<(String, String)>, String> {
+    Err("starting apps works on Windows only so far; ask the user to open it".into())
+}
+pub fn launch(_: &str) -> Result<(), String> {
+    installed().map(|_| ())
+}

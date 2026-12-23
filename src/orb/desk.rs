@@ -2,12 +2,14 @@
 
 #[cfg(windows)]
 mod os {
-    use windows::Win32::Foundation::{HWND, POINT};
+    use windows::Win32::Foundation::{HANDLE, HWND, POINT};
     use windows::Win32::Graphics::Dwm::{DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND, DwmEnableBlurBehindWindow};
     use windows::Win32::Graphics::Gdi::{
         CreateRectRgn, DeleteObject, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
     };
-    use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+    use windows::Win32::System::Console::{
+        FreeConsole, GetConsoleProcessList, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
+    };
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
     use windows::Win32::UI::WindowsAndMessaging::{
         FindWindowW, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, SPI_GETCLIENTAREAANIMATION,
@@ -117,6 +119,11 @@ mod os {
         unsafe {
             if GetConsoleProcessList(&mut [0]) == 1 {
                 let _ = FreeConsole();
+                // They still name the closed console, and a program started
+                // with them fails: "The request is not supported".
+                for id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+                    let _ = SetStdHandle(id, HANDLE::default());
+                }
             }
         }
     }

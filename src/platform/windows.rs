@@ -1,3 +1,6 @@
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -81,4 +84,34 @@ pub fn ask(question: &str) -> bool {
     drop(answered);
     let _ = closer.join();
     yes
+}
+
+fn windows_dir() -> PathBuf {
+    std::env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), PathBuf::from)
+}
+
+/// The apps in the Start menu, as name and system id.
+pub fn installed() -> Result<Vec<(String, String)>, String> {
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const LIST: &str = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-StartApps | ForEach-Object { $_.Name + [char]9 + $_.AppID }";
+    let out = Command::new(windows_dir().join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+        .args(["-NoProfile", "-NonInteractive", "-Command", LIST])
+        .stdin(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("cannot list the installed apps: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let app = |l: &str| l.split_once('\t').map(|(name, id)| (name.into(), id.trim().into()));
+    Ok(text.lines().filter_map(app).collect())
+}
+
+/// Start an app by an id that `installed` gave.
+pub fn launch(id: &str) -> Result<(), String> {
+    Command::new(windows_dir().join("explorer.exe"))
+        .arg(format!(r"shell:AppsFolder\{id}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
