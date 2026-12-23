@@ -55,7 +55,9 @@ impl<S: Source> Accessibility for AtspiAx<S> {
             // through AT-SPI; the session types keys after the user's yes.
             return match action {
                 AxAction::Press | AxAction::Focus => self.src.grab_focus(&found).map(|_| "ax-focus"),
-                AxAction::Insert(_) => Err("bad_command: a password field is never typed into by element".into()),
+                AxAction::Insert(_) | AxAction::Replace(_) => {
+                    Err("bad_command: a password field is never typed into by element".into())
+                }
             };
         }
         match action {
@@ -66,7 +68,8 @@ impl<S: Source> Accessibility for AtspiAx<S> {
             // item, a toolbar button): the text goes nowhere and the planner
             // would be told it was typed. Only an object that lists
             // EditableText gets the call.
-            AxAction::Insert(text) => match self.src.info(&found) {
+            // shortcut: Replace adds to the text here, use SetTextContents once it can be tried on Linux.
+            AxAction::Insert(text) | AxAction::Replace(text) => match self.src.info(&found) {
                 Ok(info) if info.has("EditableText") => self.src.insert_text(&found, text).map(|_| "ax-insert"),
                 Ok(_) => Err("bad_command: that element does not take text; type into a text field".into()),
                 Err(_) => Err("stale_target".into()),

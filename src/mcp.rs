@@ -20,7 +20,7 @@ pub const INSTRUCTIONS: &str = "See and use one desktop app at a time. Call `app
 pub fn tools() -> Value {
     let none = json!({ "type": "object", "properties": {} });
     let act = format!(
-        "Run up to {MAX_LINES} lines in the attached app, in order, then return a new screenshot. Lines: `press #N`, `press \"Name\"`, `fill \"Field name\" \"text\"`, \
+        "Run up to {MAX_LINES} lines in the attached app, in order, then return a new screenshot. Lines: `press #N`, `press \"Name\"`, `fill \"Field name\" \"text\"` (replaces what a short field holds), \
          (a name is looked up when its line runs and waited for, so it can be in a menu or page that an earlier line opens; use names for several steps in one call), \
          `type #N \"text\"` (adds to what the field holds), `click X Y [right] [x2]`, `double X Y`, `scroll X Y DX DY` (positive DY scrolls down), \
          `type \"text\"` (after clicking a text field), `press KEY` (no Ctrl/Alt/Shift shortcuts), `drag X1 Y1 X2 Y2`, `wait MS`. \
@@ -34,7 +34,9 @@ pub fn tools() -> Value {
           "inputSchema": { "type": "object", "properties": { "app": { "type": "string" } }, "required": ["app"] } },
         { "name": "look", "description": "Screenshot and controls of the attached app. `act` already returns these.", "inputSchema": none },
         { "name": "act", "description": act,
-          "inputSchema": { "type": "object", "properties": { "lines": { "type": "array", "items": { "type": "string" },
+          "inputSchema": { "type": "object", "properties": {
+            "app": { "type": "string", "description": "attach this app first, when it is not attached yet and you know the names of its controls" },
+            "lines": { "type": "array", "items": { "type": "string" },
             "minItems": 1, "maxItems": MAX_LINES } }, "required": ["lines"] } },
         { "name": "detach", "description": "Stop sharing the app.", "inputSchema": none },
         { "name": "learn", "description": "Remember how a task is done in the attached app, after it worked. You get it back at the next `attach`. Replaces what you knew about the same task. Nothing private.",
@@ -70,7 +72,7 @@ fn text(t: impl Into<String>) -> Value {
 }
 
 fn shown(look: Look, images: bool) -> Vec<Value> {
-    let mut out = vec![text(look.text)];
+    let mut out = vec![text(if images { look.text } else { look.plain })];
     if images {
         out.push(json!({ "type": "image", "mimeType": "image/jpeg", "data": base64(&look.jpeg) }));
     }
@@ -161,58 +163,73 @@ pub fn call(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
     result
 }
 
+/// Have this app shared, after asking the user. True: it was not before.
+fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
+    let app = args["app"]
+        .as_str()
+        // Only the last part of a path is matched, so only that is shown.
+        .and_then(|a| a.trim().rsplit(['/', '\\']).next())
+        .filter(|a| !a.is_empty() && a.chars().count() <= 100)
+        .ok_or("app must be a name from `apps`")?;
+    if let Some(h) = s.hand.as_mut().filter(|h| same_app(h.app(), app))
+        && h.look().is_ok()
+    {
+        return Ok(false);
+    }
+    let title = platform::title(app).unwrap_or_default();
+    s.hand = None;
+    ruled_out(&s.never, &[app.into()])?;
+    s.refused.retain(|(_, at)| at.elapsed() < NO_HOLDS);
+    if s.refused.iter().any(|(a, _)| same_app(a, app)) {
+        return Err(
+            "the user said no to this app a moment ago, so they were not asked again. Stop and ask them in the chat"
+                .into(),
+        );
+    }
+    platform::find(app)?;
+    link::tell(State::Thinking, &format!("Opening {app}"), None);
+    // On Linux `pid:N` names a process; say which app that is.
+    let pid = app.strip_prefix("pid:").and_then(|p| p.trim().parse().ok());
+    let also = pid.map_or(String::new(), |p| format!(" ({:?})", platform::names(p)));
+    // "msedge" says little when the user sees Prime Video.
+    let shows = match title.chars().take(80).collect::<String>() {
+        t if t.trim().is_empty() => t,
+        t => format!("\nIt shows: {t}"),
+    };
+    let question = format!(
+        "Let the AI see and use {app:?}{also}?{shows}\n\nScreenshots of its windows go to the AI app you are using and its model, which can then click and type in it.\n{}",
+        platform::STOP_HINT
+    );
+    if s.consent != Consent::NoAsk && !link::ask(&question) {
+        s.refused.push((app.into(), Instant::now()));
+        return Err("the user said no to sharing this app. Do not ask again; tell them what you needed it for".into());
+    }
+    let opened = platform::open(app)?;
+    // An app can answer to several names; the settings may use another.
+    ruled_out(&s.never, &platform::names(opened.target.pid))?;
+    let mut h = Hand::new(app, opened, Box::new(link::ask), s.consent)?;
+    h.look()?;
+    s.hand = Some(h);
+    Ok(true)
+}
+
 fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<Vec<Value>, String> {
     match name {
         "apps" => Ok(vec![text(platform::apps()?.join("\n"))]),
         "attach" => {
-            let app = args["app"]
-                .as_str()
-                // Only the last part of a path is matched, so only that is shown.
-                .and_then(|a| a.trim().rsplit(['/', '\\']).next())
-                .filter(|a| !a.is_empty() && a.chars().count() <= 100)
-                .ok_or("app must be a name from `apps`")?;
-            if let Some(h) = s.hand.as_mut().filter(|h| same_app(h.app(), app))
-                && let Ok(look) = h.look()
-            {
-                return Ok(shown(look, images));
+            let new = share(s, args)?;
+            let hand = s.hand.as_mut().ok_or(NOT_ATTACHED)?;
+            if new {
+                // Browsers list a page's controls only a moment after the first look.
+                std::thread::sleep(Duration::from_millis(700));
             }
-            let title = platform::title(app).unwrap_or_default();
-            s.hand = None;
-            ruled_out(&s.never, &[app.into()])?;
-            s.refused.retain(|(_, at)| at.elapsed() < NO_HOLDS);
-            if s.refused.iter().any(|(a, _)| same_app(a, app)) {
-                return Err("the user said no to this app a moment ago, so they were not asked again. Stop and ask them in the chat".into());
+            let mut look = hand.look()?;
+            if new {
+                let title = platform::title(hand.app()).unwrap_or_default();
+                let learned = s.memory.recall(hand.app(), &title);
+                look.text += &learned;
+                look.plain += &learned;
             }
-            platform::find(app)?;
-            link::tell(State::Thinking, &format!("Opening {app}"), None);
-            // On Linux `pid:N` names a process; say which app that is.
-            let pid = app.strip_prefix("pid:").and_then(|p| p.trim().parse().ok());
-            let also = pid.map_or(String::new(), |p| format!(" ({:?})", platform::names(p)));
-            // "msedge" says little when the user sees Prime Video.
-            let shows = match title.chars().take(80).collect::<String>() {
-                t if t.trim().is_empty() => t,
-                t => format!("\nIt shows: {t}"),
-            };
-            let question = format!(
-                "Let the AI see and use {app:?}{also}?{shows}\n\nScreenshots of its windows go to the AI app you are using and its model, which can then click and type in it.\n{}",
-                platform::STOP_HINT
-            );
-            if s.consent != Consent::NoAsk && !link::ask(&question) {
-                s.refused.push((app.into(), Instant::now()));
-                return Err(
-                    "the user said no to sharing this app. Do not ask again; tell them what you needed it for".into(),
-                );
-            }
-            let opened = platform::open(app)?;
-            // An app can answer to several names; the settings may use another.
-            ruled_out(&s.never, &platform::names(opened.target.pid))?;
-            let mut h = Hand::new(app, opened, Box::new(link::ask), s.consent)?;
-            // Browsers list a page's controls only a moment after the first look.
-            h.look()?;
-            std::thread::sleep(Duration::from_millis(700));
-            let mut look = h.look()?;
-            look.text += &s.memory.recall(app, &title);
-            s.hand = Some(h);
             Ok(shown(look, images))
         }
         "open" => {
@@ -235,11 +252,16 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
         }
         "look" => Ok(shown(s.hand.as_mut().ok_or(NOT_ATTACHED)?.look()?, images)),
         "act" => {
+            // The model has not seen an app that this call attaches.
+            let new = !args["app"].is_null() && share(s, args)?;
             let hand = s.hand.as_mut().ok_or(NOT_ATTACHED)?;
             let lines: Option<Vec<String>> = args["lines"]
                 .as_array()
                 .and_then(|l| l.iter().map(|v| v.as_str().map(String::from)).collect());
-            let done = hand.act(&lines.ok_or("lines must be a list of strings")?)?;
+            let done = match hand.act(&lines.ok_or("lines must be a list of strings")?, !new) {
+                Err(e) if new => e,
+                done => done?,
+            };
             let mut out = vec![text(done)];
             match hand.look() {
                 Ok(look) => out.extend(shown(look, images)),
@@ -374,6 +396,7 @@ mod tests {
     fn text_only_leaves_the_screenshot_out() {
         let look = || Look {
             text: "t".into(),
+            plain: "t".into(),
             jpeg: vec![1],
         };
         assert_eq!((shown(look(), true).len(), shown(look(), false).len()), (2, 1));

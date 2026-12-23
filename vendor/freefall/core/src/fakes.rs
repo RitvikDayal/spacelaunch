@@ -125,7 +125,7 @@ impl Accessibility for FakeAccessibility {
         Ok(match action {
             AxAction::Press => "ax-press",
             AxAction::Focus => "ax-focus",
-            AxAction::Insert(_) => "ax-insert",
+            AxAction::Insert(_) | AxAction::Replace(_) => "ax-insert",
         })
     }
 }

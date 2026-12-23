@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 use crate::mcp::{INSTRUCTIONS, Session, call, tools};
 use crate::skills::computer_use;
 
+/// How the orb says which app the user is in.
+pub const FRONT: &str = "App in front: ";
 const MAX_STEPS: usize = 40;
 /// Old screens are cut to this, so a small context window lasts.
 const OLD_RESULT: usize = 300;
@@ -58,7 +60,11 @@ pub fn chat(model: &Model) -> Result<impl FnMut(&Value) -> Result<Value, String>
                 "name": t["name"], "description": t["description"], "parameters": t["inputSchema"] } })
             })
             .collect();
-        let body = json!({ "model": name, "messages": messages, "tools": functions });
+        let mut body = json!({ "model": name, "messages": messages, "tools": functions });
+        if local {
+            // Thinking out loud makes a click take many times longer.
+            body["chat_template_kwargs"] = json!({ "enable_thinking": false });
+        }
         let mut request = agent.post(&url).header("content-type", "application/json");
         if let Some(auth) = &auth {
             request = request.header("authorization", auth);
@@ -175,6 +181,16 @@ fn keep_recent(messages: &mut Vec<Value>) {
     }
 }
 
+/// The app to attach before the model is asked: the one in front, unless the
+/// request starts by naming another. Saves a turn, and small models forget to.
+fn front_app(message: &str) -> Option<&str> {
+    let mut lines = message.lines();
+    let app = lines.next()?.strip_prefix(FRONT)?;
+    let said = lines.next()?.strip_prefix("The user said: ")?;
+    let first = said.split_whitespace().next()?.to_lowercase();
+    (!["open", "launch", "use", "ask", "switch"].contains(&first.as_str())).then_some(app)
+}
+
 /// `spacelaunch talk`: the AI behind the orb, for a model without a program of
 /// its own. Speaks the part of Claude Code's stream-json the orb uses.
 pub fn talk(
@@ -191,7 +207,15 @@ pub fn talk(
         let m: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
         let before = messages.len();
         messages.push(json!({ "role": "user", "content": m["message"]["content"] }));
-        let answer = run(&mut messages, images, &mut chat, |name, args| {
+        let mut first = front_app(m["message"]["content"].as_str().unwrap_or_default());
+        let mut ask = |messages: &Value| match first.take() {
+            Some(app) => Ok(
+                json!({ "content": null, "tool_calls": [{ "id": "front", "type": "function",
+                "function": { "name": "attach", "arguments": json!({ "app": app }).to_string() } }] }),
+            ),
+            None => chat(messages),
+        };
+        let answer = run(&mut messages, images, &mut ask, |name, args| {
             call(&mut session, images, name, args)
         });
         if answer.is_err() {
@@ -231,6 +255,15 @@ mod tests {
         ] {
             assert!(check_url(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_app_in_front_is_shared_first() {
+        let m = |said: &str| format!("{FRONT}msedge\nThe user said: {said}\n");
+        assert_eq!(front_app(&m("search for x")), Some("msedge"));
+        assert_eq!(front_app(&m("Use Calculator to add 2 and 3")), None);
+        assert_eq!(front_app(&m("Open Prime Video")), None);
+        assert_eq!(front_app("The user said: search for x"), None);
     }
 
     #[test]

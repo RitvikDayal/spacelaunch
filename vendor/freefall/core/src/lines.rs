@@ -77,6 +77,8 @@ pub enum Line {
     TypeElement {
         n: u32,
         text: String,
+        /// SpaceLaunch: `fill #N`, which replaces what the field holds.
+        replace: bool,
     },
     FocusElement {
         n: u32,
@@ -255,7 +257,7 @@ pub fn parse(line: &str) -> Result<Line, String> {
     let right = matches!(word.as_str(), "rightclick" | "right_click");
     let verb = canonical(&word);
     let rest = rest.trim();
-    if verb == "focus" || (matches!(verb, "press" | "click" | "type") && rest.starts_with('#')) {
+    if verb == "focus" || (matches!(verb, "press" | "click" | "type" | "fill") && rest.starts_with('#')) {
         return element(verb, right, rest);
     }
     let quoted = rest.strip_prefix(':').unwrap_or(rest); // `type: "text"` is accepted too
@@ -344,13 +346,14 @@ pub fn parse(line: &str) -> Result<Line, String> {
 /// `press #N`, `click #N`, `type #N "text"`, `focus #N`.
 fn element(verb: &str, right: bool, rest: &str) -> Result<Line, String> {
     let (n, tail) = element_id(rest)?;
-    if verb == "type" {
+    if verb == "type" || verb == "fill" {
         if !is_quoted(tail) {
-            return Err("type #N needs quoted text".into());
+            return Err(format!("{verb} #N needs quoted text"));
         }
         return Ok(Line::TypeElement {
             n,
             text: typed(unquote(tail)?)?,
+            replace: verb == "fill",
         });
     }
     if right || !tail.is_empty() {
@@ -397,9 +400,19 @@ mod tests {
             parse(r#"type #2 "Jev""#).unwrap(),
             Line::TypeElement {
                 n: 2,
-                text: "Jev".into()
+                text: "Jev".into(),
+                replace: false
             }
         );
+        assert_eq!(
+            parse(r#"fill #2 "Jev""#).unwrap(),
+            Line::TypeElement {
+                n: 2,
+                text: "Jev".into(),
+                replace: true
+            }
+        );
+        assert!(parse(r#"fill "Jev""#).is_err());
         assert_eq!(parse("focus #9").unwrap(), Line::FocusElement { n: 9 });
         assert_eq!(
             parse(r#"say "This is a dry run.""#).unwrap(),

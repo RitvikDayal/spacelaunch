@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::agent::FRONT;
+
 /// Unused this long, it closes: the talk is over, and so is the sharing.
 const FORGET: Duration = Duration::from_secs(600);
 const LONGEST_ERROR: u64 = 64 * 1024;
@@ -119,10 +121,11 @@ fn result(line: &str) -> Option<Result<String, String>> {
     Some(Ok(said.into()))
 }
 
-/// What the AI hears: the words, and what the user is looking at.
-pub fn message(request: &str, front: Option<&str>) -> String {
+/// What the AI hears: the words, what the user is looking at, and what was
+/// learned about it, so it can act without a look first.
+pub fn message(request: &str, front: Option<&str>, learned: &str) -> String {
     match front {
-        Some(app) => format!("App in front: {app}\nThe user said: {request}"),
+        Some(app) => format!("{FRONT}{app}\nThe user said: {request}\n{learned}"),
         None => format!("The user said: {request}"),
     }
 }

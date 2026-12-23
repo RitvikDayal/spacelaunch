@@ -295,10 +295,14 @@ impl Orb {
             return config::open_window(request);
         }
         let front = self.front.and_then(platform::app_of);
-        let asked = self
-            .brain
-            .as_mut()
-            .map(|b| b.ask(&brain::message(request, front.as_deref())));
+        let learned = front.as_ref().map_or(String::new(), |app| {
+            let memory = config::load().map(|c| c.memory()).unwrap_or_default();
+            memory.recall(app, &platform::title(app).unwrap_or_default())
+        });
+        let asked = self.brain.as_mut().map(|b| {
+            let request = config::Config::addressed(request, &b.name);
+            b.ask(&brain::message(&request, front.as_deref(), &learned))
+        });
         asked.unwrap_or(Ok(())).inspect_err(|_| self.brain = None)
     }
 
@@ -469,6 +473,11 @@ impl Orb {
         }
     }
 
+    fn toggle_typing(&mut self, ctx: &Context) {
+        self.typing = self.typing.is_none().then(String::new);
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+    }
+
     fn orb_ui(&mut self, ui: &mut Ui, orb: Pos2) {
         let r = ui.interact(
             Rect::from_center_size(orb, Vec2::splat(84.0)),
@@ -483,7 +492,9 @@ impl Orb {
         });
         match (self.pressed, down) {
             (None, true) if ui.input(|i| i.pointer.primary_pressed()) => self.pressed = Some(Instant::now()),
-            (Some(_), true) if moved && !self.talking => {
+            // Once the button is up again, Windows would wait for it forever and
+            // keep every later click.
+            (Some(_), true) if moved && !self.talking && desk::button_down() => {
                 self.pressed = None;
                 ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
             }
@@ -494,10 +505,11 @@ impl Orb {
                     self.let_go();
                     self.give_back();
                 } else if t.elapsed() <= HOLD && self.questions.is_empty() {
-                    self.typing = self.typing.is_none().then(String::new);
-                    ui.ctx().send_viewport_cmd(ViewportCommand::Focus);
+                    self.toggle_typing(ui.ctx());
                 }
             }
+            // A quick click can start and end between two frames.
+            (None, false) if r.clicked() && self.questions.is_empty() => self.toggle_typing(ui.ctx()),
             _ => {}
         }
         r.context_menu(|ui| {

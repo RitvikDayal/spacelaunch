@@ -46,6 +46,8 @@ pub enum AxAction {
     Press,
     Focus,
     Insert(String),
+    /// SpaceLaunch: the whole new text of a field.
+    Replace(String),
 }
 
 pub trait Accessibility {

@@ -109,7 +109,8 @@ fn rig_mode(yes: bool, change: impl Fn(&mut AxNode) + 'static, consent: Consent)
 }
 
 fn act(r: &mut Rig, lines: &[&str]) -> Result<String, String> {
-    r.hand.act(&lines.iter().map(|l| l.to_string()).collect::<Vec<_>>())
+    r.hand
+        .act(&lines.iter().map(|l| l.to_string()).collect::<Vec<_>>(), true)
 }
 
 /// The table numbers controls itself, so look a control up by name.
@@ -485,4 +486,48 @@ fn several_steps_by_name_run_in_one_call() {
         .push(node("button", "Bold", [600, 200, 80, 30]));
     let out = act(&mut r, &[r#"press "Bold""#]).unwrap();
     assert!(out.contains("2 controls"), "{out}");
+}
+
+#[test]
+fn a_tile_listed_three_times_is_one_control() {
+    let mut r = rig(true);
+    let tile = |role| node(role, "Reacher", [300, 300, 90, 50]);
+    let far = node("link", "Extras", [300, 400, 90, 50]);
+    let near = node("link", "Extras", [500, 400, 90, 50]);
+    r.fake.tree.borrow_mut()[0]
+        .children
+        .extend([tile("row"), tile("button"), tile("link"), far, near]);
+    let look = r.hand.look().unwrap();
+    assert_eq!(look.text.matches("Reacher").count(), 1, "{}", look.text);
+    assert_eq!(look.text.matches("Extras").count(), 2, "two places are two controls");
+    assert!(
+        look.plain.contains("Bold") && !look.plain.contains("[100"),
+        "{}",
+        look.plain
+    );
+    let out = act(&mut r, &[r#"press "Reacher""#]).unwrap();
+    assert!(out.starts_with("ok"), "{out}");
+    let out = act(&mut r, &[r#"press "Extras""#]).unwrap();
+    assert!(out.contains("2 controls"), "{out}");
+}
+
+#[test]
+fn fill_replaces_a_word_but_never_a_long_text() {
+    let mut r = rig(true);
+    act(&mut r, &[r#"fill "Search" "new""#]).unwrap();
+    r.fake.tree.borrow_mut()[0].children[0].value = Some("first line\nsecond line".into());
+    act(&mut r, &[r#"fill "Search" "more""#]).unwrap();
+    let acted = format!("{:?}", r.fake.acted.borrow());
+    assert!(acted.contains(r#"Replace("new")"#), "{acted}");
+    assert!(acted.contains(r#"Insert("more")"#), "{acted}");
+}
+
+#[test]
+fn a_search_button_may_refuse_when_the_field_is_open() {
+    let mut r = rig(true);
+    *r.fake.ax_act_fail.borrow_mut() = Some("uia: act: 0x80131509".into());
+    let out = act(&mut r, &[r#"press "Bold""#, r#"fill "Search" "x""#]).unwrap();
+    assert!(out.starts_with("not needed") && out.contains("FAILED: fill"), "{out}");
+    let out = act(&mut r, &[r#"press "Bold""#, r#"press "Send""#]).unwrap();
+    assert!(out.starts_with("FAILED"), "{out}");
 }

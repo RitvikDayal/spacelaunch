@@ -19,6 +19,7 @@ Each message says which app is in front and what the user said. Speech recogniti
 ## 2. How to use the app
 
 - `attach` returns the screen, the controls, and what you learned about this app before. Follow what you learned first; it worked. If the app has changed, find the new way and `learn` it again.
+- What you learned about the app in front can come with the message. Then do not `attach` or `look`: send `act` with `app` and the steps, by name, as your first and only call.
 - An app stays attached between messages. If you know the steps, `act` straight away by name; it returns the screen. Otherwise `look` first, because the user may have used the app meanwhile.
 - The request leans on something only the user knows (a person, a project, "my usual one"): look it up with `notes`.
 
@@ -30,7 +31,7 @@ Each message says which app is in front and what the user said. Speech recogniti
 - Look between steps only when you do not know what comes next.
 - Prefer `press #N` and `type #N "text"`. Use coordinates only for things that are not in the list.
 - A search is often an icon first, and the field appears after you press it.
-- Typing adds to what a field holds. If it is not empty, use its clear button first.
+- `fill` replaces what a field holds, except long text, where it adds to the end. `type` always adds.
 - Something is loading: `wait 1000`, then look. Not on the screen: scroll, and look again.
 - Check the screenshot you get back. "ok" means it was sent, not that it worked.
 

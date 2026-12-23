@@ -244,6 +244,19 @@ impl Config {
         }
     }
 
+    /// The request as its agent should hear it: "use claude to search" is
+    /// "search" for claude, which would otherwise start another claude.
+    pub fn addressed(request: &str, name: &str) -> String {
+        let to = format!(
+            r"(?is)^\s*(?:please\s+)?(?:use|ask|let|have|tell)\s+{}\s+(?:to\s+)?(\S.*)$",
+            regex::escape(name)
+        );
+        let said = Regex::new(&to)
+            .ok()
+            .and_then(|r| Some(r.captures(request)?[1].to_string()));
+        said.unwrap_or_else(|| request.into())
+    }
+
     /// The agent the request names, else the default. A name counts only after
     /// a word like "use", so "notes on the Gemini program" does not pick one.
     /// "use qwen-local" means qwen-local even when there is also a qwen.
@@ -401,6 +414,19 @@ pub fn open(run: &[String], request: &str) -> Result<ExitStatus, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ai_does_not_hear_its_own_name() {
+        for (said, heard) in [
+            ("Use Claude to search for x", "search for x"),
+            ("ask claude what this is", "what this is"),
+            ("search for claude", "search for claude"),
+            ("use claude's page", "use claude's page"),
+            ("use claude", "use claude"),
+        ] {
+            assert_eq!(super::Config::addressed(said, "claude"), heard);
+        }
+    }
 
     #[test]
     fn the_request_picks_the_agent() {

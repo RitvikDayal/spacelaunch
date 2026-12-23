@@ -140,6 +140,18 @@ impl View {
     }
     /// Every control by name and place, to tell whether the app changed.
     /// Values are left out: clocks and counters tick.
+    /// Web pages list one thing as a row, a button and a link in the same
+    /// place. Reading each one three times makes every answer slower.
+    fn is_repeat(&self, e: &AxElement) -> bool {
+        let rank = |e: &AxElement| ["row", "cell", "button", "link"].iter().position(|r| *r == e.role);
+        let named = e.title.as_deref().is_some_and(|t| !t.trim().is_empty());
+        let same = |o: &AxElement| {
+            (&o.title, o.x, o.y, o.w, o.h) == (&e.title, e.x, e.y, e.w, e.h)
+                && (&o.value, o.enabled) == (&e.value, e.enabled)
+        };
+        named && rank(e).is_some() && self.elements.iter().any(|o| rank(o) > rank(e) && same(o))
+    }
+
     fn outline(&self) -> Vec<String> {
         let line = |e: &AxElement| format!("{} {:?} {:?}", risk::describe(e), (e.x, e.y, e.w, e.h), e.dialog);
         self.elements.iter().map(line).collect()
@@ -152,7 +164,12 @@ impl View {
                 && risk::takes_text(e) == field
                 && risk::names(e).iter().any(|n| n.trim().to_lowercase() == wanted)
         };
-        let mut found: Vec<_> = self.elements.iter().filter(fits).collect();
+        let mut found: Vec<_> = self
+            .elements
+            .iter()
+            .filter(fits)
+            .filter(|e| !self.is_repeat(e))
+            .collect();
         // A label often has the same name as the control it belongs to.
         if found.iter().any(|e| e.role != "text") {
             found.retain(|e| e.role != "text");
@@ -213,6 +230,8 @@ fn by_name(raw: &str) -> Option<(String, Option<String>)> {
 
 pub struct Look {
     pub text: String,
+    /// The same without places, for a model that gets no picture.
+    pub plain: String,
     pub jpeg: Vec<u8>,
 }
 
@@ -305,33 +324,30 @@ impl Hand {
             "{}: screenshot {}x{}, coordinates are pixels of it. Controls (x y w h):\n",
             self.app, view.meta.width, view.meta.height
         );
-        for e in &view.elements {
-            text += &format!(
-                "#{} {} [{} {} {} {}]",
-                e.n.unwrap_or(0),
-                risk::describe(e),
-                e.x,
-                e.y,
-                e.w,
-                e.h
-            );
-            if let Some(v) = &e.value {
-                text += &format!(" value={v:?}");
-            }
+        let mut plain = format!("{}: controls\n", self.app);
+        for e in view.elements.iter().filter(|e| !view.is_repeat(e)) {
+            let what = format!("#{} {}", e.n.unwrap_or(0), risk::describe(e));
+            let mut rest = e
+                .value
+                .as_ref()
+                .map_or(String::new(), |v| format!(" value={}", json!(v)));
             if e.enabled == Some(false) {
-                text += " disabled";
+                rest += " disabled";
             }
-            text.push('\n');
+            text += &format!("{what} [{} {} {} {}]{rest}\n", e.x, e.y, e.w, e.h);
+            plain += &format!("{what}{rest}\n");
         }
         self.seen = Some(view);
         Ok(Look {
             text,
+            plain,
             jpeg: self.wire.0.borrow().jpeg.clone(),
         })
     }
 
     /// Run lines in order; stops at the first that fails. Returns what happened.
-    pub fn act(&mut self, raw: &[String]) -> Result<String, String> {
+    /// `shown`: the model has the last screen, so #N and coordinates mean something.
+    pub fn act(&mut self, raw: &[String], shown: bool) -> Result<String, String> {
         self.check_stop()?;
         if raw.is_empty() || raw.len() > MAX_LINES {
             return Err(format!("send 1 to {MAX_LINES} lines"));
@@ -353,6 +369,11 @@ impl Hand {
                     line,
                     Line::PressElement { .. } | Line::TypeElement { .. } | Line::FocusElement { .. }
                 );
+            if old_screen && !shown {
+                return Err(format!(
+                    "{r:?}: you have not seen this app yet; here it is. Nothing was run"
+                ));
+            }
             if old_screen && parsed.iter().any(|(_, s)| matches!(s, Step::Named(..))) {
                 return Err(format!(
                     "{r:?}: after a line with a name, #N and coordinates no longer fit the screen; use names. Nothing was run"
@@ -365,7 +386,9 @@ impl Hand {
         }
         let mut out = String::new();
         let started = Instant::now();
-        for (r, step) in parsed {
+        let mut steps = parsed.into_iter().peekable();
+        while let Some((r, step)) = steps.next() {
+            let pressing = matches!(step, Step::Named(_, None) | Step::Line(Line::PressElement { .. }, _));
             if started.elapsed() > BATCH {
                 out += &format!("NOT RUN: {r}: this call took long enough. Send the rest again.\n");
                 break;
@@ -380,7 +403,9 @@ impl Hand {
             // The client reads #N; a name is only ours.
             let sent = match &line {
                 Line::PressElement { n } => format!("press #{n}"),
-                Line::TypeElement { n, text } => format!("type #{n} {}", json!(text)),
+                Line::TypeElement { n, text, replace } => {
+                    format!("{} #{n} {}", if *replace { "fill" } else { "type" }, json!(text))
+                }
                 _ => r.clone(),
             };
             let before = self.showing(&line);
@@ -392,6 +417,7 @@ impl Hand {
                     );
                     break;
                 }
+                Err(_) if pressing && self.is_open(steps.peek()) => out += &format!("not needed: {r}\n"),
                 Err(e) => {
                     out += &format!("FAILED: {r}: {e}\nLater lines were not run.\n");
                     break;
@@ -406,7 +432,7 @@ impl Hand {
     /// so a menu or field that the line before opened counts.
     fn settle_on(&mut self, step: Step, wait: bool) -> Result<(Line, Command), String> {
         let (name, text) = match step {
-            Step::Line(line, cmd) => return Ok((line, cmd)),
+            Step::Line(line, cmd) => return Ok((self.keep_long_text(line), cmd)),
             Step::Named(name, text) => (name, text),
         };
         let deadline = Instant::now() + APPEARS;
@@ -424,7 +450,7 @@ impl Hand {
             }
         };
         let line = match text {
-            Some(text) => Line::TypeElement { n, text },
+            Some(text) => self.keep_long_text(Line::TypeElement { n, text, replace: true }),
             None => Line::PressElement { n },
         };
         let cmd = gate_command(&line)?;
@@ -454,6 +480,29 @@ impl Hand {
     }
 
     /// Keep what was typed since the last Return, for the shell-text rule.
+    /// `fill` replaces the words in a field, never someone's whole text.
+    fn keep_long_text(&self, mut line: Line) -> Line {
+        if let Line::TypeElement { n, replace, .. } = &mut line
+            && let Some(view) = &self.seen
+        {
+            let short = |e: &AxElement| {
+                let holds = e.value.as_deref().unwrap_or_default();
+                e.role != "document" && holds.chars().count() < 200 && !holds.contains('\n')
+            };
+            *replace &= view.elements.iter().any(|e| e.n == Some(*n) && short(e));
+        }
+        line
+    }
+
+    /// A search button often refuses while its field is already open.
+    fn is_open(&self, next: Option<&(&String, Step)>) -> bool {
+        let (Some((_, Step::Named(name, Some(_)))), Some(view)) = (next, &self.seen) else {
+            return false;
+        };
+        let found = view.named(name, true).ok();
+        found.is_some() && view.elements.iter().any(|e| e.n == found && risk::is_search(e))
+    }
+
     fn note_typed(&mut self, line: &Line, cmd: &Command) {
         match line {
             Line::Type { text } | Line::TypeElement { text, .. } => self.typed.push_str(text),
@@ -467,28 +516,27 @@ impl Hand {
         }
     }
 
-    /// How often the app's fields show the text a line types; None when it
+    /// What the app's fields hold, before or after a line types; None when it
     /// types nothing or the app cannot be read.
-    fn showing(&mut self, line: &Line) -> Option<usize> {
-        let (Line::Type { text } | Line::TypeElement { text, .. }) = line else {
+    fn showing(&mut self, line: &Line) -> Option<Vec<String>> {
+        if !matches!(line, Line::Type { .. } | Line::TypeElement { .. }) {
             return None;
-        };
-        // Tables shorten long values, so the start of the text is compared.
-        let start: String = text.trim().chars().take(40).collect();
+        }
         let view = self.view().ok()?;
-        let values = view.elements.iter().filter_map(|e| e.value.as_deref());
-        Some(values.map(|v| v.matches(&start).count()).sum())
+        Some(view.elements.into_iter().filter_map(|e| e.value).collect())
     }
 
     /// Whether typed text shows up in the app. Apps can accept input and drop
     /// it, and the same text may have been there before.
-    fn arrived(&mut self, line: &Line, before: Option<usize>) -> bool {
-        if !matches!(line, Line::Type { .. } | Line::TypeElement { .. }) {
+    fn arrived(&mut self, line: &Line, before: Option<Vec<String>>) -> bool {
+        let (Line::Type { text } | Line::TypeElement { text, .. }) = line else {
             return true;
-        }
+        };
+        let filled = matches!(line, Line::TypeElement { replace: true, .. });
         (0..5).any(|_| {
             std::thread::sleep(SETTLE);
-            matches!((before, self.showing(line)), (Some(b), Some(now)) if now > b)
+            matches!((&before, self.showing(line)), (Some(b), Some(now))
+                if landed(text, b, &now) || filled && now.iter().any(|v| v.trim() == text.trim()))
         })
     }
 
@@ -717,6 +765,20 @@ fn display_of(capture: &dyn Capture, target: TargetBinding) -> Option<u32> {
     under.or(displays.first()).map(|d| d.id)
 }
 
+/// Whether fields that held `before` and hold `now` got this text. Long values
+/// come with their middle left out, so its start or its end is enough.
+fn landed(text: &str, before: &[String], now: &[String]) -> bool {
+    let chars: Vec<char> = text.trim().chars().collect();
+    let start: String = chars.iter().take(40).collect();
+    let end: String = chars[chars.len().saturating_sub(40)..].iter().collect();
+    let count = |values: &[String], part: &str| values.iter().map(|v| v.matches(part).count()).sum::<usize>();
+    let new_end = |v: &String| !before.contains(v) && v.trim_end().ends_with(&end);
+    !chars.is_empty()
+        && (count(now, &start) > count(before, &start)
+            || count(now, &end) > count(before, &end)
+            || now.iter().any(new_end))
+}
+
 /// A question longer than the screen would push its buttons off it.
 fn shorten(what: &str) -> String {
     const MAX: usize = 600;
@@ -786,5 +848,22 @@ fn explain(code: &str) -> String {
         "stale_target" => "that control changed or is gone; look again".into(),
         "off_target_window" => "that point or field is outside the app or covered by another window".into(),
         other => other.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::landed;
+
+    #[test]
+    fn knows_when_text_landed() {
+        let v = |s: &str| vec![s.to_string()];
+        assert!(landed("hi ", &v(""), &v("hi")));
+        assert!(landed("hi", &v("hi"), &v("hihi")));
+        assert!(!landed("hi", &v("hi"), &v("hi")), "it was there before");
+        assert!(!landed("hi", &v("a"), &v("b")));
+        let long = "x".repeat(300) + " END";
+        assert!(landed(&long, &v("start…y END"), &v("start…xx END")) || landed(&long, &v("s"), &v(&long)));
+        assert!(landed(" more", &v("start…old text"), &v("start…text more")));
     }
 }

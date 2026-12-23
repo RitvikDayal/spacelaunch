@@ -10,7 +10,7 @@ mod os {
     use windows::Win32::System::Console::{
         FreeConsole, GetConsoleProcessList, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
     };
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::{
         FindWindowW, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, SPI_GETCLIENTAREAANIMATION,
         SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, SystemParametersInfoW,
@@ -33,6 +33,11 @@ mod os {
 
     pub fn escape_down() -> bool {
         held(VK_ESCAPE.0 as i32)
+    }
+
+    /// Either button: which one is the main one depends on the user's settings.
+    pub fn button_down() -> bool {
+        held(VK_LBUTTON.0 as i32) || held(VK_RBUTTON.0 as i32)
     }
 
     /// The usable part of the screen at a point: left, top, right, bottom.
@@ -136,6 +141,9 @@ mod os {
     }
     pub fn escape_down() -> bool {
         false
+    }
+    pub fn button_down() -> bool {
+        true // not known here, so what the window library says counts
     }
     pub fn held(_: i32) -> bool {
         true // here the shortcut library says when it is let go
