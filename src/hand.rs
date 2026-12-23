@@ -157,11 +157,22 @@ impl View {
         named && rank(e).is_some() && self.elements.iter().any(|o| rank(o) > rank(e) && same(o))
     }
 
-    /// Every control by name and place, to tell whether the app changed.
-    /// Values are left out: clocks and counters tick.
+    /// Every control on screen by name and place, to tell whether the app
+    /// changed. Values are left out: clocks and counters tick.
     fn outline(&self) -> Vec<String> {
         let line = |e: &AxElement| format!("{} {:?} {:?}", risk::describe(e), (e.x, e.y, e.w, e.h), e.dialog);
-        self.elements.iter().map(line).collect()
+        self.elements.iter().filter(|e| e.n.is_some()).map(line).collect()
+    }
+    /// How to choose in a drop-down that did not take this text.
+    fn choosing(&self, line: &Line) -> String {
+        let Line::TypeElement { n, text, .. } = line else {
+            return String::new();
+        };
+        let list = self.elements.iter().find(|e| e.n == Some(*n) && e.role == "combobox");
+        let name = list.and_then(|e| risk::names(e).first().map(|n| n.to_string()));
+        name.map_or(String::new(), |name| {
+            format!("{name:?} is a drop-down: press {name:?}, then press {text:?}, as two lines.\n")
+        })
     }
     /// The controls with this name; the text fields when `field`.
     fn called(&self, name: &str, field: bool) -> Vec<&AxElement> {
@@ -662,7 +673,8 @@ impl Hand {
                 }
                 Ok(()) => {
                     out += &format!(
-                        "UNCONFIRMED: {r}: sent, but the app does not show that text. Check the screenshot.\nLater lines were not run.\n"
+                        "UNCONFIRMED: {r}: sent, but the app does not show that text. Check the screenshot.\n{}Later lines were not run.\n",
+                        self.seen.as_ref().map_or(String::new(), |v| v.choosing(&line))
                     );
                     break;
                 }
@@ -671,7 +683,8 @@ impl Hand {
                     out += &format!("not needed: {r}\n")
                 }
                 Err(e) => {
-                    out += &format!("FAILED: {r}: {e}\nLater lines were not run.\n");
+                    let how = self.seen.as_ref().map_or(String::new(), |v| v.choosing(&line));
+                    out += &format!("FAILED: {r}: {e}\n{how}Later lines were not run.\n");
                     break;
                 }
             }

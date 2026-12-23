@@ -776,3 +776,26 @@ fn typing_in_a_named_field_adds_to_it() {
     let acted = format!("{:?}", r.fake.acted.borrow());
     assert!(acted.contains("Insert(\" there\")"), "{acted}");
 }
+
+#[test]
+fn what_changes_further_down_does_not_undo_a_yes() {
+    let mut r = rig_with(true, |w| {
+        w.children.push(node("button", "Later news", [500, 5000, 80, 30]))
+    });
+    let out = act(&mut r, &["press enter"]).unwrap();
+    assert_eq!(r.asked.borrow().len(), 1);
+    assert!(out.starts_with("ok"), "{out}");
+}
+
+#[test]
+fn typing_into_a_drop_down_says_how_to_choose() {
+    let mut r = rig(true);
+    r.fake.tree.borrow_mut()[0]
+        .children
+        .push(node("combobox", "City", [460, 100, 80, 30]));
+    for line in ["type \"City\" \"Pune\"", "fill \"City\" \"Pune\""] {
+        r.hand.look().unwrap();
+        let out = act(&mut r, &[line]).unwrap();
+        assert!(out.contains("press \"City\", then press \"Pune\""), "{out}");
+    }
+}
