@@ -46,6 +46,8 @@ pub fn check_url(url: &str) -> Result<bool, String> {
     }
 }
 
+const RETRY: Duration = Duration::from_secs(1);
+
 /// One request to the model; returns its answer, which may still be coming.
 pub fn chat(model: &Model) -> Result<impl FnMut(&Value) -> Result<Reply, String>, String> {
     let local = check_url(&model.url)?;
@@ -76,13 +78,32 @@ pub fn chat(model: &Model) -> Result<impl FnMut(&Value) -> Result<Reply, String>
             // Thinking out loud makes a click take many times longer.
             body["chat_template_kwargs"] = json!({ "enable_thinking": think });
         }
-        let mut request = agent.post(&url).header("content-type", "application/json");
-        if let Some(auth) = &auth {
-            request = request.header("authorization", auth);
+        let send = || {
+            let mut request = agent.post(&url).header("content-type", "application/json");
+            if let Some(auth) = &auth {
+                request = request.header("authorization", auth);
+            }
+            request.send(body.to_string())
+        };
+        let mut reply = send();
+        // Nothing has run on this answer yet, so asking once more is safe.
+        let blip = match &reply {
+            Ok(r) => matches!(r.status().as_u16(), 429 | 500 | 502 | 503 | 529),
+            Err(ureq::Error::Timeout(_)) => false,
+            Err(_) => true,
+        };
+        if blip {
+            std::thread::sleep(RETRY);
+            reply = send();
         }
-        let mut reply = request
-            .send(body.to_string())
-            .map_err(|e| format!("cannot reach the model at {url}: {e}"))?;
+        let mut reply = reply.map_err(|e| {
+            let hint = if local {
+                ". Is the model's program running on this computer?"
+            } else {
+                ""
+            };
+            format!("cannot reach the model at {url}: {e}{hint}")
+        })?;
         let streams = reply
             .headers()
             .get("content-type")
@@ -419,6 +440,45 @@ mod tests {
         assert_eq!(e, "network", "a look changes nothing");
         drop_last(&mut m);
         assert_eq!(m.last().unwrap()["content"], "done", "{m:?}");
+    }
+
+    #[test]
+    fn a_short_failure_is_tried_once_more() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", server.local_addr().unwrap());
+        let model = |url: &str| Model {
+            url: url.into(),
+            name: "m".into(),
+            key: None,
+            think: false,
+            thousandths: false,
+        };
+        let serving = std::thread::spawn(move || {
+            let answer = r#"{"choices":[{"message":{"content":"hi"}}]}"#;
+            for (status, body) in [("503 Busy", "busy"), ("200 OK", answer)] {
+                let (mut c, _) = server.accept().unwrap();
+                // Closing with part of it unread would reset the connection.
+                let (mut asked, mut part) = (vec![], [0; 4096]);
+                while !asked.ends_with(b"}") {
+                    let n = c.read(&mut part).unwrap();
+                    asked.extend_from_slice(&part[..n]);
+                }
+                let size = body.len();
+                let head = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {size}\r\nconnection: close\r\n\r\n"
+                );
+                c.write_all((head + body).as_bytes()).unwrap();
+            }
+        });
+        let mut reply = chat(&model(&url)).unwrap()(&json!([])).unwrap();
+        assert_eq!(reply.message().unwrap()["content"], "hi");
+        serving.join().unwrap();
+        // The server is gone now.
+        let Err(e) = chat(&model(&url)).unwrap()(&json!([])) else {
+            panic!("no server, yet an answer")
+        };
+        assert!(e.contains("Is the model's program running"), "{e}");
     }
 
     #[test]
