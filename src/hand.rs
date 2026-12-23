@@ -35,7 +35,7 @@ const SETTLE: Duration = Duration::from_millis(150);
 pub enum Consent {
     #[default]
     Ask,
-    /// No questions, except for the user's own `always_ask` words.
+    /// No questions, except before clicking a control the user's `always_ask` names.
     NoAsk,
     /// Say what would happen; send nothing.
     DryRun,

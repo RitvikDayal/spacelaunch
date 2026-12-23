@@ -104,7 +104,7 @@ Optional. `%APPDATA%\spacelaunch\config.json` on Windows, `~/.config/spacelaunch
 | Mode | What it does |
 |---|---|
 | `ask` | The default: asks before sharing an app and before risky actions |
-| `no-ask` | Asks nothing. **It can then send, buy and delete on its own**, so use it only where a mistake costs nothing. Words in `always_ask` still ask; passwords, password managers, `never_apps` and dangerous shell text stay blocked; Esc twice still stops it |
+| `no-ask` | Asks nothing. **It can then send, buy and delete on its own**, so use it only where a mistake costs nothing. Clicking a control named in `always_ask` still asks, but keys and drags do not; passwords, password managers, `never_apps` and dangerous shell text stay blocked; Esc twice still stops it |
 | `dry-run` | Asks before sharing an app, looks at it and says what it would do and where it would ask, but sends nothing to it |
 
 - Keys stay in the environment; the file only names the variable.
