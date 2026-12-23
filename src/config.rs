@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus};
 
+use global_hotkey::hotkey::HotKey;
 use regex::Regex;
 use serde_json::{Value, json};
 
@@ -22,6 +23,12 @@ pub struct Config {
     pub always_ask: Vec<String>,
     pub never_apps: Vec<String>,
     pub mode: Consent,
+    /// A speech service; None is the model on this computer.
+    pub speech: Option<Model>,
+    /// Part of the microphone's name; None is the system's default.
+    pub mic: Option<String>,
+    /// Held to talk to the orb, and the Windows number of its key.
+    pub hotkey: (String, i32),
 }
 
 /// AIs that work without a settings file once their app or key is there.
@@ -81,7 +88,16 @@ fn words(v: &Value, key: &str) -> Result<Vec<String>, String> {
 /// would be worse than not starting.
 fn parse(text: &str) -> Result<Config, String> {
     let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
-    let known_keys = ["default", "agents", "always_ask", "never_apps", "mode"];
+    let known_keys = [
+        "default",
+        "agents",
+        "always_ask",
+        "never_apps",
+        "mode",
+        "speech",
+        "mic",
+        "hotkey",
+    ];
     let top = v.as_object().ok_or("the settings must be an object")?;
     if let Some(k) = top.keys().find(|k| !known_keys.contains(&k.as_str())) {
         return Err(format!("unknown setting {k:?}; there is {}", known_keys.join(", ")));
@@ -117,13 +133,49 @@ fn parse(text: &str) -> Result<Config, String> {
             _ => return Err("\"mode\" must be \"ask\", \"no-ask\" or \"dry-run\"".into()),
         },
     };
+    let speech = match &v["speech"] {
+        Value::Null => None,
+        s => match read_agent(s).map_err(|e| format!("\"speech\": {e}"))? {
+            Agent::Model { model, .. } => Some(model),
+            Agent::App(_) => return Err("\"speech\" needs \"url\" and \"model\"".into()),
+        },
+    };
+    let mic = match &v["mic"] {
+        Value::Null => None,
+        m => Some(
+            m.as_str()
+                .filter(|m| !m.trim().is_empty())
+                .ok_or("\"mic\" must be a microphone's name")?,
+        ),
+    };
+    let mic = mic.map(str::to_lowercase);
+    let hotkey = match &v["hotkey"] {
+        Value::Null => "Ctrl+Space",
+        h => h.as_str().ok_or("\"hotkey\" must be text")?,
+    };
+    let key = key_number(hotkey).map_err(|e| format!("\"hotkey\": {e}"))?;
     Ok(Config {
         mode,
+        speech,
+        mic,
+        hotkey: (hotkey.into(), key),
         default,
         agents,
         always_ask: words(&v["always_ask"], "always_ask")?,
         never_apps: words(&v["never_apps"], "never_apps")?,
     })
+}
+
+/// Only keys whose number is sure: a wrong one would leave the microphone open.
+fn key_number(hotkey: &str) -> Result<i32, String> {
+    let key = hotkey.parse::<HotKey>().map_err(|e| e.to_string())?.key.to_string();
+    let last = key.bytes().last().unwrap_or_default() as i32;
+    match (key.as_str(), key.strip_prefix('F').and_then(|n| n.parse::<i32>().ok())) {
+        ("Space", _) => Ok(0x20),
+        (_, Some(n @ 1..=24)) => Ok(0x6f + n),
+        (k, _) if k.starts_with("Key") || k.starts_with("Digit") => Ok(last),
+        _ => Err("the key must be Space, a letter, a digit or F1 to F24".into()),
+    }
 }
 
 fn read_agent(a: &Value) -> Result<Agent, String> {
@@ -213,6 +265,22 @@ fn find_program(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// What Claude Code needs to have these tools without any setup. SpaceLaunch
+/// asks the user itself, so Claude need not ask before each call.
+fn claude_options() -> Result<[String; 2], String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let file = path().ok_or("no settings folder")?.with_file_name("claude-mcp.json");
+    let tools = json!({ "mcpServers": { "spacelaunch": { "command": exe } } });
+    file.parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&file, tools.to_string()))
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok([
+        format!("--mcp-config={}", file.display()),
+        "--allowedTools=mcp__spacelaunch".into(),
+    ])
+}
+
 /// Start the AI's own app here, with the request as its first message.
 pub fn open(run: &[String], request: &str) -> Result<ExitStatus, String> {
     // A request that looks like an option could change how the app runs.
@@ -221,10 +289,16 @@ pub fn open(run: &[String], request: &str) -> Result<ExitStatus, String> {
     }
     let (program, args) = run.split_first().ok_or("no command")?;
     let found = find_program(program).ok_or_else(|| format!("{program} is not installed"))?;
+    let ours = if found.file_stem().is_some_and(|n| n == "claude") {
+        claude_options()?.to_vec()
+    } else {
+        Vec::new()
+    };
     Command::new(found)
         // cmd.exe, which runs .cmd files, looks in the current folder first.
         .env("NoDefaultCurrentDirectoryInExePath", "1")
         .args(args)
+        .args(ours)
         .arg(request)
         .status()
         .map_err(|e| format!("{program}: {e}"))
@@ -263,6 +337,19 @@ mod tests {
     }
 
     #[test]
+    fn knows_the_number_of_the_hotkey() {
+        for (h, n) in [
+            ("Ctrl+Space", 0x20),
+            ("Alt+A", 0x41),
+            ("Ctrl+Shift+7", 0x37),
+            ("F9", 0x78),
+            ("Ctrl+F24", 0x87),
+        ] {
+            assert_eq!(key_number(h), Ok(n), "{h}");
+        }
+    }
+
+    #[test]
     fn asking_is_the_default() {
         assert_eq!(parse("{}").unwrap().mode, Consent::Ask);
         assert_eq!(parse(r#"{"mode":"no-ask"}"#).unwrap().mode, Consent::NoAsk);
@@ -288,6 +375,11 @@ mod tests {
             r#"{"default":5}"#,
             r#"{"mode":"yolo"}"#,
             r#"{"mode":true}"#,
+            r#"{"speech":{"run":["x"]}}"#,
+            r#"{"speech":{"url":"http://x"}}"#,
+            r#"{"mic":""}"#,
+            r#"{"hotkey":"banana"}"#,
+            r#"{"hotkey":"Ctrl+Home"}"#,
             r#"{"agents":{"a":{"url":"http://x","model":"m","key_env":5}}}"#,
             "[]",
         ] {

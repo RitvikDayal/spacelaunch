@@ -12,6 +12,7 @@ const MAX_STEPS: usize = 40;
 /// Old screens are cut to this, so a small context window lasts.
 const OLD_RESULT: usize = 300;
 
+#[derive(Clone)]
 pub struct Model {
     pub url: String,
     pub name: String,

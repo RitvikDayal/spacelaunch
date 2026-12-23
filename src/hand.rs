@@ -18,6 +18,7 @@ use freefall_gate::{Action, Command, Platform, Rules};
 use freefall_lines::keys::{is_modifier, normalize_key};
 use serde_json::json;
 
+use crate::link::{self, State};
 use crate::platform::{self, Opened};
 use crate::risk;
 
@@ -112,6 +113,29 @@ impl View {
         out.sort_by_key(|e| e.w * e.h);
         out
     }
+    /// A line in words, for the user.
+    fn saying(&self, line: &Line) -> String {
+        let name = |n: &u32| self.elements.iter().find(|e| e.n == Some(*n)).map(risk::describe);
+        match line {
+            Line::TypeElement { n, .. } => format!("{} into {}", describe(line), name(n).unwrap_or_default()),
+            Line::PressElement { n } | Line::FocusElement { n } => format!("press {}", name(n).unwrap_or_default()),
+            Line::Scroll { .. } => "scroll".into(),
+            _ => describe(line),
+        }
+    }
+    /// Where on the screen a line works, in pixels.
+    fn on_screen(&self, line: &Line) -> Option<[f32; 2]> {
+        let (x, y) = match line {
+            Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => {
+                let e = self.elements.iter().find(|e| e.n == Some(*n))?;
+                (e.x + e.w / 2, e.y + e.h / 2)
+            }
+            _ => line.point()?,
+        };
+        let [left, top, w, h] = self.meta.region?;
+        let along = |v: i64, of: u32, from: f64, size: f64| (from + v as f64 / of.max(1) as f64 * size) as f32;
+        Some([along(x, self.meta.width, left, w), along(y, self.meta.height, top, h)])
+    }
     /// Every control by name and place, to tell whether the app changed.
     /// Values are left out: clocks and counters tick.
     fn outline(&self) -> Vec<String> {
@@ -183,6 +207,7 @@ impl Hand {
     fn check_stop(&mut self) -> Result<(), String> {
         self.client.poll_user()?;
         if self.client.stopped() {
+            link::tell(State::Stopped, "Nothing else will happen.", None);
             return Err("stopped: the user pressed Esc twice. Do not attach again unless they ask you to".into());
         }
         Ok(())
@@ -364,6 +389,7 @@ impl Hand {
             }
         }
         let seen = self.seen.as_ref().ok_or("look first")?;
+        link::tell(State::Acting, &shorten(&seen.saying(line)), seen.on_screen(line));
         self.count += 1;
         let id = format!("c{}", self.count);
         let element = match line {

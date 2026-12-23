@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use freefall_client_core::privacy::is_password_manager;
 
 use crate::hand::{Consent, Hand, Look, MAX_LINES};
+use crate::link::{self, State};
 use crate::platform;
 
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -103,6 +104,10 @@ fn ruled_out(never: &[String], names: &[String]) -> Result<(), String> {
     if names.iter().any(|n| never.iter().any(|never| same_app(never, n))) {
         return Err("the user's settings rule this app out".into());
     }
+    // Through the orb an AI could answer its own questions.
+    if names.iter().any(|n| same_app(n, env!("CARGO_PKG_NAME"))) {
+        return Err("SpaceLaunch itself is never shared".into());
+    }
     if names.iter().any(|n| is_password_manager(n, "")) {
         return Err("password managers are never shared".into());
     }
@@ -110,6 +115,12 @@ fn ruled_out(never: &[String], names: &[String]) -> Result<(), String> {
 }
 
 pub fn call(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<Vec<Value>, String> {
+    let result = use_tool(s, images, name, args);
+    link::tell(State::Thinking, "", None);
+    result
+}
+
+fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<Vec<Value>, String> {
     match name {
         "apps" => Ok(vec![text(platform::apps()?.join("\n"))]),
         "attach" => {
@@ -126,6 +137,7 @@ pub fn call(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
                 return Err("the user said no to this app a moment ago, so they were not asked again. Stop and ask them in the chat".into());
             }
             platform::find(app)?;
+            link::tell(State::Thinking, &format!("Opening {app}"), None);
             // On Linux `pid:N` names a process; say which app that is.
             let pid = app.strip_prefix("pid:").and_then(|p| p.trim().parse().ok());
             let also = pid.map_or(String::new(), |p| format!(" ({:?})", platform::names(p)));
@@ -133,7 +145,7 @@ pub fn call(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
                 "Let the AI see and use {app:?}{also}?\n\nScreenshots of its windows go to the AI app you are using and its model, which can then click and type in it.\n{}",
                 platform::STOP_HINT
             );
-            if s.consent != Consent::NoAsk && !platform::ask(&question) {
+            if s.consent != Consent::NoAsk && !link::ask(&question) {
                 s.refused.push((app.into(), Instant::now()));
                 return Err(
                     "the user said no to sharing this app. Do not ask again; tell them what you needed it for".into(),
@@ -142,7 +154,7 @@ pub fn call(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
             let opened = platform::open(app)?;
             // An app can answer to several names; the settings may use another.
             ruled_out(&s.never, &platform::names(opened.target.pid))?;
-            let mut h = Hand::new(app, opened, Box::new(platform::ask), s.consent)?;
+            let mut h = Hand::new(app, opened, Box::new(link::ask), s.consent)?;
             // Browsers list a page's controls only a moment after the first look.
             h.look()?;
             std::thread::sleep(Duration::from_millis(700));
@@ -288,6 +300,7 @@ mod tests {
         let never = names(&["python3"]);
         assert!(ruled_out(&never, &names(&["app.py", "python3"])).is_err());
         assert!(ruled_out(&never, &names(&["app.py"])).is_ok());
+        assert!(ruled_out(&[], &names(&[r"C:\x\SpaceLaunch.exe"])).is_err());
         assert!(ruled_out(&[], &names(&["x", r"C:\Program Files\KeePassXC\KeePassXC.exe"])).is_err());
         let e = call(&mut Session::default(), true, "attach", &json!({ "app": "KeePassXC" })).unwrap_err();
         assert!(e.contains("password managers"), "{e}");

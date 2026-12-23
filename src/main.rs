@@ -4,10 +4,11 @@ use spacelaunch::agent::{self, Model};
 use spacelaunch::config::{self, Agent};
 use spacelaunch::hand::Consent;
 use spacelaunch::mcp::Session;
-use spacelaunch::{mcp, platform, risk};
+use spacelaunch::{mcp, orb, platform, risk};
 
 const USAGE: &str = "usage:
   spacelaunch \"use gemini to prepare notes on X\"        start the AI you name with your request
+  spacelaunch orb                                        the orb: hold it and say what you want
   spacelaunch [--text]                                   tools for an AI app (MCP over stdio)
   spacelaunch run --model NAME [--url URL] [--text] TASK  use a model directly
 
@@ -54,6 +55,8 @@ fn main() {
             let (input, output) = (std::io::stdin().lock(), std::io::stdout().lock());
             return or_fail(mcp::serve(input, output, args.is_empty(), session).map_err(|e| e.to_string()));
         }
+        ["orb"] if no_ask || dry_run => or_fail(Err("the orb takes \"mode\" from the settings".into())),
+        ["orb"] => return or_fail(orb::run(&settings)),
         ["run", ref rest @ ..] => {
             let (mut images, mut name, mut task) = (true, None, None);
             let mut url = "http://127.0.0.1:11434/v1";
