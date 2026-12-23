@@ -688,3 +688,14 @@ fn without_a_picture_nothing_is_clicked_by_place() {
     assert!(act("scroll 200 200 0 300").unwrap().starts_with("ok"));
     assert!(act("press #2").unwrap().starts_with("ok"));
 }
+
+#[test]
+fn a_button_wins_over_a_search_box_of_the_same_name() {
+    let mut r = rig(true);
+    r.fake.tree.borrow_mut()[0].children.extend([
+        node("combobox", "Search", [400, 100, 50, 30]),
+        node("button", "Search", [460, 100, 80, 30]),
+    ]);
+    let out = act(&mut r, &["press \"Search\""]).unwrap();
+    assert!(out.contains("ok: press"), "{out}");
+}

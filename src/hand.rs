@@ -180,6 +180,10 @@ impl View {
         if found.iter().any(|e| e.role != "text") {
             found.retain(|e| e.role != "text");
         }
+        // A search box and its button too.
+        if !field && found.iter().any(|e| !risk::takes_text(e)) {
+            found.retain(|e| !risk::takes_text(e));
+        }
         found
     }
     /// The number of the one control with this name; a text field when `field`.

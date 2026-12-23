@@ -16,7 +16,7 @@ pub const FRONT: &str = "App in front: ";
 pub const SAID: &str = "The user said: ";
 const LEARN_IT: &str = "The user just told you how this is done. If it worked, call `learn` once: the app, the task in the words of their first request, and the lines to send again. Then answer: ok";
 const MAX_STEPS: usize = 40;
-/// After this many tries that failed, the user is asked instead.
+/// After this many tries in a row that failed, the user is asked instead.
 const MAX_FAILED: usize = 4;
 /// Old screens are cut to this, so a small context window lasts.
 const OLD_RESULT: usize = 300;
@@ -199,9 +199,9 @@ fn work(
                 Ok(Written::Whole(args)) => tool(Use::Tool(&name, &args)),
                 Err(e) => Err(e),
             });
-            if let Some(e) = results.last().filter(|_| is_act).and_then(failure) {
-                failed += 1;
-                why = Some(e);
+            if let Some(result) = results.last().filter(|_| is_act) {
+                why = failure(result);
+                failed = if why.is_some() { failed + 1 } else { 0 };
             }
         }
         let message = reply.message()?;
@@ -418,6 +418,31 @@ mod tests {
             (n, messages.last().unwrap()["role"].as_str()),
             (MAX_FAILED, Some("assistant"))
         );
+    }
+
+    #[test]
+    fn failures_it_got_past_do_not_count() {
+        let (mut n, mut tried) = (0, 0);
+        let answer = run(
+            &mut vec![],
+            false,
+            |_| {
+                n += 1;
+                let args = json!({ "app": "x", "lines": [format!("wait {n}")] });
+                match n {
+                    1..=12 => {
+                        says(json!({ "tool_calls": [{ "id": "1", "function": { "name": "act", "arguments": args } }] }))
+                    }
+                    _ => says(json!({ "content": "done" })),
+                }
+            },
+            |_| {
+                tried += 1;
+                let text = if tried % 2 == 0 { "ok: a" } else { "FAILED: a: no" };
+                Ok(vec![json!({ "type": "text", "text": text })])
+            },
+        );
+        assert_eq!(answer.unwrap(), "done");
     }
 
     #[test]
