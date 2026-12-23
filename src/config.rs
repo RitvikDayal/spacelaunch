@@ -200,7 +200,7 @@ fn read_agent(a: &Value) -> Result<Agent, String> {
     let fields = a.as_object().ok_or("must be an object")?;
     if let Some(k) = fields
         .keys()
-        .find(|k| !["run", "url", "model", "key_env", "images"].contains(&k.as_str()))
+        .find(|k| !["run", "url", "model", "key_env", "images", "think", "thousandths"].contains(&k.as_str()))
     {
         return Err(format!("unknown setting {k:?}"));
     }
@@ -220,10 +220,11 @@ fn read_agent(a: &Value) -> Result<Agent, String> {
             Ok(Agent::App(run))
         };
     }
-    let images = match &a["images"] {
-        Value::Null => true,
-        v => v.as_bool().ok_or("\"images\" must be true or false")?,
+    let flag = |k: &str, without: bool| match &a[k] {
+        Value::Null => Ok(without),
+        v => v.as_bool().ok_or(format!("{k:?} must be true or false")),
     };
+    let images = flag("images", true)?;
     let key = text("key_env")?
         .and_then(|k| std::env::var(k).ok())
         .filter(|k| !k.trim().is_empty());
@@ -231,6 +232,8 @@ fn read_agent(a: &Value) -> Result<Agent, String> {
         url: text("url")?.ok_or("needs \"run\", or \"url\" and \"model\"")?,
         name: text("model")?.ok_or("needs a \"model\"")?,
         key,
+        think: flag("think", false)?,
+        thousandths: flag("thousandths", false)?,
     };
     Ok(Agent::Model { model, images })
 }

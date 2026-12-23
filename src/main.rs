@@ -99,6 +99,8 @@ fn main() {
                     url: url.into(),
                     name: name.to_string(),
                     key,
+                    think: false,
+                    thousandths: false,
                 },
                 session,
             )

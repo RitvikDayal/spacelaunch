@@ -699,3 +699,30 @@ fn a_button_wins_over_a_search_box_of_the_same_name() {
     let out = act(&mut r, &["press \"Search\""]).unwrap();
     assert!(out.contains("ok: press"), "{out}");
 }
+
+#[test]
+fn places_in_thousandths_land_on_the_same_spot() {
+    let mut r = rig(true);
+    let posted = |r: &mut Rig, line: &str| {
+        r.fake.posted.borrow_mut().clear();
+        act(r, &[line]).unwrap();
+        format!("{:?}", r.fake.posted.borrow())
+    };
+    let lines = [
+        ("click 640 400", "click 500 500"),
+        ("click 640 400 right", "click 500 500 right"),
+        ("double 640 400", "double 500 500"),
+        ("drag 128 80 640 400", "drag 100 100 500 500"),
+        ("scroll 640 400 0 400", "scroll 500 500 0 500"),
+    ];
+    let pixels = lines.map(|(line, _)| posted(&mut r, line));
+    r.hand.thousandths = true;
+    let text = r.hand.look().unwrap().text;
+    assert!(
+        text.contains("thousandths") && text.contains("[78 250 62 37]"),
+        "{text}"
+    );
+    assert_eq!(lines.map(|(_, line)| posted(&mut r, line)), pixels);
+    let err = act(&mut r, &["click 1000 5"]).unwrap_err();
+    assert!(err.contains("0 to 999"), "{err}");
+}

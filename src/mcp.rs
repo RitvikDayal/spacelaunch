@@ -92,6 +92,8 @@ pub struct Session {
     /// The user's own words run here, and no AI sees the screen, so opening
     /// and looking at an app needs no question.
     direct: bool,
+    /// See `Hand::thousandths`.
+    pub thousandths: bool,
 }
 
 impl Session {
@@ -281,6 +283,7 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
     // An app can answer to several names; the settings may use another.
     ruled_out(&s.never, &platform::names(opened.target.pid))?;
     let mut h = Hand::new(app, opened, Box::new(link::ask), s.consent)?;
+    h.thousandths = s.thousandths;
     h.look()?;
     s.hand = Some(h);
     Ok(true)

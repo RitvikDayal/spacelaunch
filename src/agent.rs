@@ -26,6 +26,10 @@ pub struct Model {
     pub url: String,
     pub name: String,
     pub key: Option<String>,
+    /// Let a local model think first: slower, and some cannot do without.
+    pub think: bool,
+    /// See `Hand::thousandths`.
+    pub thousandths: bool,
 }
 
 /// Screens go to this address, so plain http is only for this computer.
@@ -56,7 +60,7 @@ pub fn chat(model: &Model) -> Result<impl FnMut(&Value) -> Result<Reply, String>
     let agent: ureq::Agent = config.build().into();
     let url = format!("{}/chat/completions", model.url.trim_end_matches('/'));
     let auth = model.key.as_ref().map(|k| format!("Bearer {}", k.trim()));
-    let name = model.name.clone();
+    let (name, think) = (model.name.clone(), model.think);
     Ok(move |messages: &Value| {
         let functions: Vec<Value> = tools()
             .as_array()
@@ -70,7 +74,7 @@ pub fn chat(model: &Model) -> Result<impl FnMut(&Value) -> Result<Reply, String>
         let mut body = json!({ "model": name, "messages": messages, "tools": functions, "stream": true });
         if local {
             // Thinking out loud makes a click take many times longer.
-            body["chat_template_kwargs"] = json!({ "enable_thinking": false });
+            body["chat_template_kwargs"] = json!({ "enable_thinking": think });
         }
         let mut request = agent.post(&url).header("content-type", "application/json");
         if let Some(auth) = &auth {
@@ -169,11 +173,10 @@ fn work(
     mut tool: impl FnMut(Use) -> Result<Vec<Value>, String>,
 ) -> Result<String, String> {
     let mut last = (Value::Null, 0);
-    let mut failed = 0;
+    let (mut why, mut failed) = (None::<String>, 0);
     for _ in 0..MAX_STEPS {
         let mut reply = chat(&json!(messages))?;
         let mut results = Vec::new();
-        let mut why = None;
         while let Some(name) = reply.call(results.len())? {
             let i = results.len();
             // Whether it is the same call a third time shows only at its end.
@@ -200,8 +203,12 @@ fn work(
                 Err(e) => Err(e),
             });
             if let Some(result) = results.last().filter(|_| is_act) {
-                why = failure(result);
-                failed = if why.is_some() { failed + 1 } else { 0 };
+                let repeated = last.1 > 2;
+                match failure(result) {
+                    Some(e) if !repeated => (why, failed) = (Some(e), failed + 1),
+                    Some(_) => failed += 1,
+                    None => (why, failed) = (None, 0),
+                }
             }
         }
         let message = reply.message()?;
@@ -226,8 +233,9 @@ fn work(
                 { "type": "text", "text": "The app now:" },
                 { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{data}") } } ] }));
         }
-        if let Some(why) = why.filter(|_| failed >= MAX_FAILED) {
-            let said = format!("I tried {failed} times and it did not work: {why}. How do you do this?");
+        if failed >= MAX_FAILED {
+            let why = why.map_or(String::new(), |w| format!(": {w}"));
+            let said = format!("I tried {failed} times and it did not work{why}. How do you do this?");
             messages.push(json!({ "role": "assistant", "content": said }));
             return Ok(said);
         }
@@ -236,6 +244,7 @@ fn work(
 }
 
 pub fn start(task: &str, images: bool, model: &Model, mut session: Session) -> Result<String, String> {
+    session.thousandths = model.thousandths;
     let mut messages = vec![
         json!({ "role": "system", "content": INSTRUCTIONS }),
         json!({ "role": "user", "content": task }),
@@ -292,6 +301,7 @@ pub fn talk(
     model: &Model,
     mut session: Session,
 ) -> Result<(), String> {
+    session.thousandths = model.thousandths;
     let mut chat = chat(model)?;
     let mut messages = vec![json!({ "role": "system", "content": computer_use() })];
     let mut asked = false;

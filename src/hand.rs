@@ -245,6 +245,44 @@ fn by_name(raw: &str) -> Option<(String, Option<String>)> {
     }
 }
 
+fn to_pixels(line: &mut Line, (width, height): (u32, u32)) -> Result<(), String> {
+    let across = |v: &mut i64| *v = *v * width as i64 / 1000;
+    let down = |v: &mut i64| *v = *v * height as i64 / 1000;
+    let mut places = vec![];
+    match line {
+        Line::Move { x, y } | Line::Click { x, y, .. } | Line::Double { x, y } => places.push((x, y)),
+        Line::Drag { x1, y1, x2, y2 } => places.extend([(x1, y1), (x2, y2)]),
+        Line::Scroll { x, y, dx, dy } => {
+            across(dx);
+            down(dy);
+            places.push((x, y));
+        }
+        _ => {}
+    }
+    for (x, y) in places {
+        if !(0..1000).contains(x) || !(0..1000).contains(y) {
+            return Err("places go from 0 to 999".into());
+        }
+        across(x);
+        down(y);
+    }
+    Ok(())
+}
+
+fn in_pixels(line: &Line) -> Option<String> {
+    Some(match line {
+        Line::Move { x, y } => format!("move {x} {y}"),
+        Line::Double { x, y } => format!("double {x} {y}"),
+        Line::Drag { x1, y1, x2, y2 } => format!("drag {x1} {y1} {x2} {y2}"),
+        Line::Scroll { x, y, dx, dy } => format!("scroll {x} {y} {dx} {dy}"),
+        Line::Click { x, y, button, count } => {
+            let button = format!("{button:?}").to_lowercase();
+            format!("click {x} {y} {button} x{count}")
+        }
+        _ => return None,
+    })
+}
+
 /// What the model has seen of the app as it is now.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Shown {
@@ -272,11 +310,15 @@ fn on_old_screen(line: &Line) -> bool {
 }
 
 /// Read one line. `#N` and coordinates belong to a screen the model has seen.
-fn read(raw: &str, shown: Shown, after_name: bool) -> Result<Step, String> {
+/// `size`: the screenshot's, when the model counts places in thousandths of it.
+fn read(raw: &str, shown: Shown, after_name: bool, size: Option<(u32, u32)>) -> Result<Step, String> {
     if let Some((name, text)) = by_name(raw) {
         return Ok(Step::Named(name, text));
     }
-    let line = lines::parse(raw).map_err(|e| format!("{raw:?}: {e}"))?;
+    let mut line = lines::parse(raw).map_err(|e| format!("{raw:?}: {e}"))?;
+    if let Some(size) = size {
+        to_pixels(&mut line, size).map_err(|e| format!("{raw:?}: {e}"))?;
+    }
     let cmd = gate_command(&line).map_err(|e| format!("{raw:?}: {e}"))?;
     let old_screen = on_old_screen(&line);
     if old_screen && shown == Shown::Nothing {
@@ -296,13 +338,17 @@ fn read(raw: &str, shown: Shown, after_name: bool) -> Result<Step, String> {
     Ok(Step::Line(line, cmd))
 }
 
-fn read_all(raw: impl Iterator<Item = String>, shown: Shown) -> impl Iterator<Item = Result<(String, Step), String>> {
+fn read_all(
+    raw: impl Iterator<Item = String>,
+    shown: Shown,
+    size: Option<(u32, u32)>,
+) -> impl Iterator<Item = Result<(String, Step), String>> {
     let mut after_name = false;
     raw.enumerate().map(move |(i, r)| {
         if i >= MAX_LINES {
             return Err(format!("{r:?}: at most {MAX_LINES} lines in one call"));
         }
-        let step = read(&r, shown, after_name)?;
+        let step = read(&r, shown, after_name, size)?;
         after_name |= matches!(step, Step::Named(..));
         Ok((r, step))
     })
@@ -310,7 +356,7 @@ fn read_all(raw: impl Iterator<Item = String>, shown: Shown) -> impl Iterator<It
 
 /// Whether this line works on any screen, so it can run without a look first.
 pub fn needs_no_look(raw: &str) -> bool {
-    read(raw, Shown::Nothing, false).is_ok()
+    read(raw, Shown::Nothing, false, None).is_ok()
 }
 
 /// A line without the words it typed, which differ each time.
@@ -335,6 +381,8 @@ pub struct Hand {
     ask: Ask,
     consent: Consent,
     rules: Rules,
+    /// The model counts places in thousandths of the screenshot, not in pixels.
+    pub thousandths: bool,
     /// What the AI last saw: its coordinates and #N refer to this.
     seen: Option<View>,
     /// The last click landed in a text control, so typing goes there.
@@ -372,6 +420,7 @@ impl Hand {
             ask,
             consent,
             rules: Rules::new(Platform::host()),
+            thousandths: false,
             seen: None,
             in_text: false,
             typed: String::new(),
@@ -449,9 +498,19 @@ impl Hand {
     pub fn look(&mut self) -> Result<Look, String> {
         let view = self.view()?;
         let mut text = format!(
-            "{}: screenshot {}x{}, coordinates are pixels of it. Controls (x y w h):\n",
-            self.app, view.meta.width, view.meta.height
+            "{}: screenshot {}x{}, coordinates are {}. Controls (x y w h):\n",
+            self.app,
+            view.meta.width,
+            view.meta.height,
+            match self.thousandths {
+                true => "thousandths of it: 0 0 is the top left, 999 999 the bottom right",
+                false => "pixels of it",
+            }
         );
+        let (across, down) = match self.thousandths {
+            true => (view.meta.width as i64, view.meta.height as i64),
+            false => (1000, 1000),
+        };
         let mut plain = format!("{}: controls\n", self.app);
         for e in view.elements.iter().filter(|e| !view.is_repeat(e)) {
             let what = format!("#{} {}", e.n.unwrap_or(0), risk::describe(e));
@@ -462,7 +521,9 @@ impl Hand {
             if e.enabled == Some(false) {
                 rest += " disabled";
             }
-            text += &format!("{what} [{} {} {} {}]{rest}\n", e.x, e.y, e.w, e.h);
+            let place = [(e.x, across), (e.y, down), (e.w, across), (e.h, down)];
+            let [x, y, w, h] = place.map(|(v, of)| v * 1000 / of.max(1));
+            text += &format!("{what} [{x} {y} {w} {h}]{rest}\n");
             plain += &format!("{what}{rest}\n");
         }
         self.seen = Some(view);
@@ -480,7 +541,7 @@ impl Hand {
             return Err(format!("send 1 to {MAX_LINES} lines"));
         }
         // Every line is read before any runs, so a bad one leaves nothing half done.
-        let steps: Result<Vec<_>, _> = read_all(raw.iter().cloned(), shown).collect();
+        let steps: Result<Vec<_>, _> = read_all(raw.iter().cloned(), shown, self.size()).collect();
         let steps = steps.map_err(|e| format!("{e}. Nothing was run"))?;
         self.run_all(steps.into_iter().map(Ok), BATCH)
     }
@@ -488,7 +549,12 @@ impl Hand {
     /// The same for lines that are still being written: each runs once it is there.
     pub fn act_as_written(&mut self, raw: &mut dyn Iterator<Item = String>, shown: Shown) -> Result<String, String> {
         // Nobody waits for this call to end but the model that writes it.
-        self.run_all(read_all(raw, shown), Duration::MAX)
+        self.run_all(read_all(raw, shown, self.size()), Duration::MAX)
+    }
+
+    fn size(&self) -> Option<(u32, u32)> {
+        let meta = &self.seen.as_ref()?.meta;
+        self.thousandths.then_some((meta.width, meta.height))
     }
 
     fn run_all(
@@ -718,7 +784,9 @@ impl Hand {
             }
             _ => None,
         };
-        let command = json!({ "cmd_id": id, "line": raw, "frame_seq": seen.meta.seq, "element": element });
+        // The very line that was checked, not what the model wrote.
+        let sent = in_pixels(line).filter(|_| self.thousandths);
+        let command = json!({ "cmd_id": id, "line": sent.as_deref().unwrap_or(raw), "frame_seq": seen.meta.seq, "element": element });
         let event = json!({ "type": ev::COMMANDS, "ts": 0.0, "data": { "cmds": [command] } });
         self.wire.0.borrow_mut().commands.push_back(event.to_string());
         let deadline = Instant::now() + LINE_TIMEOUT;
