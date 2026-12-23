@@ -241,6 +241,15 @@ fn by_name(raw: &str) -> Option<(String, Option<String>)> {
     }
 }
 
+/// What the model has seen of the app as it is now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    Nothing,
+    /// The list of controls, no picture.
+    Controls,
+    Picture,
+}
+
 /// Whether steps to remember name a place or number that only fits one screen.
 /// Scrolling is fine: anywhere in the page does.
 pub fn has_fixed_place(steps: &str) -> bool {
@@ -259,15 +268,21 @@ fn on_old_screen(line: &Line) -> bool {
 }
 
 /// Read one line. `#N` and coordinates belong to a screen the model has seen.
-fn read(raw: &str, shown: bool, after_name: bool) -> Result<Step, String> {
+fn read(raw: &str, shown: Shown, after_name: bool) -> Result<Step, String> {
     if let Some((name, text)) = by_name(raw) {
         return Ok(Step::Named(name, text));
     }
     let line = lines::parse(raw).map_err(|e| format!("{raw:?}: {e}"))?;
     let cmd = gate_command(&line).map_err(|e| format!("{raw:?}: {e}"))?;
     let old_screen = on_old_screen(&line);
-    if old_screen && !shown {
+    if old_screen && shown == Shown::Nothing {
         return Err(format!("{raw:?}: you have not seen this app yet; here it is"));
+    }
+    // Without a picture a place is a guess, and a guess can open or delete anything.
+    if line.point().is_some() && shown == Shown::Controls && !matches!(line, Line::Scroll { .. }) {
+        return Err(format!(
+            "{raw:?}: you get no picture, so you cannot know what is there; use a name or #N from the controls"
+        ));
     }
     if old_screen && after_name {
         return Err(format!(
@@ -277,7 +292,7 @@ fn read(raw: &str, shown: bool, after_name: bool) -> Result<Step, String> {
     Ok(Step::Line(line, cmd))
 }
 
-fn read_all(raw: impl Iterator<Item = String>, shown: bool) -> impl Iterator<Item = Result<(String, Step), String>> {
+fn read_all(raw: impl Iterator<Item = String>, shown: Shown) -> impl Iterator<Item = Result<(String, Step), String>> {
     let mut after_name = false;
     raw.enumerate().map(move |(i, r)| {
         if i >= MAX_LINES {
@@ -291,7 +306,7 @@ fn read_all(raw: impl Iterator<Item = String>, shown: bool) -> impl Iterator<Ite
 
 /// Whether this line works on any screen, so it can run without a look first.
 pub fn needs_no_look(raw: &str) -> bool {
-    read(raw, false, false).is_ok()
+    read(raw, Shown::Nothing, false).is_ok()
 }
 
 /// A line without the words it typed, which differ each time.
@@ -397,7 +412,7 @@ impl Hand {
         let view = self.view()?;
         let meta = &self.seen.insert(view).meta;
         let (x, y, by) = (meta.width / 2, meta.height / 2, meta.height as f32 * pages);
-        self.act(&[format!("scroll {x} {y} 0 {}", by.round())], true)
+        self.act(&[format!("scroll {x} {y} 0 {}", by.round())], Shown::Picture)
     }
 
     fn check_stop(&mut self) -> Result<(), String> {
@@ -456,7 +471,7 @@ impl Hand {
 
     /// Run lines in order; stops at the first that fails. Returns what happened.
     /// `shown`: the model has the last screen, so #N and coordinates mean something.
-    pub fn act(&mut self, raw: &[String], shown: bool) -> Result<String, String> {
+    pub fn act(&mut self, raw: &[String], shown: Shown) -> Result<String, String> {
         if raw.is_empty() || raw.len() > MAX_LINES {
             return Err(format!("send 1 to {MAX_LINES} lines"));
         }
@@ -467,7 +482,7 @@ impl Hand {
     }
 
     /// The same for lines that are still being written: each runs once it is there.
-    pub fn act_as_written(&mut self, raw: &mut dyn Iterator<Item = String>, shown: bool) -> Result<String, String> {
+    pub fn act_as_written(&mut self, raw: &mut dyn Iterator<Item = String>, shown: Shown) -> Result<String, String> {
         // Nobody waits for this call to end but the model that writes it.
         self.run_all(read_all(raw, shown), Duration::MAX)
     }

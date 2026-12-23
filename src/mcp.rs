@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use freefall_client_core::privacy::is_password_manager;
 
 use crate::config::{self, Agent};
-use crate::hand::{Consent, Hand, Look, MAX_LINES, has_fixed_place};
+use crate::hand::{Consent, Hand, Look, MAX_LINES, Shown, has_fixed_place};
 use crate::link::{self, State};
 use crate::platform;
 use crate::skills::{Memory, is_about};
@@ -316,12 +316,17 @@ fn act(
     s: &mut Session,
     images: bool,
     args: &Value,
-    run: impl FnOnce(&mut Hand, bool) -> Result<String, String>,
+    run: impl FnOnce(&mut Hand, Shown) -> Result<String, String>,
 ) -> Result<Vec<Value>, String> {
     // The model has not seen an app that this call attaches.
     let new = !args["app"].is_null() && share(s, args)?;
     let hand = s.hand.as_mut().ok_or(NOT_ATTACHED)?;
-    let done = match run(hand, !new) {
+    let seen = match (new, images) {
+        (true, _) => Shown::Nothing,
+        (_, true) => Shown::Picture,
+        _ => Shown::Controls,
+    };
+    let done = match run(hand, seen) {
         Err(e) if new => e,
         done => done?,
     };

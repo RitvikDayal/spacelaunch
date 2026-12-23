@@ -10,7 +10,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::agent::said_in;
-use crate::hand::{MAX_LINES, SAID_NO, STOPPED, needs_no_look};
+use crate::hand::{MAX_LINES, SAID_NO, STOPPED, Shown, needs_no_look};
 use crate::mcp::{Session, open_exactly};
 use crate::platform;
 
@@ -246,7 +246,7 @@ impl Runner {
 
     fn act(&mut self, app: &str, lines: &[String], answer: String) -> Result<String, String> {
         // Only names are used, so nothing depends on an older screen.
-        let done = self.session.attach(app)?.act(lines, false);
+        let done = self.session.attach(app)?.act(lines, Shown::Nothing);
         self.outcome(done, answer)
     }
 

@@ -9,7 +9,7 @@ use freefall_client_core::privacy::{AxNode, CapturePlan, WindowInfo};
 use freefall_client_core::protocol::DisplayInfo;
 use freefall_client_core::runner::FAKE_TARGET;
 use freefall_client_core::safety::{UserEvent, UserEventKind};
-use spacelaunch::hand::{Consent, Hand};
+use spacelaunch::hand::{Consent, Hand, Shown};
 use spacelaunch::platform::Opened;
 
 struct Rig {
@@ -110,7 +110,7 @@ fn rig_mode(yes: bool, change: impl Fn(&mut AxNode) + 'static, consent: Consent)
 
 fn act(r: &mut Rig, lines: &[&str]) -> Result<String, String> {
     r.hand
-        .act(&lines.iter().map(|l| l.to_string()).collect::<Vec<_>>(), true)
+        .act(&lines.iter().map(|l| l.to_string()).collect::<Vec<_>>(), Shown::Picture)
 }
 
 /// The table numbers controls itself, so look a control up by name.
@@ -616,11 +616,11 @@ fn a_bad_line_stops_the_ones_written_after_it() {
     let mut asked_for = 0;
     let lines = ["press \"Bold\"", "nonsense", "press \"Bold\""];
     let mut lines = lines.iter().map(|l| l.to_string()).inspect(|_| asked_for += 1);
-    let out = r.hand.act_as_written(&mut lines, true).unwrap();
+    let out = r.hand.act_as_written(&mut lines, Shown::Picture).unwrap();
     assert!(out.starts_with("ok: press \"Bold\"\nFAILED: \"nonsense\""), "{out}");
     assert_eq!((asked_for, r.fake.acted.borrow().len()), (2, 1));
     let mut seven = std::iter::repeat_n("wait 1".to_string(), 7);
-    let out = r.hand.act_as_written(&mut seven, true).unwrap();
+    let out = r.hand.act_as_written(&mut seven, Shown::Picture).unwrap();
     assert!(out.matches("ok:").count() == 6 && out.contains("at most 6"), "{out}");
 }
 
@@ -657,7 +657,10 @@ fn a_drop_down_opens_by_its_name_not_its_label() {
     let out = act(&mut r, &["press \"City\""]).unwrap();
     assert!(out.contains("ok: press"), "{out}");
     let pressed = format!("{:?}", r.fake.acted.borrow());
-    assert!(pressed.contains("\"City\"") && !pressed.contains("\"City \""), "{pressed}");
+    assert!(
+        pressed.contains("\"City\"") && !pressed.contains("\"City \""),
+        "{pressed}"
+    );
 }
 
 #[test]
@@ -672,4 +675,16 @@ fn a_place_on_the_screen_is_nothing_to_remember() {
     }
     let good = "press \"Bold\"\nfill \"Search\" \"<title>\"\nscroll 400 300 0 600\npress Return\nThen pick the first.";
     assert!(!spacelaunch::hand::has_fixed_place(good));
+}
+
+#[test]
+fn without_a_picture_nothing_is_clicked_by_place() {
+    let mut r = rig(true);
+    r.hand.look().unwrap();
+    let mut act = |line: &str| r.hand.act(&[line.to_string()], Shown::Controls);
+    for line in ["click 200 200", "double 200 200", "drag 10 10 200 200"] {
+        assert!(act(line).unwrap_err().contains("no picture"), "{line}");
+    }
+    assert!(act("scroll 200 200 0 300").unwrap().starts_with("ok"));
+    assert!(act("press #2").unwrap().starts_with("ok"));
 }

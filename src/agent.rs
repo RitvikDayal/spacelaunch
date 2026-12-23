@@ -16,6 +16,8 @@ pub const FRONT: &str = "App in front: ";
 pub const SAID: &str = "The user said: ";
 const LEARN_IT: &str = "The user just told you how this is done. If it worked, call `learn` once: the app, the task in the words of their first request, and the lines to send again. Then answer: ok";
 const MAX_STEPS: usize = 40;
+/// After this many tries that failed, the user is asked instead.
+const MAX_FAILED: usize = 4;
 /// Old screens are cut to this, so a small context window lasts.
 const OLD_RESULT: usize = 300;
 
@@ -149,6 +151,17 @@ pub fn run(
     })
 }
 
+/// Why an `act` did not do all it was told.
+fn failure(result: &Result<Vec<Value>, String>) -> Option<String> {
+    let parts = match result {
+        Ok(parts) => parts,
+        Err(e) => return Some(e.clone()),
+    };
+    let lines = parts.iter().filter_map(|p| p["text"].as_str()).flat_map(str::lines);
+    let mut why = lines.filter_map(|l| l.strip_prefix("FAILED: ").or_else(|| l.strip_prefix("UNCONFIRMED: ")));
+    why.next().map(String::from)
+}
+
 fn work(
     messages: &mut Vec<Value>,
     images: bool,
@@ -156,9 +169,11 @@ fn work(
     mut tool: impl FnMut(Use) -> Result<Vec<Value>, String>,
 ) -> Result<String, String> {
     let mut last = (Value::Null, 0);
+    let mut failed = 0;
     for _ in 0..MAX_STEPS {
         let mut reply = chat(&json!(messages))?;
         let mut results = Vec::new();
+        let mut why = None;
         while let Some(name) = reply.call(results.len())? {
             let i = results.len();
             // Whether it is the same call a third time shows only at its end.
@@ -170,6 +185,7 @@ fn work(
             let args = reply.whole_arguments(i)?.unwrap_or_default();
             eprintln!("> {name} {args}");
             let this = json!([name, args]);
+            let is_act = name == "act";
             last = if last.0 == this { (this, last.1 + 1) } else { (this, 1) };
             results.push(match written {
                 Ok(Written::Ran(done, false)) => done,
@@ -183,6 +199,10 @@ fn work(
                 Ok(Written::Whole(args)) => tool(Use::Tool(&name, &args)),
                 Err(e) => Err(e),
             });
+            if let Some(e) = results.last().filter(|_| is_act).and_then(failure) {
+                failed += 1;
+                why = Some(e);
+            }
         }
         let message = reply.message()?;
         if results.is_empty() {
@@ -205,6 +225,11 @@ fn work(
             messages.push(json!({ "role": "user", "content": [
                 { "type": "text", "text": "The app now:" },
                 { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{data}") } } ] }));
+        }
+        if let Some(why) = why.filter(|_| failed >= MAX_FAILED) {
+            let said = format!("I tried {failed} times and it did not work: {why}. How do you do this?");
+            messages.push(json!({ "role": "assistant", "content": said }));
+            return Ok(said);
         }
     }
     Err(format!("stopped after {MAX_STEPS} steps"))
@@ -367,6 +392,32 @@ mod tests {
         assert_eq!(e, "network", "a look changes nothing");
         drop_last(&mut m);
         assert_eq!(m.last().unwrap()["content"], "done", "{m:?}");
+    }
+
+    #[test]
+    fn after_a_few_failures_it_asks_the_user() {
+        let mut n = 0;
+        let mut messages = vec![];
+        let answer = run(
+            &mut messages,
+            false,
+            |_| {
+                n += 1;
+                let args = json!({ "app": "x", "lines": [format!("wait {n}")] });
+                says(json!({ "tool_calls": [{ "id": "1", "function": { "name": "act", "arguments": args } }] }))
+            },
+            |_| {
+                Ok(vec![
+                    json!({ "type": "text", "text": "ok: a\nFAILED: press \"B\": it is gone" }),
+                ])
+            },
+        );
+        let answer = answer.unwrap();
+        assert!(answer.contains("it is gone") && answer.ends_with('?'), "{answer}");
+        assert_eq!(
+            (n, messages.last().unwrap()["role"].as_str()),
+            (MAX_FAILED, Some("assistant"))
+        );
     }
 
     #[test]
