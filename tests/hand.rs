@@ -768,3 +768,11 @@ fn a_control_can_be_double_clicked_by_name_or_number() {
     assert!(unseen.unwrap_err().contains("not seen"));
     assert!(spacelaunch::hand::has_fixed_place("double #3"));
 }
+
+#[test]
+fn typing_in_a_named_field_adds_to_it() {
+    let mut r = rig(true);
+    act(&mut r, &["type \"Search\" \" there\""]).unwrap();
+    let acted = format!("{:?}", r.fake.acted.borrow());
+    assert!(acted.contains("Insert(\" there\")"), "{acted}");
+}

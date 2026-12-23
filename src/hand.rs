@@ -249,9 +249,11 @@ enum Do {
     Press,
     Double,
     Fill(String),
+    /// Add to what the field holds.
+    Type(String),
 }
 
-/// `press "Name"`, `double "Name"` and `fill "Name" "text"`.
+/// `press "Name"`, `double "Name"`, `fill "Name" "text"` and `type "Name" "text"`.
 fn by_name(raw: &str) -> Option<(String, Do)> {
     let (verb, rest) = raw.trim().split_once(' ')?;
     if !rest.trim_start().starts_with('"') {
@@ -263,6 +265,7 @@ fn by_name(raw: &str) -> Option<(String, Do)> {
         ("press", name, None, _) => Some((name, Do::Press)),
         ("double" | "double_click", name, None, _) => Some((name, Do::Double)),
         ("fill", name, Some(text), None) => Some((name, Do::Fill(text))),
+        ("type", name, Some(text), None) => Some((name, Do::Type(text))),
         _ => None,
     }
 }
@@ -399,6 +402,7 @@ fn outcome(raw: &str) -> String {
         Some((name, Do::Press)) => format!("press {name:?}"),
         Some((name, Do::Double)) => format!("double {name:?}"),
         Some((name, Do::Fill(_))) => format!("fill {name:?}"),
+        Some((name, Do::Type(_))) => format!("type {name:?}"),
         None => raw.trim().into(),
     }
 }
@@ -477,7 +481,7 @@ impl Hand {
         let mut lines = steps.lines().filter(|l| !l.trim().is_empty());
         lines.all(|l| {
             let words = match by_name(l) {
-                Some((_, Do::Fill(text))) => text,
+                Some((_, Do::Fill(text) | Do::Type(text))) => text,
                 _ => String::new(),
             };
             words.chars().count() <= 60 && self.worked.contains(&outcome(l))
@@ -688,7 +692,7 @@ impl Hand {
         let mut scrolls = 0;
         let n = loop {
             let view = self.view()?;
-            let found = view.named(&name, matches!(what, Do::Fill(_)));
+            let found = view.named(&name, matches!(what, Do::Fill(_) | Do::Type(_)));
             let below = view.further_down(&name).map(|e| (e.x + e.w / 2, e.y + e.h / 2));
             let (width, height) = (view.meta.width as i64, view.meta.height as i64);
             self.seen = Some(view);
@@ -720,6 +724,11 @@ impl Hand {
         let line = match what {
             Do::Double => return self.double(n),
             Do::Fill(text) => Line::TypeElement { n, text, replace: true },
+            Do::Type(text) => Line::TypeElement {
+                n,
+                text,
+                replace: false,
+            },
             Do::Press => Line::PressElement { n },
         };
         let cmd = gate_command(&line)?;
@@ -770,7 +779,7 @@ impl Hand {
 
     /// A search button often refuses while its field is already open.
     fn is_open(&self, pressed: &Line, next: Option<&Result<(String, Step), String>>) -> bool {
-        let (Line::PressElement { n }, Some(Ok((_, Step::Named(name, Do::Fill(_))))), Some(view)) =
+        let (Line::PressElement { n }, Some(Ok((_, Step::Named(name, Do::Fill(_) | Do::Type(_))))), Some(view)) =
             (pressed, next, &self.seen)
         else {
             return false;
