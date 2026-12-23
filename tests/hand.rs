@@ -414,3 +414,75 @@ fn a_dry_run_sends_nothing() {
     assert!(out.contains("would fail"), "{out}");
     assert!(r.asked.borrow().is_empty() && r.fake.acted.borrow().is_empty() && r.fake.posted.borrow().is_empty());
 }
+
+#[test]
+fn return_runs_a_search_without_a_question() {
+    let mut r = rig(false);
+    act(&mut r, &["click 150 110", r#"type "hi""#]).unwrap();
+    let out = act(&mut r, &["press enter"]).unwrap();
+    assert!(out.contains("ok:") && r.asked.borrow().is_empty(), "{out}");
+    // Not in another field, not when the text is in two places, not later.
+    for (rename, twin, line) in [
+        ("Message", false, "wait 1"),
+        ("Search", true, "wait 1"),
+        ("Search", false, "click 110 210"),
+    ] {
+        let mut r = rig(false);
+        r.fake.tree.borrow_mut()[0].children[0].title = Some(rename.into());
+        if twin {
+            r.fake.tree.borrow_mut()[0].children.push(AxNode {
+                value: Some("hi there".into()),
+                ..node("field", "Reply box", [500, 100, 200, 30])
+            });
+        }
+        r.hand.look().unwrap();
+        act(&mut r, &["click 150 110", r#"type "hi""#]).unwrap();
+        let out = act(&mut r, &[line, "press enter"]).unwrap();
+        assert!(out.contains("the user said no"), "{rename} {twin} {line}: {out}");
+    }
+}
+
+#[test]
+fn a_moving_page_does_not_undo_a_yes_but_a_dialog_does() {
+    for (dialog, runs) in [(false, true), (true, false)] {
+        let mut r = rig_with(true, move |w| {
+            w.children.push(if dialog {
+                AxNode {
+                    children: vec![node("button", "OK", [500, 500, 80, 30])],
+                    dialog: true,
+                    ..node("dialog", "Wipe disk?", [400, 400, 300, 200])
+                }
+            } else {
+                node("button", "Next banner", [500, 500, 80, 30])
+            })
+        });
+        r.fake.tree.borrow_mut()[0].children[0].title = Some("Message".into());
+        r.hand.look().unwrap();
+        act(&mut r, &["click 150 110", r#"type "hi""#]).unwrap();
+        let out = act(&mut r, &["press enter"]).unwrap();
+        assert_eq!(out.contains("ok:"), runs, "{out}");
+        assert_eq!(r.asked.borrow().len(), 1);
+    }
+}
+
+#[test]
+fn several_steps_by_name_run_in_one_call() {
+    let mut r = rig(false);
+    let out = act(&mut r, &[r#"press "bold""#, r#"fill "Search" "hi""#]).unwrap();
+    assert!(out.contains(r#"ok: press "bold""#), "{out}");
+    assert_eq!(r.fake.acted.borrow().len(), 2, "{out}");
+    // The rules see the control, not the name the AI gave.
+    let out = act(&mut r, &[r#"press "Send""#]).unwrap();
+    assert!(out.contains("the user said no"), "{out}");
+    let out = act(&mut r, &[r#"press "Nowhere""#]).unwrap();
+    assert!(out.contains("no control called"), "{out}");
+    // A number from the old screen could now be another control.
+    let bold = n(&mut r, "Bold");
+    let e = act(&mut r, &[r#"press "Bold""#, &format!("press {bold}")]).unwrap_err();
+    assert!(e.contains("Nothing was run"), "{e}");
+    r.fake.tree.borrow_mut()[0]
+        .children
+        .push(node("button", "Bold", [600, 200, 80, 30]));
+    let out = act(&mut r, &[r#"press "Bold""#]).unwrap();
+    assert!(out.contains("2 controls"), "{out}");
+}

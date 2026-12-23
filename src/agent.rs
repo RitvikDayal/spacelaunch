@@ -2,11 +2,13 @@
 //! Ollama, llama.cpp, LM Studio, DeepSeek, xAI and OpenAI all speak. The model
 //! gets these tools and nothing else: no shell and no files.
 
+use std::io::{BufRead, Write};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use crate::mcp::{INSTRUCTIONS, Session, call, tools};
+use crate::skills::computer_use;
 
 const MAX_STEPS: usize = 40;
 /// Old screens are cut to this, so a small context window lasts.
@@ -100,22 +102,20 @@ fn forget(messages: &mut Vec<Value>) {
 
 /// Let the model work until it answers without using a tool.
 pub fn run(
-    task: &str,
+    messages: &mut Vec<Value>,
     images: bool,
     mut chat: impl FnMut(&Value) -> Result<Value, String>,
     mut tool: impl FnMut(&str, &Value) -> Result<Vec<Value>, String>,
 ) -> Result<String, String> {
-    let mut messages = vec![
-        json!({ "role": "system", "content": INSTRUCTIONS }),
-        json!({ "role": "user", "content": task }),
-    ];
     for _ in 0..MAX_STEPS {
         let message = chat(&json!(messages))?;
         let calls = message["tool_calls"].as_array().cloned().unwrap_or_default();
         if calls.is_empty() {
-            return Ok(message["content"].as_str().unwrap_or_default().trim().to_string());
+            let said = message["content"].as_str().unwrap_or_default().trim().to_string();
+            messages.push(json!({ "role": "assistant", "content": said }));
+            return Ok(said);
         }
-        forget(&mut messages);
+        forget(messages);
         let mut said = json!({ "role": "assistant", "content": message["content"], "tool_calls": calls });
         // DeepSeek refuses the next request without it.
         if let Some(r) = message.get("reasoning_content") {
@@ -155,9 +155,58 @@ pub fn run(
 }
 
 pub fn start(task: &str, images: bool, model: &Model, mut session: Session) -> Result<String, String> {
-    run(task, images, chat(model)?, |name, args| {
+    let mut messages = vec![
+        json!({ "role": "system", "content": INSTRUCTIONS }),
+        json!({ "role": "user", "content": task }),
+    ];
+    run(&mut messages, images, chat(model)?, |name, args| {
         call(&mut session, images, name, args)
     })
+}
+
+/// Keep the system message and the last requests, whole ones only: servers
+/// refuse a tool result without its call.
+fn keep_recent(messages: &mut Vec<Value>) {
+    const REQUESTS: usize = 8;
+    let asked = |m: &Value| m["role"] == "user" && m["content"].is_string();
+    let starts: Vec<usize> = (0..messages.len()).filter(|i| asked(&messages[*i])).collect();
+    if let Some(over) = starts.len().checked_sub(REQUESTS) {
+        messages.drain(1..starts[over]);
+    }
+}
+
+/// `spacelaunch talk`: the AI behind the orb, for a model without a program of
+/// its own. Speaks the part of Claude Code's stream-json the orb uses.
+pub fn talk(
+    input: impl BufRead,
+    mut output: impl Write,
+    images: bool,
+    model: &Model,
+    mut session: Session,
+) -> Result<(), String> {
+    let mut chat = chat(model)?;
+    let mut messages = vec![json!({ "role": "system", "content": computer_use() })];
+    for line in input.lines() {
+        let line = line.map_err(|e| e.to_string())?;
+        let m: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+        let before = messages.len();
+        messages.push(json!({ "role": "user", "content": m["message"]["content"] }));
+        let answer = run(&mut messages, images, &mut chat, |name, args| {
+            call(&mut session, images, name, args)
+        });
+        if answer.is_err() {
+            // Half a turn would make every later request fail too.
+            messages.truncate(before);
+        }
+        keep_recent(&mut messages);
+        let failed = answer.is_err();
+        let said = answer.unwrap_or_else(|e| e);
+        let result = json!({ "type": "result", "subtype": "success", "is_error": failed, "result": said });
+        writeln!(output, "{result}")
+            .and_then(|()| output.flush())
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -182,6 +231,22 @@ mod tests {
         ] {
             assert!(check_url(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_long_talk_keeps_whole_requests() {
+        let mut m = vec![json!({ "role": "system", "content": "s" })];
+        for i in 0..20 {
+            m.push(json!({ "role": "user", "content": format!("q{i}") }));
+            m.push(json!({ "role": "assistant", "tool_calls": [] }));
+            m.push(json!({ "role": "tool", "content": "r" }));
+            m.push(json!({ "role": "assistant", "content": "a" }));
+            keep_recent(&mut m);
+        }
+        assert_eq!(
+            (m.len(), &m[0]["content"], &m[1]["content"]),
+            (33, &json!("s"), &json!("q12"))
+        );
     }
 
     #[test]
@@ -210,7 +275,9 @@ mod tests {
                 json!({ "type": "image", "data": "QQ==" }),
             ])
         };
-        assert_eq!(run("t", true, chat, tool).unwrap(), "done");
+        let mut talk = vec![json!({ "role": "user", "content": "t" })];
+        assert_eq!(run(&mut talk, true, chat, tool).unwrap(), "done");
+        assert_eq!(talk.last().unwrap()["content"], "done", "the next request follows on");
         assert_eq!(
             used,
             [

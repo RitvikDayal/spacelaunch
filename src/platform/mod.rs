@@ -14,7 +14,7 @@ mod os;
 #[path = "unsupported.rs"]
 mod os;
 
-pub use os::{NAME, STOP_HINT, apps, ask, find, init, installed, launch, names, open};
+pub use os::{NAME, STOP_HINT, app_of, apps, ask, find, init, installed, launch, names, open, title};
 
 /// No answer is a no. Codex drops a tool call after 60 seconds, and a late
 /// yes must not act after that.

@@ -29,6 +29,8 @@ const LINE_TIMEOUT: Duration = Duration::from_secs(10);
 /// No new line starts after this, so a call ends before clients give up on it.
 /// Clients wait 60 s: this, one question (40 s) and one line (10 s) fit.
 const BATCH: Duration = Duration::from_secs(8);
+/// How long a named control may take to show up.
+const APPEARS: Duration = Duration::from_secs(3);
 const SETTLE: Duration = Duration::from_millis(150);
 
 /// How the user wants to be asked. Set by the user only, never by the AI.
@@ -142,6 +144,39 @@ impl View {
         let line = |e: &AxElement| format!("{} {:?} {:?}", risk::describe(e), (e.x, e.y, e.w, e.h), e.dialog);
         self.elements.iter().map(line).collect()
     }
+    /// The number of the one control with this name; a text field when `field`.
+    fn named(&self, name: &str, field: bool) -> Result<u32, String> {
+        let wanted = name.trim().to_lowercase();
+        let fits = |e: &&AxElement| {
+            e.n.is_some()
+                && risk::takes_text(e) == field
+                && risk::names(e).iter().any(|n| n.trim().to_lowercase() == wanted)
+        };
+        let mut found: Vec<_> = self.elements.iter().filter(fits).collect();
+        // A label often has the same name as the control it belongs to.
+        if found.iter().any(|e| e.role != "text") {
+            found.retain(|e| e.role != "text");
+        }
+        match found[..] {
+            [one] => one.n.ok_or("no number".into()),
+            [] => Err(format!("no control called {name:?} is on screen")),
+            _ => Err(format!("{} controls are called {name:?}; use #N", found.len())),
+        }
+    }
+    /// The text fields that hold this text.
+    fn holding(&self, text: &str) -> Vec<&AxElement> {
+        let text = text.trim();
+        let holds = |e: &&AxElement| risk::takes_text(e) && e.value.as_deref().is_some_and(|v| v.contains(text));
+        self.elements.iter().filter(|e| !text.is_empty() && holds(e)).collect()
+    }
+    /// Where Return goes right after typing: the field with the text, and the
+    /// dialogs. The rest of a page may move, as banners do.
+    fn around(&self, text: &str) -> Option<Vec<String>> {
+        let held = self.holding(text);
+        let mut out: Vec<String> = held.iter().map(|e| risk::describe(e)).collect();
+        out.extend(self.elements.iter().filter_map(|e| e.dialog.clone()));
+        (!held.is_empty()).then_some(out)
+    }
     /// The names on the same line as a control, which say what it applies to.
     fn row(&self, el: &AxElement) -> Vec<String> {
         let middle = el.y + el.h / 2;
@@ -151,6 +186,28 @@ impl View {
     fn same_place(&self, other: &View) -> bool {
         (self.meta.width, self.meta.height, self.meta.region)
             == (other.meta.width, other.meta.height, other.meta.region)
+    }
+}
+
+/// One line the AI sent: ready to run, or a control by its name and what to
+/// type there.
+enum Step {
+    Line(Line, Command),
+    Named(String, Option<String>),
+}
+
+/// `press "Name"` and `fill "Name" "text"`.
+fn by_name(raw: &str) -> Option<(String, Option<String>)> {
+    let (verb, rest) = raw.trim().split_once(' ')?;
+    if !rest.trim_start().starts_with('"') {
+        return None;
+    }
+    let words = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+    let mut words = words.collect::<Result<Vec<_>, _>>().ok()?.into_iter();
+    match (verb, words.next()?, words.next(), words.next()) {
+        ("press", name, None, _) => Some((name, None)),
+        ("fill", name, Some(text), None) => Some((name, Some(text))),
+        _ => None,
     }
 }
 
@@ -172,6 +229,8 @@ pub struct Hand {
     in_text: bool,
     /// Text typed since the last Return, so a command cannot arrive in pieces.
     typed: String,
+    /// Nothing but waiting came after the last typing.
+    just_typed: bool,
     count: u64,
 }
 
@@ -200,8 +259,17 @@ impl Hand {
             seen: None,
             in_text: false,
             typed: String::new(),
+            just_typed: false,
             count: 0,
         })
+    }
+
+    pub fn has_acted(&self) -> bool {
+        self.count > 0
+    }
+
+    pub fn app(&self) -> &str {
+        &self.app
     }
 
     fn check_stop(&mut self) -> Result<(), String> {
@@ -274,22 +342,49 @@ impl Hand {
         // Every line is read before any runs, so a bad one leaves nothing half done.
         let mut parsed = Vec::new();
         for r in raw {
+            if let Some((name, text)) = by_name(r) {
+                parsed.push((r, Step::Named(name, text)));
+                continue;
+            }
             let line = lines::parse(r).map_err(|e| format!("{r:?}: {e}. Nothing was run"))?;
             let cmd = gate_command(&line).map_err(|e| format!("{r:?}: {e}. Nothing was run"))?;
-            parsed.push((r, line, cmd));
+            let old_screen = line.point().is_some()
+                || matches!(
+                    line,
+                    Line::PressElement { .. } | Line::TypeElement { .. } | Line::FocusElement { .. }
+                );
+            if old_screen && parsed.iter().any(|(_, s)| matches!(s, Step::Named(..))) {
+                return Err(format!(
+                    "{r:?}: after a line with a name, #N and coordinates no longer fit the screen; use names. Nothing was run"
+                ));
+            }
+            parsed.push((r, Step::Line(line, cmd)));
         }
         if self.consent == Consent::DryRun {
             return Ok(self.rehearse(parsed));
         }
         let mut out = String::new();
         let started = Instant::now();
-        for (r, line, cmd) in parsed {
+        for (r, step) in parsed {
             if started.elapsed() > BATCH {
                 out += &format!("NOT RUN: {r}: this call took long enough. Send the rest again.\n");
                 break;
             }
+            let (line, cmd) = match self.settle_on(step, true) {
+                Ok(l) => l,
+                Err(e) => {
+                    out += &format!("FAILED: {r}: {e}\nLater lines were not run.\n");
+                    break;
+                }
+            };
+            // The client reads #N; a name is only ours.
+            let sent = match &line {
+                Line::PressElement { n } => format!("press #{n}"),
+                Line::TypeElement { n, text } => format!("type #{n} {}", json!(text)),
+                _ => r.clone(),
+            };
             let before = self.showing(&line);
-            match self.run(r, &line, &cmd) {
+            match self.run(&sent, &line, &cmd) {
                 Ok(()) if self.arrived(&line, before) => out += &format!("ok: {r}\n"),
                 Ok(()) => {
                     out += &format!(
@@ -307,11 +402,44 @@ impl Hand {
         Ok(out)
     }
 
+    /// The line for a step. A name is looked up on the screen as it is now,
+    /// so a menu or field that the line before opened counts.
+    fn settle_on(&mut self, step: Step, wait: bool) -> Result<(Line, Command), String> {
+        let (name, text) = match step {
+            Step::Line(line, cmd) => return Ok((line, cmd)),
+            Step::Named(name, text) => (name, text),
+        };
+        let deadline = Instant::now() + APPEARS;
+        let n = loop {
+            let view = self.view()?;
+            let found = view.named(&name, text.is_some());
+            self.seen = Some(view);
+            match found {
+                Ok(n) => break n,
+                Err(e) if !wait || Instant::now() > deadline => return Err(e),
+                Err(_) => {
+                    self.check_stop()?;
+                    std::thread::sleep(SETTLE);
+                }
+            }
+        };
+        let line = match text {
+            Some(text) => Line::TypeElement { n, text },
+            None => Line::PressElement { n },
+        };
+        let cmd = gate_command(&line)?;
+        Ok((line, cmd))
+    }
+
     /// What these lines would do. Nothing is sent, so all are judged on the
     /// screen as it is now.
-    fn rehearse(&mut self, lines: Vec<(&String, Line, Command)>) -> String {
+    fn rehearse(&mut self, lines: Vec<(&String, Step)>) -> String {
         let mut out = String::from("DRY RUN: nothing was sent to the app.\n");
-        for (raw, line, cmd) in lines {
+        for (raw, step) in lines {
+            let Ok((line, cmd)) = self.settle_on(step, false) else {
+                out += &format!("would look for it first: {raw}\n");
+                continue;
+            };
             match self.needs_yes(&line, &cmd) {
                 Ok(None) => out += &format!("would run: {raw}\n"),
                 Ok(Some((what, why))) => out += &format!("would ask first: {}: {why}\n", shorten(&what)),
@@ -369,7 +497,7 @@ impl Hand {
         let question = self.needs_yes(line, cmd)?;
         let asks = |why: &str| self.consent == Consent::Ask || why == risk::OWN_WORD;
         if let Some((what, why)) = question.filter(|(_, why)| asks(why)) {
-            let before = self.view()?.outline();
+            let before = self.surroundings(line)?;
             let question = format!(
                 "The AI wants to {} in {:?}.\n\nAsking because {why}.\n\nAllow it?",
                 shorten(&what),
@@ -384,7 +512,7 @@ impl Hand {
                 line,
                 Line::PressElement { .. } | Line::TypeElement { .. } | Line::Click { .. } | Line::Double { .. }
             );
-            if self.needs_yes(line, cmd)? != Some((what, why)) || !own_control && self.view()?.outline() != before {
+            if self.needs_yes(line, cmd)? != Some((what, why)) || !own_control && self.surroundings(line)? != before {
                 return Err("the app changed while the user was deciding; look again".into());
             }
         }
@@ -409,6 +537,10 @@ impl Hand {
                 self.client.results.clear();
                 if result.ok {
                     self.note_typed(line, cmd);
+                    self.just_typed = match line {
+                        Line::Wait { .. } => self.just_typed,
+                        _ => matches!(line, Line::Type { .. } | Line::TypeElement { .. }),
+                    };
                 }
                 return if result.ok {
                     Ok(())
@@ -418,6 +550,15 @@ impl Hand {
             }
         }
         Err("timed out".into())
+    }
+
+    /// What must stay the same while the user decides about a key or a drag.
+    fn surroundings(&mut self, line: &Line) -> Result<Vec<String>, String> {
+        let after_typing = self.just_typed && matches!(line, Line::Press { .. });
+        let typed = self.typed.clone();
+        let now = self.view()?;
+        let field = after_typing.then(|| now.around(&typed)).flatten();
+        Ok(field.unwrap_or_else(|| now.outline()))
     }
 
     /// (what, why) when this line needs the user's yes; Err when it may not run.
@@ -540,6 +681,14 @@ impl Hand {
                 if has("tab") {
                     self.in_text = false;
                 }
+                if keys == ["return"] && self.just_typed {
+                    let typed = self.typed.clone();
+                    let now = self.view()?;
+                    let held = now.holding(&typed);
+                    if !held.is_empty() && held.iter().all(|e| risk::is_search(e)) {
+                        return Ok(None);
+                    }
+                }
                 if has("return") && !self.typed.is_empty() {
                     what += &format!(" after typing {:?}", self.typed);
                 }
@@ -585,6 +734,7 @@ fn describe(line: &Line) -> String {
         Line::Type { text } | Line::TypeElement { text, .. } => format!("type {text:?}"),
         Line::Press { keys } => format!("press {}", keys.join("+")),
         Line::Click { x, y, button, count } => format!("{button:?}-click x{count} at {x}, {y}").to_lowercase(),
+        Line::Wait { .. } => "wait".into(),
         Line::Double { x, y } => format!("double-click at {x}, {y}"),
         Line::Drag { x1, y1, x2, y2 } => format!("drag from {x1}, {y1} to {x2}, {y2}"),
         other => format!("{other:?}"),

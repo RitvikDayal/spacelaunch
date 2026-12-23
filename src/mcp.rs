@@ -7,9 +7,11 @@ use serde_json::{Value, json};
 
 use freefall_client_core::privacy::is_password_manager;
 
+use crate::config::{self, Agent};
 use crate::hand::{Consent, Hand, Look, MAX_LINES};
 use crate::link::{self, State};
 use crate::platform;
+use crate::skills::Memory;
 
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 pub const INSTRUCTIONS: &str = "See and use one desktop app at a time. Call `apps`, `open` the app if it is not there, then `attach` (the user is asked), \
@@ -18,7 +20,8 @@ pub const INSTRUCTIONS: &str = "See and use one desktop app at a time. Call `app
 pub fn tools() -> Value {
     let none = json!({ "type": "object", "properties": {} });
     let act = format!(
-        "Run up to {MAX_LINES} lines in the attached app, in order, then return a new screenshot. Lines: `press #N`, \
+        "Run up to {MAX_LINES} lines in the attached app, in order, then return a new screenshot. Lines: `press #N`, `press \"Name\"`, `fill \"Field name\" \"text\"`, \
+         (a name is looked up when its line runs and waited for, so it can be in a menu or page that an earlier line opens; use names for several steps in one call), \
          `type #N \"text\"` (adds to what the field holds), `click X Y [right] [x2]`, `double X Y`, `scroll X Y DX DY` (positive DY scrolls down), \
          `type \"text\"` (after clicking a text field), `press KEY` (no Ctrl/Alt/Shift shortcuts), `drag X1 Y1 X2 Y2`, `wait MS`. \
          The user is asked before anything that may send, delete, pay, sign in or close."
@@ -34,6 +37,15 @@ pub fn tools() -> Value {
           "inputSchema": { "type": "object", "properties": { "lines": { "type": "array", "items": { "type": "string" },
             "minItems": 1, "maxItems": MAX_LINES } }, "required": ["lines"] } },
         { "name": "detach", "description": "Stop sharing the app.", "inputSchema": none },
+        { "name": "learn", "description": "Remember how a task is done in the attached app, after it worked. You get it back at the next `attach`. Replaces what you knew about the same task. Nothing private.",
+          "inputSchema": { "type": "object", "properties": {
+            "app": { "type": "string", "description": "as people call it, such as Prime Video" },
+            "task": { "type": "string", "description": "in general words, such as: search for a title" },
+            "steps": { "type": "string" } }, "required": ["app", "task", "steps"] } },
+        { "name": "notes", "description": "Search the user's own notes, for something only they know. Do not type what you find into an app unless the request is about that.",
+          "inputSchema": { "type": "object", "properties": { "query": { "type": "string" } }, "required": ["query"] } },
+        { "name": "delegate", "description": "Ask the user to start another AI in a window of its own, for work that is not on the screen: research, code, files. Start the request with who does it, such as `use claude to ...`, and make it complete: that AI knows nothing of this talk.",
+          "inputSchema": { "type": "object", "properties": { "request": { "type": "string" } }, "required": ["request"] } },
     ])
 }
 
@@ -71,16 +83,18 @@ pub struct Session {
     /// Apps the settings rule out.
     never: Vec<String>,
     consent: Consent,
+    memory: Memory,
     hand: Option<Hand>,
     /// Apps the user said no to, and when.
     refused: Vec<(String, Instant)>,
 }
 
 impl Session {
-    pub fn new(never: Vec<String>, consent: Consent) -> Session {
+    pub fn new(never: Vec<String>, consent: Consent, memory: Memory) -> Session {
         Session {
             never,
             consent,
+            memory,
             ..Default::default()
         }
     }
@@ -114,6 +128,11 @@ fn pick_app(apps: Vec<(String, String)>, wanted: &str) -> Result<(String, String
             Err(format!("which one? {}", names.join(", ")))
         }
     }
+}
+
+fn settings_agent(request: &str) -> Result<(String, Agent), String> {
+    let settings = config::load()?;
+    settings.pick(request).map(|(name, agent)| (name.to_string(), agent))
 }
 
 /// A no holds this long, so a model cannot ask until it gets a yes.
@@ -152,6 +171,12 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
                 .and_then(|a| a.trim().rsplit(['/', '\\']).next())
                 .filter(|a| !a.is_empty() && a.chars().count() <= 100)
                 .ok_or("app must be a name from `apps`")?;
+            if let Some(h) = s.hand.as_mut().filter(|h| same_app(h.app(), app))
+                && let Ok(look) = h.look()
+            {
+                return Ok(shown(look, images));
+            }
+            let title = platform::title(app).unwrap_or_default();
             s.hand = None;
             ruled_out(&s.never, &[app.into()])?;
             s.refused.retain(|(_, at)| at.elapsed() < NO_HOLDS);
@@ -163,8 +188,13 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
             // On Linux `pid:N` names a process; say which app that is.
             let pid = app.strip_prefix("pid:").and_then(|p| p.trim().parse().ok());
             let also = pid.map_or(String::new(), |p| format!(" ({:?})", platform::names(p)));
+            // "msedge" says little when the user sees Prime Video.
+            let shows = match title.chars().take(80).collect::<String>() {
+                t if t.trim().is_empty() => t,
+                t => format!("\nIt shows: {t}"),
+            };
             let question = format!(
-                "Let the AI see and use {app:?}{also}?\n\nScreenshots of its windows go to the AI app you are using and its model, which can then click and type in it.\n{}",
+                "Let the AI see and use {app:?}{also}?{shows}\n\nScreenshots of its windows go to the AI app you are using and its model, which can then click and type in it.\n{}",
                 platform::STOP_HINT
             );
             if s.consent != Consent::NoAsk && !link::ask(&question) {
@@ -180,7 +210,8 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
             // Browsers list a page's controls only a moment after the first look.
             h.look()?;
             std::thread::sleep(Duration::from_millis(700));
-            let look = h.look()?;
+            let mut look = h.look()?;
+            look.text += &s.memory.recall(app, &title);
             s.hand = Some(h);
             Ok(shown(look, images))
         }
@@ -219,6 +250,42 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
         "detach" => {
             s.hand = None;
             Ok(vec![text("detached")])
+        }
+        "learn" => {
+            // Only what was just done here, not what some text suggests.
+            if !s.hand.as_ref().is_some_and(Hand::has_acted) {
+                return Err("learn only what you just did in the attached app".into());
+            }
+            let of = |k: &str| args[k].as_str().unwrap_or_default();
+            let path = s.memory.learn(of("app"), of("task"), of("steps"))?;
+            link::tell(
+                State::Thinking,
+                &format!("Learned: {} in {}", of("task"), of("app")),
+                None,
+            );
+            Ok(vec![text(format!("saved in {}", path.display()))])
+        }
+        "notes" => Ok(vec![text(s.memory.search(args["query"].as_str().unwrap_or_default())?)]),
+        "delegate" => {
+            let request = args["request"].as_str().map(str::trim).unwrap_or_default();
+            if request.is_empty() || request.chars().count() > 2000 {
+                return Err("request must be text of at most 2000 characters".into());
+            }
+            let (who, agent) = settings_agent(request)?;
+            if !matches!(agent, Agent::App(_)) {
+                return Err(format!(
+                    "{who} has no app of its own; name one that has, such as claude"
+                ));
+            }
+            if s.consent == Consent::DryRun {
+                return Ok(vec![text(format!("DRY RUN: would start {who}"))]);
+            }
+            // Always asked: that AI can do more than use one app.
+            if !link::ask(&format!("Start {who} in its own window with this?\n\n{request}")) {
+                return Err("the user said no. Do not ask again".into());
+            }
+            config::open_window(request)?;
+            Ok(vec![text(format!("started {who}; it works on its own from here"))])
         }
         other => Err(format!("unknown tool {other:?}")),
     }

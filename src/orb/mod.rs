@@ -1,13 +1,13 @@
 //! The orb: hold it and talk. It starts the AI a request names, shows what is
 //! going on, asks for a yes, and lends its cursor to the work.
 
+mod brain;
 mod desk;
 mod paint;
 mod voice;
 
 use std::collections::VecDeque;
-use std::io::Read;
-use std::process::{Child, Command, Stdio};
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -20,9 +20,10 @@ use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
 use crate::agent::Model;
-use crate::config::{self, Agent, Config};
+use crate::config::{self, Config};
 use crate::link::{self, News, State};
-use crate::platform::ASK_SECONDS;
+use crate::platform::{self, ASK_SECONDS};
+use brain::{Answer, Brain};
 use paint::{Liquid, Mood, NOWHERE, Pose};
 use voice::{Heard, Voice};
 
@@ -70,9 +71,6 @@ struct Question {
     sent: Instant,
 }
 
-/// What a request's program printed: its answer and its errors.
-type Ended = (String, String);
-
 struct Orb {
     liquid: Liquid,
     mood: Mood,
@@ -91,8 +89,11 @@ struct Orb {
     /// Talking by the shortcut, not by the mouse.
     by_key: bool,
     typing: Option<String>,
-    child: Option<Child>,
-    ended: (Sender<Ended>, Receiver<Ended>),
+    ctx: Context,
+    brain: Option<Brain>,
+    /// How many were started.
+    brains: u64,
+    answers: (Sender<Answer>, Receiver<Answer>),
     keys: Receiver<GlobalHotKeyEvent>,
     /// Dropping it would give the shortcut back.
     _manager: Option<GlobalHotKeyManager>,
@@ -201,8 +202,10 @@ impl Orb {
             key,
             by_key: false,
             typing: None,
-            child: None,
-            ended: channel(),
+            ctx: ctx.clone(),
+            brain: None,
+            brains: 0,
+            answers: channel(),
             keys,
             _manager: manager,
             pressed: None,
@@ -225,10 +228,14 @@ impl Orb {
 
     /// Says so when a request is still running.
     fn busy(&mut self) -> bool {
-        if self.child.is_some() {
+        if self.working() {
             self.show(State::Thinking, "Still working. Press Esc twice to stop it.");
         }
-        self.child.is_some()
+        self.working()
+    }
+
+    fn working(&self) -> bool {
+        self.brain.as_ref().is_some_and(|b| b.busy)
     }
 
     fn hold(&mut self) {
@@ -240,6 +247,10 @@ impl Orb {
         self.goal = None;
         self.show(State::Listening, "One moment");
         self.voice.hold(true);
+        // It starts while the user speaks. What goes wrong shows with the request.
+        if self.brain.is_none() {
+            let _ = self.wake("");
+        }
     }
 
     fn let_go(&mut self) {
@@ -260,43 +271,43 @@ impl Orb {
         }
     }
 
-    /// Start the AI the request names, in a program of its own: a crash or a
-    /// stop there leaves the orb alone.
-    fn start(&mut self, request: &str) -> Result<(), String> {
+    /// Have the AI for this request running. False: it only has a terminal app.
+    fn wake(&mut self, request: &str) -> Result<bool, String> {
         let settings = config::load()?;
-        let (_, agent) = settings.pick(request)?;
-        let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-        // One argument with a space in it is a request, so a single word gets one.
-        c.arg(format!("{} ", request.trim()));
-        if let Some(home) = std::env::home_dir() {
-            c.current_dir(home);
+        let (name, agent) = settings.pick(request)?;
+        if self.brain.as_ref().is_some_and(|b| b.name == name) {
+            return Ok(true);
         }
-        if let Agent::App(_) = agent {
-            in_a_terminal(c).spawn().map_err(|e| format!("No terminal: {e}"))?;
-            return Ok(());
+        let Some(program) = config::assistant(name, &agent)? else {
+            return Ok(false);
+        };
+        self.brain = None;
+        self.brains += 1;
+        let ctx = self.ctx.clone();
+        let wake = move || ctx.request_repaint();
+        self.brain = Some(Brain::start(name, self.brains, program, self.answers.0.clone(), wake)?);
+        Ok(true)
+    }
+
+    /// Hand the request to the AI it names, with the app the user is in.
+    fn start(&mut self, request: &str) -> Result<(), String> {
+        if !self.wake(request)? {
+            return config::open_window(request);
         }
-        without_window(&mut c);
-        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = c.spawn().map_err(|e| e.to_string())?;
-        let (out, err) = (child.stdout.take(), child.stderr.take());
-        let done = self.ended.0.clone();
-        std::thread::spawn(move || {
-            let errors = std::thread::spawn(move || text_of(err));
-            let answer = text_of(out);
-            let _ = done.send((answer, errors.join().unwrap_or_default()));
-        });
-        self.child = Some(child);
-        Ok(())
+        let front = self.front.and_then(platform::app_of);
+        let asked = self
+            .brain
+            .as_mut()
+            .map(|b| b.ask(&brain::message(request, front.as_deref())));
+        asked.unwrap_or(Ok(())).inspect_err(|_| self.brain = None)
     }
 
     fn stop(&mut self) {
         if std::mem::take(&mut self.talking) {
             self.voice.cancel();
         }
-        if let Some(mut c) = self.child.take() {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
+        // Dropping it ends it, and with it the sharing.
+        self.brain = None;
         for q in self.questions.drain(..) {
             let _ = q.reply.send(false);
         }
@@ -352,17 +363,30 @@ impl Orb {
         while let Ok(n) = self.news.try_recv() {
             self.hear(n);
         }
-        while let Ok((answer, errors)) = self.ended.1.try_recv() {
-            // None: it was stopped, and that is on show already.
-            let Some(mut c) = self.child.take() else { continue };
-            self.goal = None;
-            if c.wait().is_ok_and(|s| s.success()) {
-                self.show(State::Done, shorten(answer.trim()));
-                self.answer = answer.trim().into();
-            } else {
-                let last = errors.lines().rfind(|l| !l.trim().is_empty()).unwrap_or("It failed.");
-                self.show(State::Stopped, shorten(last.trim_start_matches("spacelaunch: ")));
+        while let Ok((id, answer)) = self.answers.1.try_recv() {
+            // Another id: it was stopped, and that is on show already.
+            let Some(b) = self.brain.as_mut().filter(|b| b.id == id) else {
+                continue;
+            };
+            let asked = b.busy;
+            b.answered();
+            match answer {
+                Ok(a) => {
+                    self.goal = None;
+                    self.show(State::Done, shorten(&a));
+                    self.answer = a;
+                }
+                Err(e) => {
+                    self.brain = None;
+                    if asked {
+                        self.goal = None;
+                        self.show(State::Stopped, shorten(&e));
+                    }
+                }
             }
+        }
+        if self.brain.as_ref().is_some_and(Brain::is_stale) {
+            self.brain = None;
         }
         while self
             .questions
@@ -408,7 +432,7 @@ impl Orb {
                 self.goal = None;
                 self.show(State::Thinking, "");
             }
-            State::Thinking if self.child.is_none() && quiet > QUIET => self.show(State::Idle, ""),
+            State::Thinking if !self.working() && quiet > QUIET => self.show(State::Idle, ""),
             State::Stopped | State::Done | State::Idle
                 if (self.state != State::Idle || !self.text.is_empty()) && quiet > reading_time(&self.text) =>
             {
@@ -422,7 +446,7 @@ impl Orb {
         let down = desk::escape_down();
         if down && !self.escape.0 {
             let twice = self.escape.1.is_some_and(|t| t.elapsed() < Duration::from_secs(1));
-            if twice && (self.child.is_some() || self.talking || !self.questions.is_empty()) {
+            if twice && (self.working() || self.talking || !self.questions.is_empty()) {
                 self.stop();
             }
             self.escape.1 = Some(Instant::now());
@@ -723,13 +747,6 @@ impl eframe::App for Orb {
     }
 }
 
-fn text_of(from: Option<impl Read>) -> String {
-    let mut b = Vec::new();
-    // What came before a read error still helps.
-    let _ = from.map(|mut f| f.read_to_end(&mut b));
-    String::from_utf8_lossy(&b).into_owned()
-}
-
 fn shorten(s: &str) -> String {
     match s.char_indices().nth(LONGEST_ANSWER) {
         Some((i, _)) => format!("{}… (right-click me to copy it all)", &s[..i]),
@@ -740,23 +757,6 @@ fn shorten(s: &str) -> String {
 /// Three seconds, and more for a long text.
 fn reading_time(text: &str) -> Duration {
     Duration::from_millis(3000 + 60 * text.chars().count() as u64)
-}
-
-#[cfg(windows)]
-fn in_a_terminal(mut c: Command) -> Command {
-    const CREATE_NEW_CONSOLE: u32 = 0x10;
-    std::os::windows::process::CommandExt::creation_flags(&mut c, CREATE_NEW_CONSOLE);
-    c
-}
-
-#[cfg(not(windows))]
-fn in_a_terminal(c: Command) -> Command {
-    let mut t = Command::new("x-terminal-emulator");
-    t.arg("-e").arg(c.get_program()).args(c.get_args());
-    if let Some(d) = c.get_current_dir() {
-        t.current_dir(d);
-    }
-    t
 }
 
 fn without_window(c: &mut Command) {

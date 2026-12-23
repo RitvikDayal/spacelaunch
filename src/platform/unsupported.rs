@@ -30,3 +30,11 @@ pub fn installed() -> Result<Vec<(String, String)>, String> {
 pub fn launch(_: &str) -> Result<(), String> {
     installed().map(|_| ())
 }
+
+/// shortcut: Windows only; without it the AI asks which app is meant.
+pub fn app_of(_: isize) -> Option<String> {
+    None
+}
+pub fn title(_: &str) -> Option<String> {
+    None
+}

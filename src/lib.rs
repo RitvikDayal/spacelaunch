@@ -8,3 +8,4 @@ pub mod mcp;
 pub mod orb;
 pub mod platform;
 pub mod risk;
+pub mod skills;

@@ -23,6 +23,27 @@ pub fn init() -> Result<(), String> {
     win::init()
 }
 
+fn short_name(path: &str) -> String {
+    let file = path.rsplit('\\').next().unwrap_or(path);
+    file.strip_suffix(".exe").unwrap_or(file).to_string()
+}
+
+/// The app a window belongs to, by the name `apps` gives it.
+pub fn app_of(window: isize) -> Option<String> {
+    let windows = probe::windows();
+    let (_, w) = windows.iter().find(|(h, _)| *h == window)?;
+    let path = probe::image_path(w.owner.pid)?;
+    (!is_password_manager(&path, "")).then(|| short_name(&path))
+}
+
+/// The title of the app's topmost window. For the user's eyes only: it can hold private text.
+pub fn title(app: &str) -> Option<String> {
+    let owner = target(app).ok()?;
+    let windows = probe::windows();
+    let (h, _) = windows.iter().find(|(_, w)| w.on_screen && w.owner == owner)?;
+    Some(probe::title(*h)).filter(|t| !t.trim().is_empty())
+}
+
 /// Executable names only: window titles can hold private text.
 pub fn apps() -> Result<Vec<String>, String> {
     let mut out: Vec<String> = Vec::new();
@@ -30,8 +51,7 @@ pub fn apps() -> Result<Vec<String>, String> {
         let Some(path) = probe::image_path(w.owner.pid) else {
             continue;
         };
-        let file = path.rsplit('\\').next().unwrap_or(&path);
-        let name = file.strip_suffix(".exe").unwrap_or(file).to_string();
+        let name = short_name(&path);
         if !is_password_manager(&path, "") && !out.contains(&name) {
             out.push(name);
         }

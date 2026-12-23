@@ -48,7 +48,7 @@ fn main() {
         (false, true) => Consent::DryRun,
         (false, false) => settings.mode,
     };
-    let session = Session::new(settings.never_apps.clone(), consent);
+    let session = Session::new(settings.never_apps.clone(), consent, settings.memory());
     let answer = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] | ["--text"] => {
             or_fail(platform::init());
@@ -57,6 +57,16 @@ fn main() {
         }
         ["orb"] if no_ask || dry_run => or_fail(Err("the orb takes \"mode\" from the settings".into())),
         ["orb"] => return or_fail(orb::run(&settings)),
+        // The orb starts this one for a model that has no program of its own.
+        ["talk", name] => {
+            let (_, chosen) = or_fail(settings.agent(name));
+            let Agent::Model { model, images } = chosen else {
+                usage()
+            };
+            or_fail(platform::init());
+            let (input, output) = (std::io::stdin().lock(), std::io::stdout().lock());
+            return or_fail(agent::talk(input, output, images, &model, session));
+        }
         ["run", ref rest @ ..] => {
             let (mut images, mut name, mut task) = (true, None, None);
             let mut url = "http://127.0.0.1:11434/v1";

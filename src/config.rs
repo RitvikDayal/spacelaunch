@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::agent::Model;
 use crate::hand::Consent;
+use crate::skills::{Memory, computer_use};
 
 pub enum Agent {
     /// The AI's own app, started in this terminal with the request.
@@ -23,6 +24,10 @@ pub struct Config {
     pub always_ask: Vec<String>,
     pub never_apps: Vec<String>,
     pub mode: Consent,
+    /// The folder it writes what it learned to.
+    skills: Option<PathBuf>,
+    /// The user's own notes, such as an Obsidian vault. Only read.
+    notes: Option<PathBuf>,
     /// A speech service; None is the model on this computer.
     pub speech: Option<Model>,
     /// Part of the microphone's name; None is the system's default.
@@ -96,6 +101,8 @@ fn parse(text: &str) -> Result<Config, String> {
         "mode",
         "speech",
         "mic",
+        "skills",
+        "notes",
         "hotkey",
     ];
     let top = v.as_object().ok_or("the settings must be an object")?;
@@ -154,7 +161,18 @@ fn parse(text: &str) -> Result<Config, String> {
         h => h.as_str().ok_or("\"hotkey\" must be text")?,
     };
     let key = key_number(hotkey).map_err(|e| format!("\"hotkey\": {e}"))?;
+    let folder = |key: &str| match &v[key] {
+        Value::Null => Ok(None),
+        f => f
+            .as_str()
+            .map(PathBuf::from)
+            .filter(|f| f.is_absolute())
+            .map(Some)
+            .ok_or(format!("{key:?} must be the full path of a folder")),
+    };
     Ok(Config {
+        skills: folder("skills")?,
+        notes: folder("notes")?,
         mode,
         speech,
         mic,
@@ -218,6 +236,14 @@ fn read_agent(a: &Value) -> Result<Agent, String> {
 }
 
 impl Config {
+    pub fn memory(&self) -> Memory {
+        let ours = || path().map(|p| p.with_file_name("skills"));
+        Memory {
+            skills: self.skills.clone().or_else(ours),
+            notes: self.notes.clone(),
+        }
+    }
+
     /// The agent the request names, else the default. A name counts only after
     /// a word like "use", so "notes on the Gemini program" does not pick one.
     /// "use qwen-local" means qwen-local even when there is also a qwen.
@@ -234,8 +260,12 @@ impl Config {
                 found = Some((m.start(), name.as_str()));
             }
         }
-        let name = found.map_or(self.default.as_str(), |(_, n)| n);
-        let (_, settings) = self.agents.iter().find(|(n, _)| n == name).ok_or("no such agent")?;
+        self.agent(found.map_or(self.default.as_str(), |(_, n)| n))
+    }
+
+    /// The agent with this name.
+    pub fn agent(&self, name: &str) -> Result<(&str, Agent), String> {
+        let (name, settings) = self.agents.iter().find(|(n, _)| n == name).ok_or("no such agent")?;
         let agent = read_agent(settings)?;
         if let (Agent::Model { model, .. }, Some(var)) = (&agent, settings["key_env"].as_str())
             && model.key.is_none()
@@ -279,6 +309,70 @@ fn claude_options() -> Result<[String; 2], String> {
         format!("--mcp-config={}", file.display()),
         "--allowedTools=mcp__spacelaunch".into(),
     ])
+}
+
+/// Start a request's AI in a terminal window of its own.
+pub fn open_window(request: &str) -> Result<(), String> {
+    let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+    // One argument with a space in it is a request, so a single word gets one.
+    c.arg(format!("{} ", request.trim()));
+    if let Some(home) = std::env::home_dir() {
+        c.current_dir(home);
+    }
+    in_a_terminal(c)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("No terminal: {e}"))
+}
+
+/// The program that answers the orb for this agent, or None when that AI only
+/// has a terminal app.
+pub fn assistant(name: &str, agent: &Agent) -> Result<Option<Command>, String> {
+    let mut c = match agent {
+        Agent::Model { .. } => {
+            let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+            c.args(["talk", name]);
+            c
+        }
+        Agent::App(run) => {
+            let (program, args) = run.split_first().ok_or("no command")?;
+            let found = find_program(program).ok_or_else(|| format!("{program} is not installed"))?;
+            if found.file_stem().is_none_or(|n| n != "claude") {
+                return Ok(None);
+            }
+            let mut c = Command::new(found);
+            c.env("NoDefaultCurrentDirectoryInExePath", "1");
+            c.args(args).args(["-p", "--verbose"]);
+            c.args(["--input-format=stream-json", "--output-format=stream-json"]);
+            // These tools and nothing else: no shell, files, web, or plugins of the user's.
+            c.args(claude_options()?)
+                .args(["--strict-mcp-config", "--tools=", "--setting-sources="]);
+            c.arg("--no-session-persistence")
+                .arg(format!("--system-prompt={}", computer_use()));
+            c
+        }
+    };
+    if let Some(home) = std::env::home_dir() {
+        c.current_dir(home);
+    }
+    Ok(Some(c))
+}
+
+#[cfg(windows)]
+fn in_a_terminal(mut c: Command) -> Command {
+    const CREATE_NEW_CONSOLE: u32 = 0x10;
+    std::os::windows::process::CommandExt::creation_flags(&mut c, CREATE_NEW_CONSOLE);
+    c
+}
+
+#[cfg(not(windows))]
+fn in_a_terminal(c: Command) -> Command {
+    let mut t = Command::new("x-terminal-emulator");
+    t.arg("-e").arg(c.get_program()).args(c.get_args());
+    if let Some(d) = c.get_current_dir() {
+        t.current_dir(d);
+    }
+    t
 }
 
 /// Start the AI's own app here, with the request as its first message.
@@ -378,6 +472,7 @@ mod tests {
             r#"{"speech":{"run":["x"]}}"#,
             r#"{"speech":{"url":"http://x"}}"#,
             r#"{"mic":""}"#,
+            r#"{"notes":"relative/folder"}"#,
             r#"{"hotkey":"banana"}"#,
             r#"{"hotkey":"Ctrl+Home"}"#,
             r#"{"agents":{"a":{"url":"http://x","model":"m","key_env":5}}}"#,
