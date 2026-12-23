@@ -972,12 +972,15 @@ impl eframe::App for Orb {
             self.orb_ui(ui, pose.orb);
             panel = self.words(ui, middle(self.below).to_pos2());
         });
-        // Always open: a new window catches clicks for a moment, and the action
-        // it flies to would find its target covered.
-        self.cursor_window(ctx, far, pose, seconds);
-        if self.flown < 3 {
-            desk::see_through(CURSOR_TITLE);
-            self.flown += 1;
+        // Always open on Windows: a new window catches clicks for a moment, and
+        // the action it flies to would find its target covered. Elsewhere it can
+        // be opaque, and would hide the orb.
+        if cfg!(windows) || far || self.goal.is_some() {
+            self.cursor_window(ctx, far, pose, seconds);
+            if self.flown < 3 {
+                desk::see_through(CURSOR_TITLE);
+                self.flown += 1;
+            }
         }
         if let Some(at) = desk::pointer() {
             self.let_clicks_through(ctx, here(at.into()), pose.orb, panel);
