@@ -186,11 +186,23 @@ impl View {
         }
         found
     }
+    /// Controls that a scroll down would bring.
+    fn below(&self) -> impl Iterator<Item = &AxElement> {
+        self.elements.iter().filter(|e| e.n.is_none())
+    }
     /// The number of the one control with this name; a text field when `field`.
     fn named(&self, name: &str, field: bool) -> Result<u32, String> {
         let found = self.called(name, field);
         match found[..] {
             [one] => one.n.ok_or("no number".into()),
+            [] if self.below().any(|e| {
+                risk::names(e)
+                    .iter()
+                    .any(|n| n.trim().eq_ignore_ascii_case(name.trim()))
+            }) =>
+            {
+                Err(format!("{name:?} is further down; scroll down, then press it"))
+            }
             [] => Err(format!(
                 "no control called {name:?} is on screen; if it may be further down, scroll there first"
             )),
@@ -512,7 +524,7 @@ impl Hand {
             false => (1000, 1000),
         };
         let mut plain = format!("{}: controls\n", self.app);
-        for e in view.elements.iter().filter(|e| !view.is_repeat(e)) {
+        for e in view.elements.iter().filter(|e| e.n.is_some() && !view.is_repeat(e)) {
             let what = format!("#{} {}", e.n.unwrap_or(0), risk::describe(e));
             let mut rest = e
                 .value
@@ -525,6 +537,12 @@ impl Hand {
             let [x, y, w, h] = place.map(|(v, of)| v * 1000 / of.max(1));
             text += &format!("{what} [{x} {y} {w} {h}]{rest}\n");
             plain += &format!("{what}{rest}\n");
+        }
+        let below: Vec<String> = view.below().map(risk::describe).collect();
+        if !below.is_empty() {
+            let more = format!("Further down, scroll to reach them: {}\n", below.join(", "));
+            text += &more;
+            plain += &more;
         }
         self.seen = Some(view);
         Ok(Look {

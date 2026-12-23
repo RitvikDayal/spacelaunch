@@ -726,3 +726,22 @@ fn places_in_thousandths_land_on_the_same_spot() {
     let err = act(&mut r, &["click 1000 5"]).unwrap_err();
     assert!(err.contains("0 to 999"), "{err}");
 }
+
+#[test]
+fn it_says_what_is_further_down() {
+    let mut r = rig(true);
+    r.fake.tree.borrow_mut()[0]
+        .children
+        .push(node("button", "Save draft", [100, 5000, 80, 30]));
+    let seen = r.hand.look().unwrap();
+    for text in [&seen.text, &seen.plain] {
+        assert!(
+            text.contains("Further down, scroll to reach them: button \"Save draft\""),
+            "{text}"
+        );
+        assert!(!text.contains("#0"), "{text}");
+    }
+    let out = act(&mut r, &["press \"Save draft\""]).unwrap();
+    assert!(out.contains("is further down"), "{out}");
+    assert!(r.fake.acted.borrow().is_empty());
+}

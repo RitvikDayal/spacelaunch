@@ -449,7 +449,12 @@ const CONTENT: [&str; 2] = ["text", "image"];
 /// frame are dropped. A password field itself is listed by role
 /// (`SECURE_ROLE`) and frame only, so the brain's gate can tell that a click
 /// or typing lands in one; its name and value never leave.
+///
+/// SpaceLaunch: the first named controls below the frame come last, without a
+/// number, so that it is known what a scroll would bring but nothing acts on it.
 pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) -> (Vec<AxElement>, bool) {
+    const BELOW: u8 = 3;
+    const MAX_BELOW: usize = 15;
     type Found<'a> = Vec<(u8, &'a AxNode, Option<String>)>;
     let mut found: Found = Vec::new();
     /// `dialog`: the text of the innermost dialog `n` sits in. A dialog with
@@ -476,6 +481,11 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
         if let (Some(g), true) = (group, inside) {
             out.push((g, n, dialog.map(str::to_string)));
         }
+        let named = [&n.title, &n.label].into_iter().flatten().any(|t| !t.trim().is_empty());
+        let below = cy >= frame[1] as i64 && cx >= 0 && cx < frame[0] as i64 && n.rect[2] > 1 && n.rect[3] > 1;
+        if group == Some(0) && named && below && n.role != "document" {
+            out.push((BELOW, n, None));
+        }
         let own = n.dialog.then(|| dialog_text(n, binding)).filter(|t| !t.is_empty());
         let inner = own.as_deref().or(dialog);
         for c in &n.children {
@@ -486,6 +496,17 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
         walk(r, binding, frame, None, &mut found);
     }
     found.sort_by_key(|(g, n, _)| (*g, n.rect[1], n.rect[0]));
+    let below = found.split_off(found.partition_point(|(g, ..)| *g < BELOW));
+    let below = below.into_iter().take(MAX_BELOW).map(|(_, n, _)| AxElement {
+        role: n.role.clone(),
+        title: n.title.clone(),
+        label: n.label.clone(),
+        x: n.rect[0],
+        y: n.rect[1],
+        w: n.rect[2],
+        h: n.rect[3],
+        ..Default::default()
+    });
     let truncated = found.len() > MAX_ELEMENTS;
     let table = found
         .into_iter()
@@ -522,6 +543,7 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
                 }
             }
         })
+        .chain(below)
         .collect();
     (table, truncated)
 }
