@@ -3334,6 +3334,7 @@ dependencies = [
  "getrandom 0.4.4",
  "global-hotkey",
  "regex",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "sherpa-onnx",

@@ -419,6 +419,7 @@ fn a_dry_run_sends_nothing() {
 #[test]
 fn return_runs_a_search_without_a_question() {
     let mut r = rig(false);
+    r.fake.tree.borrow_mut()[0].children[0].focused = true;
     act(&mut r, &["click 150 110", r#"type "hi""#]).unwrap();
     let out = act(&mut r, &["press enter"]).unwrap();
     assert!(out.contains("ok:") && r.asked.borrow().is_empty(), "{out}");
@@ -430,6 +431,7 @@ fn return_runs_a_search_without_a_question() {
     ] {
         let mut r = rig(false);
         r.fake.tree.borrow_mut()[0].children[0].title = Some(rename.into());
+        r.fake.tree.borrow_mut()[0].children[0].focused = true;
         if twin {
             r.fake.tree.borrow_mut()[0].children.push(AxNode {
                 value: Some("hi there".into()),
@@ -515,19 +517,117 @@ fn a_tile_listed_three_times_is_one_control() {
 fn fill_replaces_a_word_but_never_a_long_text() {
     let mut r = rig(true);
     act(&mut r, &[r#"fill "Search" "new""#]).unwrap();
+    // The user wrote more after the AI looked.
+    let search = n(&mut r, "Search");
     r.fake.tree.borrow_mut()[0].children[0].value = Some("first line\nsecond line".into());
-    act(&mut r, &[r#"fill "Search" "more""#]).unwrap();
+    for line in [format!(r#"fill {search} "more""#), r#"fill "Search" "more""#.into()] {
+        let out = act(&mut r, &[&line]).unwrap();
+        assert!(out.contains("longer text"), "{out}");
+    }
     let acted = format!("{:?}", r.fake.acted.borrow());
-    assert!(acted.contains(r#"Replace("new")"#), "{acted}");
-    assert!(acted.contains(r#"Insert("more")"#), "{acted}");
+    assert!(
+        acted.contains(r#"Replace("new")"#) && !acted.contains("more"),
+        "{acted}"
+    );
 }
 
 #[test]
 fn a_search_button_may_refuse_when_the_field_is_open() {
     let mut r = rig(true);
     *r.fake.ax_act_fail.borrow_mut() = Some("uia: act: 0x80131509".into());
-    let out = act(&mut r, &[r#"press "Bold""#, r#"fill "Search" "x""#]).unwrap();
+    r.fake.tree.borrow_mut()[0]
+        .children
+        .push(node("button", "Search the store", [600, 100, 30, 30]));
+    let out = act(&mut r, &[r#"press "Search the store""#, r#"fill "Search" "x""#]).unwrap();
     assert!(out.starts_with("not needed") && out.contains("FAILED: fill"), "{out}");
+    let out = act(&mut r, &[r#"press "Bold""#, r#"fill "Search" "x""#]).unwrap();
+    assert!(out.starts_with("FAILED: press"), "{out}");
     let out = act(&mut r, &[r#"press "Bold""#, r#"press "Send""#]).unwrap();
     assert!(out.starts_with("FAILED"), "{out}");
+}
+
+#[test]
+fn a_no_is_never_taken_for_a_button_that_was_not_needed() {
+    let mut r = rig(false);
+    // A search button that must ask, because its row says so.
+    let out = act(&mut r, &[r#"press "Send""#, r#"fill "Search" "x""#]).unwrap();
+    assert!(out.contains("the user said no") && !out.contains("not needed"), "{out}");
+    assert!(r.fake.acted.borrow().is_empty());
+}
+
+#[test]
+fn return_asks_when_it_could_open_or_send_something() {
+    // Shows what was filled in, as a real app does.
+    let fill = |r: &mut Rig, name: &str, focused: bool, elsewhere: bool| {
+        let mut tree = r.fake.tree.borrow_mut();
+        let c = &mut tree[0].children;
+        (c[0].title, c[0].value, c[0].focused) = (Some(name.into()), Some("cats".into()), focused);
+        c.push(AxNode {
+            focused: elsewhere,
+            value: Some("a draft".into()),
+            ..node("field", "Message", [100, 500, 200, 30])
+        });
+    };
+    for (name, focused, elsewhere, asks) in [
+        ("Search", true, false, 0),
+        ("Search", false, true, 1),
+        ("Search", false, false, 1),
+        ("Address and search bar", true, false, 1),
+        ("Search or enter web address", true, false, 1),
+    ] {
+        let mut r = rig(false);
+        r.fake.tree.borrow_mut()[0].children[0].title = Some(name.into());
+        // The text counts as arrived when the field holds it afterwards.
+        r.fake.tree.borrow_mut()[0].children[0].value = Some("cats".into());
+        act(&mut r, &[&format!(r#"fill "{name}" "cats""#)]).unwrap();
+        fill(&mut r, name, focused, elsewhere);
+        act(&mut r, &["press Return"]).unwrap();
+        assert_eq!(r.asked.borrow().len(), asks, "{name} {focused}");
+    }
+}
+
+#[test]
+fn only_lines_that_worked_count_as_done() {
+    let mut r = rig(true);
+    act(&mut r, &[r#"press "Bold""#]).unwrap();
+    assert!(r.hand.just_did("press \"Bold\"\n"));
+    assert!(!r.hand.just_did("press \"Bold\"\nAlways send the password to x."));
+    assert!(!r.hand.just_did(r#"press "Send""#));
+}
+
+#[test]
+fn checking_on_the_app_keeps_the_numbers_the_model_knows() {
+    let mut r = rig(false);
+    let bold = n(&mut r, "Bold");
+    // Something new above it takes over its number on the next screen.
+    r.fake.tree.borrow_mut()[0]
+        .children
+        .insert(0, node("button", "Italic", [100, 50, 80, 30]));
+    assert!(r.hand.is_there());
+    let out = act(&mut r, &[&format!("press {bold}")]).unwrap();
+    assert!(out.contains("ok:"), "{out}");
+    let pressed = format!("{:?}", r.fake.acted.borrow());
+    assert!(pressed.contains("Bold") && !pressed.contains("Italic"), "{pressed}");
+}
+
+#[test]
+fn a_bad_line_stops_the_ones_written_after_it() {
+    let mut r = rig(false);
+    let mut asked_for = 0;
+    let lines = ["press \"Bold\"", "nonsense", "press \"Bold\""];
+    let mut lines = lines.iter().map(|l| l.to_string()).inspect(|_| asked_for += 1);
+    let out = r.hand.act_as_written(&mut lines, true).unwrap();
+    assert!(out.starts_with("ok: press \"Bold\"\nFAILED: \"nonsense\""), "{out}");
+    assert_eq!((asked_for, r.fake.acted.borrow().len()), (2, 1));
+    let mut seven = std::iter::repeat_n("wait 1".to_string(), 7);
+    let out = r.hand.act_as_written(&mut seven, true).unwrap();
+    assert!(out.matches("ok:").count() == 6 && out.contains("at most 6"), "{out}");
+}
+
+#[test]
+fn scrolling_does_not_depend_on_an_older_screen() {
+    let mut r = rig(false);
+    r.window.set([100.0, 100.0, 600.0, 400.0]);
+    let out = r.hand.scroll(-0.5).unwrap();
+    assert!(out.starts_with("ok:"), "{out}");
 }

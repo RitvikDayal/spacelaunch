@@ -4,7 +4,7 @@ use spacelaunch::agent::{self, Model};
 use spacelaunch::config::{self, Agent};
 use spacelaunch::hand::Consent;
 use spacelaunch::mcp::Session;
-use spacelaunch::{mcp, orb, platform, risk};
+use spacelaunch::{instant, mcp, orb, platform, risk};
 
 const USAGE: &str = "usage:
   spacelaunch \"use gemini to prepare notes on X\"        start the AI you name with your request
@@ -57,7 +57,12 @@ fn main() {
         }
         ["orb"] if no_ask || dry_run => or_fail(Err("the orb takes \"mode\" from the settings".into())),
         ["orb"] => return or_fail(orb::run(&settings)),
-        // The orb starts this one for a model that has no program of its own.
+        // The orb starts these two: for what needs no AI, and for a model that has no program of its own.
+        ["instant"] => {
+            or_fail(platform::init());
+            let (input, output) = (std::io::stdin().lock(), std::io::stdout().lock());
+            return or_fail(instant::serve(input, output, session.direct()));
+        }
         ["talk", name] => {
             let (_, chosen) = or_fail(settings.agent(name));
             let Agent::Model { model, images } = chosen else {

@@ -12,7 +12,7 @@ use cpal::{FromSample, SampleFormat, SizedSample};
 use sha2::{Digest, Sha256};
 use sherpa_onnx::{OfflineRecognizer, OfflineRecognizerConfig};
 
-use crate::agent::Model;
+use crate::agent::{Model, check_url};
 
 pub enum Heard {
     /// The microphone is running: speak now.
@@ -25,7 +25,8 @@ pub enum Heard {
 
 pub struct Voice {
     hold: Sender<Hold>,
-    pub heard: Receiver<Heard>,
+    /// What was heard, and in which take.
+    pub heard: Receiver<(u64, Heard)>,
     level: Arc<AtomicU32>,
 }
 
@@ -58,7 +59,8 @@ const FILES: [(&str, u64, &str); 3] = [
 
 #[derive(PartialEq)]
 enum Hold {
-    On,
+    /// The number of the take.
+    On(u64),
     Off,
     /// Let go, and forget what was said.
     Cancel,
@@ -73,18 +75,20 @@ impl Voice {
         let level = Arc::new(AtomicU32::new(0));
         let loud = level.clone();
         std::thread::spawn(move || {
-            let say = |h| {
-                let _ = tx.send(h);
-                wake();
-            };
             let mut model = None;
             loop {
                 match holds.recv_timeout(KEEP_MODEL) {
-                    Ok(Hold::On) => match request(&holds, online.as_ref(), mic.as_deref(), &mut model, &loud, &say) {
-                        Ok(Some(text)) => say(Heard::Text(text)),
-                        Ok(None) => {}
-                        Err(e) => say(Heard::Failed(e)),
-                    },
+                    Ok(Hold::On(take)) => {
+                        let say = |h| {
+                            let _ = tx.send((take, h));
+                            wake();
+                        };
+                        match request(&holds, online.as_ref(), mic.as_deref(), &mut model, &loud, &say) {
+                            Ok(Some(text)) => say(Heard::Text(text)),
+                            Ok(None) => {}
+                            Err(e) => say(Heard::Failed(e)),
+                        }
+                    }
                     Ok(_) => {}
                     Err(RecvTimeoutError::Timeout) => model = None,
                     Err(RecvTimeoutError::Disconnected) => return,
@@ -94,8 +98,12 @@ impl Voice {
         Voice { hold, heard, level }
     }
 
-    pub fn hold(&self, on: bool) {
-        let _ = self.hold.send(if on { Hold::On } else { Hold::Off });
+    pub fn start_take(&self, take: u64) {
+        let _ = self.hold.send(Hold::On(take));
+    }
+
+    pub fn end_take(&self) {
+        let _ = self.hold.send(Hold::Off);
     }
 
     pub fn cancel(&self) {
@@ -119,7 +127,6 @@ fn request(
 ) -> Result<Option<String>, String> {
     if online.is_none() && !have_model()? {
         fetch_model(say)?;
-        while holds.try_recv().is_ok() {}
         return Err("The speech model is ready. Hold and speak.".into());
     }
     let (device, name) = microphone(mic)?;
@@ -287,6 +294,9 @@ fn fetch(dir: &Path, name: &str, size: u64, hash: &str, mut more: impl FnMut(u64
     let mut from = ureq::get(format!("{FROM}{name}"))
         .config()
         .timeout_connect(Some(Duration::from_secs(20)))
+        .timeout_recv_response(Some(Duration::from_secs(60)))
+        // Long enough for a slow line, but a dead one must end.
+        .timeout_recv_body(Some(Duration::from_secs(900)))
         .build()
         .call()
         .map_err(|e| e.to_string())?
@@ -357,6 +367,7 @@ fn wav(samples: &[f32], rate: usize) -> Vec<u8> {
 /// An OpenAI-style `/audio/transcriptions` service.
 fn ask_service(m: &Model, samples: &[f32], rate: usize) -> Result<String, String> {
     const EDGE: &str = "spacelaunch-3f1c9a7e52d84b60";
+    check_url(&m.url)?;
     let mut body = format!(
         "--{EDGE}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{}\r\n--{EDGE}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\n",
         m.name
@@ -405,8 +416,10 @@ mod tests {
         let b = std::fs::read(std::env::var("SPACELAUNCH_WAV").unwrap()).unwrap();
         let rate = u32::from_le_bytes(b[24..28].try_into().unwrap()) as usize;
         let s: Vec<f32> = b[44..]
-            .chunks_exact(2)
-            .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
+            .as_chunks()
+            .0
+            .iter()
+            .map(|c| i16::from_le_bytes(*c) as f32 / 32768.0)
             .collect();
         if !have_model().unwrap() {
             fetch_model(&|_| ()).unwrap();

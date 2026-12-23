@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
+use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input, may_replace};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -121,6 +121,16 @@ impl Accessibility for FakeAccessibility {
             return Err(e);
         }
         let name = element.title.clone().or(element.label.clone()).unwrap_or_default();
+        if let AxAction::Replace(_) = action {
+            fn find<'a>(nodes: &'a [AxNode], name: &str) -> Option<&'a AxNode> {
+                nodes.iter().find_map(|n| {
+                    let this = n.title.as_deref() == Some(name);
+                    if this { Some(n) } else { find(&n.children, name) }
+                })
+            }
+            let holds = find(&self.tree.borrow(), &name).and_then(|n| n.value.clone());
+            may_replace(&element.role, holds.as_deref())?;
+        }
         self.acted.borrow_mut().push((name, action.clone()));
         Ok(match action {
             AxAction::Press => "ax-press",

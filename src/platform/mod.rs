@@ -14,7 +14,7 @@ mod os;
 #[path = "unsupported.rs"]
 mod os;
 
-pub use os::{NAME, STOP_HINT, app_of, apps, ask, find, init, installed, launch, names, open, title};
+pub use os::{Family, NAME, STOP_HINT, app_of, apps, ask, find, init, installed, launch, names, open, title};
 
 /// No answer is a no. Codex drops a tool call after 60 seconds, and a late
 /// yes must not act after that.
@@ -25,4 +25,10 @@ pub struct Opened {
     pub target: TargetBinding,
     /// Reports the user's own input, so Esc twice can stop everything.
     pub monitor: UserMonitor,
+}
+
+/// The installed apps, listed once: it takes a second.
+pub fn installed_once() -> &'static Result<Vec<(String, String)>, String> {
+    static APPS: std::sync::OnceLock<Result<Vec<(String, String)>, String>> = std::sync::OnceLock::new();
+    APPS.get_or_init(installed)
 }

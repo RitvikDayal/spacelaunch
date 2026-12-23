@@ -188,6 +188,8 @@ pub trait Source {
     fn grab_focus(&mut self, obj: &ObjRef) -> Result<(), String>;
     /// Replace one selection, otherwise insert at the caret (the end when there is none).
     fn insert_text(&mut self, obj: &ObjRef, text: &str) -> Result<(), String>;
+    /// Replace everything the field holds.
+    fn set_text(&mut self, obj: &ObjRef, text: &str) -> Result<(), String>;
 }
 
 pub const MAX_NODES: usize = 3000;
@@ -907,6 +909,10 @@ pub mod tests {
         }
         fn insert_text(&mut self, o: &ObjRef, text: &str) -> Result<(), String> {
             self.acted.push((format!("insert {text}"), o.clone()));
+            Ok(())
+        }
+        fn set_text(&mut self, o: &ObjRef, text: &str) -> Result<(), String> {
+            self.acted.push((format!("set {text}"), o.clone()));
             Ok(())
         }
     }

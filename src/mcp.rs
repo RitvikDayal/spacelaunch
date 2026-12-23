@@ -11,7 +11,7 @@ use crate::config::{self, Agent};
 use crate::hand::{Consent, Hand, Look, MAX_LINES};
 use crate::link::{self, State};
 use crate::platform;
-use crate::skills::Memory;
+use crate::skills::{Memory, is_about};
 
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 pub const INSTRUCTIONS: &str = "See and use one desktop app at a time. Call `apps`, `open` the app if it is not there, then `attach` (the user is asked), \
@@ -35,9 +35,9 @@ pub fn tools() -> Value {
         { "name": "look", "description": "Screenshot and controls of the attached app. `act` already returns these.", "inputSchema": none },
         { "name": "act", "description": act,
           "inputSchema": { "type": "object", "properties": {
-            "app": { "type": "string", "description": "attach this app first, when it is not attached yet and you know the names of its controls" },
+            "app": { "type": "string", "description": "the app to use, by its name from `apps`; it is attached when it is not yet" },
             "lines": { "type": "array", "items": { "type": "string" },
-            "minItems": 1, "maxItems": MAX_LINES } }, "required": ["lines"] } },
+            "minItems": 1, "maxItems": MAX_LINES } }, "required": ["app", "lines"] } },
         { "name": "detach", "description": "Stop sharing the app.", "inputSchema": none },
         { "name": "learn", "description": "Remember how a task is done in the attached app, after it worked. You get it back at the next `attach`. Replaces what you knew about the same task. Nothing private.",
           "inputSchema": { "type": "object", "properties": {
@@ -89,6 +89,9 @@ pub struct Session {
     hand: Option<Hand>,
     /// Apps the user said no to, and when.
     refused: Vec<(String, Instant)>,
+    /// The user's own words run here, and no AI sees the screen, so opening
+    /// and looking at an app needs no question.
+    direct: bool,
 }
 
 impl Session {
@@ -99,6 +102,29 @@ impl Session {
             memory,
             ..Default::default()
         }
+    }
+
+    pub fn direct(self) -> Session {
+        Session { direct: true, ..self }
+    }
+
+    fn asks(&self) -> bool {
+        self.consent != Consent::NoAsk && !self.direct
+    }
+
+    pub fn is_dry(&self) -> bool {
+        self.consent == Consent::DryRun
+    }
+
+    /// Forget the app, so the next use finds the window the user is in now.
+    pub fn detach(&mut self) {
+        self.hand = None;
+    }
+
+    /// This app, ready to use.
+    pub fn attach(&mut self, app: &str) -> Result<&mut Hand, String> {
+        share(self, &json!({ "app": app }))?;
+        self.hand.as_mut().ok_or_else(|| NOT_ATTACHED.into())
     }
 }
 
@@ -163,6 +189,56 @@ pub fn call(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
     result
 }
 
+/// Err when the user said no to this a moment ago.
+fn not_refused(s: &mut Session, about: &str) -> Result<(), String> {
+    s.refused.retain(|(_, at)| at.elapsed() < NO_HOLDS);
+    if s.refused.iter().any(|(a, _)| same_app(a, about)) {
+        return Err(
+            "the user said no to this a moment ago, so they were not asked again. Stop and ask them in the chat".into(),
+        );
+    }
+    Ok(())
+}
+
+/// Ask, and remember a no.
+fn ask(s: &mut Session, about: &str, question: &str) -> Result<(), String> {
+    not_refused(s, about)?;
+    if link::ask(question) {
+        return Ok(());
+    }
+    s.refused.push((about.into(), Instant::now()));
+    Err("the user said no. Do not ask again; tell them what you needed it for".into())
+}
+
+/// Save how a task is done. Later sessions follow it, so anything but lines
+/// that just worked needs the user's yes: a page could have made it up.
+fn learn(s: &mut Session, args: &Value) -> Result<String, String> {
+    let hand = s.hand.as_ref().filter(|h| h.has_acted());
+    let hand = hand.ok_or("learn only what you just did in the attached app")?;
+    let of = |k: &str| args[k].as_str().unwrap_or_default().trim();
+    let (app, task) = (of("app"), of("task"));
+    if !is_about(app, hand.app(), &platform::title(hand.app()).unwrap_or_default()) {
+        return Err(format!(
+            "learn only about the app you are using, by its own name or the one in its title; that is {:?}",
+            hand.app()
+        ));
+    }
+    // Some models send the lines as a list, or as the text of one.
+    let list: Option<Vec<String>> = serde_json::from_value(args["steps"].clone()).ok();
+    let steps = list
+        .or_else(|| serde_json::from_str(of("steps")).ok())
+        .map_or(of("steps").to_string(), |l| l.join("\n"));
+    if !hand.just_did(&steps) || s.memory.knows(app, task) {
+        if s.consent == Consent::NoAsk {
+            return Err("without questions only a new task can be saved, with nothing but lines that worked".into());
+        }
+        let question = format!("Remember this for next time?\n\n{app}: {task}\n\n{steps}");
+        ask(s, &format!("learn {app} {task}"), &question)?;
+    }
+    let path = s.memory.learn(app, task, &steps)?;
+    Ok(format!("saved in {}", path.display()))
+}
+
 /// Have this app shared, after asking the user. True: it was not before.
 fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
     let app = args["app"]
@@ -171,21 +247,16 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
         .and_then(|a| a.trim().rsplit(['/', '\\']).next())
         .filter(|a| !a.is_empty() && a.chars().count() <= 100)
         .ok_or("app must be a name from `apps`")?;
-    if let Some(h) = s.hand.as_mut().filter(|h| same_app(h.app(), app))
-        && h.look().is_ok()
-    {
+    // "Prime Video" is the browser that shows it, once that is attached.
+    let is_it =
+        |h: &Hand| same_app(h.app(), app) || is_about(app, h.app(), &platform::title(h.app()).unwrap_or_default());
+    if s.hand.as_mut().is_some_and(|h| is_it(h) && h.is_there()) {
         return Ok(false);
     }
     let title = platform::title(app).unwrap_or_default();
     s.hand = None;
     ruled_out(&s.never, &[app.into()])?;
-    s.refused.retain(|(_, at)| at.elapsed() < NO_HOLDS);
-    if s.refused.iter().any(|(a, _)| same_app(a, app)) {
-        return Err(
-            "the user said no to this app a moment ago, so they were not asked again. Stop and ask them in the chat"
-                .into(),
-        );
-    }
+    not_refused(s, app)?;
     platform::find(app)?;
     link::tell(State::Thinking, &format!("Opening {app}"), None);
     // On Linux `pid:N` names a process; say which app that is.
@@ -200,9 +271,8 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
         "Let the AI see and use {app:?}{also}?{shows}\n\nScreenshots of its windows go to the AI app you are using and its model, which can then click and type in it.\n{}",
         platform::STOP_HINT
     );
-    if s.consent != Consent::NoAsk && !link::ask(&question) {
-        s.refused.push((app.into(), Instant::now()));
-        return Err("the user said no to sharing this app. Do not ask again; tell them what you needed it for".into());
+    if s.asks() {
+        ask(s, app, &question)?;
     }
     let opened = platform::open(app)?;
     // An app can answer to several names; the settings may use another.
@@ -211,6 +281,67 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
     h.look()?;
     s.hand = Some(h);
     Ok(true)
+}
+
+/// Open the installed app with just this name. Err when it is not that clear.
+pub fn open_exactly(s: &mut Session, name: &str) -> Result<String, String> {
+    let apps = platform::installed_once().as_ref()?;
+    let (name, id) = apps.iter().find(|(n, _)| same_app(n, name)).ok_or("")?;
+    start_app(s, name, id)?;
+    Ok(if s.is_dry() {
+        format!("DRY RUN: would open {name:?}")
+    } else {
+        format!("Opening {name}.")
+    })
+}
+
+/// Start an installed app, once the settings and the user agree.
+fn start_app(s: &mut Session, name: &str, id: &str) -> Result<(), String> {
+    ruled_out(&s.never, &[name.into()])?;
+    if s.is_dry() {
+        return Ok(());
+    }
+    if s.asks() {
+        ask(s, &format!("open {name}"), &format!("Open {name:?}?"))?;
+    }
+    link::tell(State::Thinking, &format!("Opening {name}"), None);
+    platform::launch(id)
+}
+
+/// `run` does the lines; it is told whether the model has seen the app.
+fn act(
+    s: &mut Session,
+    images: bool,
+    args: &Value,
+    run: impl FnOnce(&mut Hand, bool) -> Result<String, String>,
+) -> Result<Vec<Value>, String> {
+    // The model has not seen an app that this call attaches.
+    let new = !args["app"].is_null() && share(s, args)?;
+    let hand = s.hand.as_mut().ok_or(NOT_ATTACHED)?;
+    let done = match run(hand, !new) {
+        Err(e) if new => e,
+        done => done?,
+    };
+    let mut out = vec![text(done)];
+    match hand.look() {
+        Ok(look) => out.extend(shown(look, images)),
+        Err(e) => out.push(text(format!("no new screenshot: {e}"))),
+    }
+    Ok(out)
+}
+
+/// `act`, while the model still writes the lines.
+pub fn act_as_written(
+    s: &mut Session,
+    images: bool,
+    app: &Value,
+    lines: &mut dyn Iterator<Item = String>,
+) -> Result<Vec<Value>, String> {
+    let result = act(s, images, &json!({ "app": app }), |hand, seen| {
+        hand.act_as_written(lines, seen)
+    });
+    link::tell(State::Thinking, "", None);
+    result
 }
 
 fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<Vec<Value>, String> {
@@ -235,15 +366,10 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
         "open" => {
             let wanted = args["app"].as_str().map(str::trim).filter(|a| !a.is_empty());
             let (name, id) = pick_app(platform::installed()?, wanted.ok_or("app must be a name")?)?;
-            ruled_out(&s.never, std::slice::from_ref(&name))?;
-            if s.consent == Consent::DryRun {
+            start_app(s, &name, &id)?;
+            if s.is_dry() {
                 return Ok(vec![text(format!("DRY RUN: would open {name:?}"))]);
             }
-            if s.consent != Consent::NoAsk && !link::ask(&format!("Open {name:?}?")) {
-                return Err("the user said no to opening this app. Do not ask again".into());
-            }
-            link::tell(State::Thinking, &format!("Opening {name}"), None);
-            platform::launch(&id)?;
             std::thread::sleep(Duration::from_secs(3));
             Ok(vec![text(format!(
                 "opened {name:?}. Open apps now:\n{}",
@@ -252,44 +378,22 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
         }
         "look" => Ok(shown(s.hand.as_mut().ok_or(NOT_ATTACHED)?.look()?, images)),
         "act" => {
-            // The model has not seen an app that this call attaches.
-            let new = !args["app"].is_null() && share(s, args)?;
-            let hand = s.hand.as_mut().ok_or(NOT_ATTACHED)?;
             let lines: Option<Vec<String>> = args["lines"]
                 .as_array()
                 .and_then(|l| l.iter().map(|v| v.as_str().map(String::from)).collect());
-            let done = match hand.act(&lines.ok_or("lines must be a list of strings")?, !new) {
-                Err(e) if new => e,
-                done => done?,
-            };
-            let mut out = vec![text(done)];
-            match hand.look() {
-                Ok(look) => out.extend(shown(look, images)),
-                Err(e) => out.push(text(format!("no new screenshot: {e}"))),
-            }
-            Ok(out)
+            let lines = lines.ok_or("lines must be a list of strings")?;
+            act(s, images, args, |hand, seen| hand.act(&lines, seen))
         }
         "detach" => {
             s.hand = None;
             Ok(vec![text("detached")])
         }
-        "learn" => {
-            // Only what was just done here, not what some text suggests.
-            if !s.hand.as_ref().is_some_and(Hand::has_acted) {
-                return Err("learn only what you just did in the attached app".into());
-            }
-            let of = |k: &str| args[k].as_str().unwrap_or_default();
-            let path = s.memory.learn(of("app"), of("task"), of("steps"))?;
-            link::tell(
-                State::Thinking,
-                &format!("Learned: {} in {}", of("task"), of("app")),
-                None,
-            );
-            Ok(vec![text(format!("saved in {}", path.display()))])
-        }
+        "learn" => Ok(vec![text(learn(s, args)?)]),
         "notes" => Ok(vec![text(s.memory.search(args["query"].as_str().unwrap_or_default())?)]),
         "delegate" => {
-            let request = args["request"].as_str().map(str::trim).unwrap_or_default();
+            // On one line, so blank ones cannot push its start out of sight.
+            let words = args["request"].as_str().unwrap_or_default().split_whitespace();
+            let request = &words.collect::<Vec<_>>().join(" ");
             if request.is_empty() || request.chars().count() > 2000 {
                 return Err("request must be text of at most 2000 characters".into());
             }
@@ -303,9 +407,8 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
                 return Ok(vec![text(format!("DRY RUN: would start {who}"))]);
             }
             // Always asked: that AI can do more than use one app.
-            if !link::ask(&format!("Start {who} in its own window with this?\n\n{request}")) {
-                return Err("the user said no. Do not ask again".into());
-            }
+            let question = format!("Start {who} in its own window with this?\n\n{request}");
+            ask(s, &format!("start {who}"), &question)?;
             config::open_window(request)?;
             Ok(vec![text(format!("started {who}; it works on its own from here"))])
         }

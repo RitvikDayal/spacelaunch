@@ -69,8 +69,9 @@ pub struct Mood {
     spin: f32,
     spread: f32,
     rings: f32,
-    time: f32,
-    turned: f32,
+    // They only grow; in f32 the small steps would stop counting after days.
+    time: f64,
+    turned: f64,
     leaned: f32,
     pub level: f32,
 }
@@ -115,8 +116,8 @@ impl Mood {
         self.rings += (to.rings - self.rings) * slow;
         self.level += (loud - self.level) * near(if loud > self.level { 22.0 } else { 8.0 });
         let pace = if calm { 0.15 } else { 1.0 };
-        self.time += dt * self.flow * pace;
-        self.turned += dt * self.spin * pace;
+        self.time += f64::from(dt * self.flow * pace);
+        self.turned += f64::from(dt * self.spin * pace);
         self.leaned += dt * if state == State::Thinking { 0.61 } else { 0.06 } * pace;
     }
 
@@ -177,7 +178,7 @@ impl Liquid {
         let (program, vao) = (self.program, self.vao);
         let drop_r = 17.0 - s.out * 10.0 + s.tap * 7.0;
         let one = [
-            ("time", m.time),
+            ("time", m.time as f32),
             ("wobble", m.wobble),
             ("level", m.level),
             ("px", 0.8),
@@ -255,7 +256,7 @@ pub fn orbits(p: &Painter, m: &Mood, s: Pose) {
             let line = Stroke::new(0.8 + 0.5 * near, color(m.light, (0.13 + 0.3 * near) * m.rings));
             p.line_segment([w[0].0, w[1].0], line);
         }
-        let t = m.turned * speed * 1.6 + n * 2.1;
+        let t = m.turned as f32 * speed * 1.6 + n * 2.1;
         let gone = if i == 0 { s.out } else { 0.0 };
         if gone >= 1.0 {
             continue;
@@ -268,7 +269,7 @@ pub fn orbits(p: &Painter, m: &Mood, s: Pose) {
         }
         let here = at(t);
         if !hidden(here) {
-            molecule(p, m, here.0, here.1, m.turned * 2.0 + n, atoms, 1.0 - gone);
+            molecule(p, m, here.0, here.1, m.turned as f32 * 2.0 + n, atoms, 1.0 - gone);
         }
     }
 }
@@ -277,7 +278,10 @@ fn molecule(p: &Painter, m: &Mood, at: Pos2, near: f32, turn: f32, atoms: &[(f32
     let depth = 0.72 + 0.14 * (near + 1.0);
     let place = |(d, a, _): (f32, f32, f32)| at + Vec2::angled(a + turn) * d * depth;
     for a in &atoms[1..] {
-        p.line_segment([at, place(*a)], Stroke::new(1.1, color(m.light, 0.75 * depth * alpha)));
+        p.line_segment(
+            [at, place(*a)],
+            Stroke::new(1.1_f32, color(m.light, 0.75 * depth * alpha)),
+        );
     }
     let pale = m.light.map(|v| v + (1.0 - v) * 0.4);
     for (i, a) in atoms.iter().enumerate() {

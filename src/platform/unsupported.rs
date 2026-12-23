@@ -7,6 +7,12 @@ const WHY: &str = "SpaceLaunch has no backend for this system yet (Windows and L
 pub fn init() -> Result<(), String> {
     Err(WHY.into())
 }
+pub struct Family;
+impl Family {
+    pub fn of(_: &std::process::Child) -> Result<Family, String> {
+        Err(WHY.into())
+    }
+}
 pub fn apps() -> Result<Vec<String>, String> {
     Err(WHY.into())
 }

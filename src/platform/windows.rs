@@ -1,13 +1,18 @@
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
 use freefall_client_core::privacy::is_password_manager;
 use freefall_windows::win::{self, monitor::Monitor, probe};
 use freefall_windows::winlist;
-use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::Foundation::{HANDLE, LPARAM, WPARAM};
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, IDOK, MB_DEFBUTTON2, MB_ICONQUESTION, MB_OKCANCEL, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW,
     PostMessageW, WM_CLOSE,
@@ -21,6 +26,32 @@ pub const STOP_HINT: &str = "Press Esc twice at any time to stop it.";
 
 pub fn init() -> Result<(), String> {
     win::init()
+}
+
+/// A process and all it starts. Dropping this ends them, also when we crash.
+pub struct Family {
+    _job: OwnedHandle,
+}
+
+impl Family {
+    pub fn of(child: &Child) -> Result<Family, String> {
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        // An AI the user had started in its own window stays.
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        // SAFETY: the job handle is new and owned here, the child's is open, and
+        // the size is that of the structure passed.
+        unsafe {
+            let job = CreateJobObjectW(None, None).map_err(|e| e.to_string())?;
+            let family = Family {
+                _job: OwnedHandle::from_raw_handle(job.0),
+            };
+            let size = size_of_val(&limits) as u32;
+            SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size)
+                .and_then(|()| AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())))
+                .map_err(|e| e.to_string())?;
+            Ok(family)
+        }
+    }
 }
 
 fn short_name(path: &str) -> String {

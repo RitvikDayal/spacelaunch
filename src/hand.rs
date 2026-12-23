@@ -32,6 +32,11 @@ const BATCH: Duration = Duration::from_secs(8);
 /// How long a named control may take to show up.
 const APPEARS: Duration = Duration::from_secs(3);
 const SETTLE: Duration = Duration::from_millis(150);
+/// How many lines that worked are kept.
+const WORKED: usize = 50;
+
+pub const SAID_NO: &str = "the user said no";
+pub const STOPPED: &str = "stopped: the user pressed Esc twice";
 
 /// How the user wants to be asked. Set by the user only, never by the AI.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -138,8 +143,6 @@ impl View {
         let along = |v: i64, of: u32, from: f64, size: f64| (from + v as f64 / of.max(1) as f64 * size) as f32;
         Some([along(x, self.meta.width, left, w), along(y, self.meta.height, top, h)])
     }
-    /// Every control by name and place, to tell whether the app changed.
-    /// Values are left out: clocks and counters tick.
     /// Web pages list one thing as a row, a button and a link in the same
     /// place. Reading each one three times makes every answer slower.
     fn is_repeat(&self, e: &AxElement) -> bool {
@@ -152,12 +155,14 @@ impl View {
         named && rank(e).is_some() && self.elements.iter().any(|o| rank(o) > rank(e) && same(o))
     }
 
+    /// Every control by name and place, to tell whether the app changed.
+    /// Values are left out: clocks and counters tick.
     fn outline(&self) -> Vec<String> {
         let line = |e: &AxElement| format!("{} {:?} {:?}", risk::describe(e), (e.x, e.y, e.w, e.h), e.dialog);
         self.elements.iter().map(line).collect()
     }
-    /// The number of the one control with this name; a text field when `field`.
-    fn named(&self, name: &str, field: bool) -> Result<u32, String> {
+    /// The controls with this name; the text fields when `field`.
+    fn called(&self, name: &str, field: bool) -> Vec<&AxElement> {
         let wanted = name.trim().to_lowercase();
         let fits = |e: &&AxElement| {
             e.n.is_some()
@@ -174,6 +179,11 @@ impl View {
         if found.iter().any(|e| e.role != "text") {
             found.retain(|e| e.role != "text");
         }
+        found
+    }
+    /// The number of the one control with this name; a text field when `field`.
+    fn named(&self, name: &str, field: bool) -> Result<u32, String> {
+        let found = self.called(name, field);
         match found[..] {
             [one] => one.n.ok_or("no number".into()),
             [] => Err(format!("no control called {name:?} is on screen")),
@@ -228,6 +238,54 @@ fn by_name(raw: &str) -> Option<(String, Option<String>)> {
     }
 }
 
+/// Read one line. `#N` and coordinates belong to a screen the model has seen.
+fn read(raw: &str, shown: bool, after_name: bool) -> Result<Step, String> {
+    if let Some((name, text)) = by_name(raw) {
+        return Ok(Step::Named(name, text));
+    }
+    let line = lines::parse(raw).map_err(|e| format!("{raw:?}: {e}"))?;
+    let cmd = gate_command(&line).map_err(|e| format!("{raw:?}: {e}"))?;
+    let old_screen = line.point().is_some()
+        || matches!(
+            line,
+            Line::PressElement { .. } | Line::TypeElement { .. } | Line::FocusElement { .. }
+        );
+    if old_screen && !shown {
+        return Err(format!("{raw:?}: you have not seen this app yet; here it is"));
+    }
+    if old_screen && after_name {
+        return Err(format!(
+            "{raw:?}: after a line with a name, #N and coordinates no longer fit the screen; use names"
+        ));
+    }
+    Ok(Step::Line(line, cmd))
+}
+
+fn read_all(raw: impl Iterator<Item = String>, shown: bool) -> impl Iterator<Item = Result<(String, Step), String>> {
+    let mut after_name = false;
+    raw.enumerate().map(move |(i, r)| {
+        if i >= MAX_LINES {
+            return Err(format!("{r:?}: at most {MAX_LINES} lines in one call"));
+        }
+        let step = read(&r, shown, after_name)?;
+        after_name |= matches!(step, Step::Named(..));
+        Ok((r, step))
+    })
+}
+
+/// Whether this line works on any screen, so it can run without a look first.
+pub fn needs_no_look(raw: &str) -> bool {
+    read(raw, false, false).is_ok()
+}
+
+/// A line without the words it typed, which differ each time.
+fn outcome(raw: &str) -> String {
+    match by_name(raw) {
+        Some((name, text)) => format!("{} {name:?}", if text.is_some() { "fill" } else { "press" }),
+        None => raw.trim().into(),
+    }
+}
+
 pub struct Look {
     pub text: String,
     /// The same without places, for a model that gets no picture.
@@ -251,6 +309,8 @@ pub struct Hand {
     /// Nothing but waiting came after the last typing.
     just_typed: bool,
     count: u64,
+    /// The last lines that worked, as `outcome` writes them.
+    worked: VecDeque<String>,
 }
 
 impl Hand {
@@ -280,6 +340,7 @@ impl Hand {
             typed: String::new(),
             just_typed: false,
             count: 0,
+            worked: VecDeque::new(),
         })
     }
 
@@ -287,15 +348,44 @@ impl Hand {
         self.count > 0
     }
 
+    /// Whether these are only lines that worked here, so saving them teaches
+    /// nothing that some text on the screen made up.
+    pub fn just_did(&self, steps: &str) -> bool {
+        let mut lines = steps.lines().filter(|l| !l.trim().is_empty());
+        lines.all(|l| {
+            let words = by_name(l).and_then(|(_, text)| text).unwrap_or_default();
+            words.chars().count() <= 60 && self.worked.contains(&outcome(l))
+        })
+    }
+
     pub fn app(&self) -> &str {
         &self.app
+    }
+
+    /// Whether the app can still be seen. The model keeps the screen it has:
+    /// a new one here would give its #N to other controls.
+    pub fn is_there(&mut self) -> bool {
+        self.view().is_ok()
+    }
+
+    /// How many controls have this name on the last screen.
+    pub fn count(&self, name: &str) -> usize {
+        self.seen.as_ref().map_or(0, |v| v.called(name, false).len())
+    }
+
+    /// Scroll the middle of the app by this part of its height; up is negative.
+    pub fn scroll(&mut self, pages: f32) -> Result<String, String> {
+        let view = self.view()?;
+        let meta = &self.seen.insert(view).meta;
+        let (x, y, by) = (meta.width / 2, meta.height / 2, meta.height as f32 * pages);
+        self.act(&[format!("scroll {x} {y} 0 {}", by.round())], true)
     }
 
     fn check_stop(&mut self) -> Result<(), String> {
         self.client.poll_user()?;
         if self.client.stopped() {
             link::tell(State::Stopped, "Nothing else will happen.", None);
-            return Err("stopped: the user pressed Esc twice. Do not attach again unless they ask you to".into());
+            return Err(format!("{STOPPED}. Do not attach again unless they ask you to"));
         }
         Ok(())
     }
@@ -348,48 +438,45 @@ impl Hand {
     /// Run lines in order; stops at the first that fails. Returns what happened.
     /// `shown`: the model has the last screen, so #N and coordinates mean something.
     pub fn act(&mut self, raw: &[String], shown: bool) -> Result<String, String> {
-        self.check_stop()?;
         if raw.is_empty() || raw.len() > MAX_LINES {
             return Err(format!("send 1 to {MAX_LINES} lines"));
         }
+        // Every line is read before any runs, so a bad one leaves nothing half done.
+        let steps: Result<Vec<_>, _> = read_all(raw.iter().cloned(), shown).collect();
+        let steps = steps.map_err(|e| format!("{e}. Nothing was run"))?;
+        self.run_all(steps.into_iter().map(Ok), BATCH)
+    }
+
+    /// The same for lines that are still being written: each runs once it is there.
+    pub fn act_as_written(&mut self, raw: &mut dyn Iterator<Item = String>, shown: bool) -> Result<String, String> {
+        // Nobody waits for this call to end but the model that writes it.
+        self.run_all(read_all(raw, shown), Duration::MAX)
+    }
+
+    fn run_all(
+        &mut self,
+        steps: impl Iterator<Item = Result<(String, Step), String>>,
+        limit: Duration,
+    ) -> Result<String, String> {
+        self.check_stop()?;
         if self.seen.is_none() {
             return Err("look first".into());
         }
-        // Every line is read before any runs, so a bad one leaves nothing half done.
-        let mut parsed = Vec::new();
-        for r in raw {
-            if let Some((name, text)) = by_name(r) {
-                parsed.push((r, Step::Named(name, text)));
-                continue;
-            }
-            let line = lines::parse(r).map_err(|e| format!("{r:?}: {e}. Nothing was run"))?;
-            let cmd = gate_command(&line).map_err(|e| format!("{r:?}: {e}. Nothing was run"))?;
-            let old_screen = line.point().is_some()
-                || matches!(
-                    line,
-                    Line::PressElement { .. } | Line::TypeElement { .. } | Line::FocusElement { .. }
-                );
-            if old_screen && !shown {
-                return Err(format!(
-                    "{r:?}: you have not seen this app yet; here it is. Nothing was run"
-                ));
-            }
-            if old_screen && parsed.iter().any(|(_, s)| matches!(s, Step::Named(..))) {
-                return Err(format!(
-                    "{r:?}: after a line with a name, #N and coordinates no longer fit the screen; use names. Nothing was run"
-                ));
-            }
-            parsed.push((r, Step::Line(line, cmd)));
-        }
         if self.consent == Consent::DryRun {
-            return Ok(self.rehearse(parsed));
+            return Ok(self.rehearse(steps));
         }
         let mut out = String::new();
         let started = Instant::now();
-        let mut steps = parsed.into_iter().peekable();
-        while let Some((r, step)) = steps.next() {
-            let pressing = matches!(step, Step::Named(_, None) | Step::Line(Line::PressElement { .. }, _));
-            if started.elapsed() > BATCH {
+        let mut steps = steps.peekable();
+        while let Some(next) = steps.next() {
+            let (r, step) = match next {
+                Ok(s) => s,
+                Err(e) => {
+                    out += &format!("FAILED: {e}\nLater lines were not run.\n");
+                    break;
+                }
+            };
+            if started.elapsed() > limit {
                 out += &format!("NOT RUN: {r}: this call took long enough. Send the rest again.\n");
                 break;
             }
@@ -409,15 +496,26 @@ impl Hand {
                 _ => r.clone(),
             };
             let before = self.showing(&line);
-            match self.run(&sent, &line, &cmd) {
-                Ok(()) if self.arrived(&line, before) => out += &format!("ok: {r}\n"),
+            let allowed = self.permit(&line, &cmd);
+            let may = allowed.is_ok();
+            match allowed.and_then(|()| self.run(&sent, &line, &cmd)) {
+                Ok(()) if self.arrived(&line, before) => {
+                    out += &format!("ok: {r}\n");
+                    if self.worked.len() == WORKED {
+                        self.worked.pop_front();
+                    }
+                    self.worked.push_back(outcome(&r));
+                }
                 Ok(()) => {
                     out += &format!(
                         "UNCONFIRMED: {r}: sent, but the app does not show that text. Check the screenshot.\nLater lines were not run.\n"
                     );
                     break;
                 }
-                Err(_) if pressing && self.is_open(steps.peek()) => out += &format!("not needed: {r}\n"),
+                // Only the app's own refusal counts, never the user's or a stop.
+                Err(_) if may && self.is_open(&line, steps.peek()) && self.check_stop().is_ok() => {
+                    out += &format!("not needed: {r}\n")
+                }
                 Err(e) => {
                     out += &format!("FAILED: {r}: {e}\nLater lines were not run.\n");
                     break;
@@ -432,7 +530,7 @@ impl Hand {
     /// so a menu or field that the line before opened counts.
     fn settle_on(&mut self, step: Step, wait: bool) -> Result<(Line, Command), String> {
         let (name, text) = match step {
-            Step::Line(line, cmd) => return Ok((self.keep_long_text(line), cmd)),
+            Step::Line(line, cmd) => return Ok((line, cmd)),
             Step::Named(name, text) => (name, text),
         };
         let deadline = Instant::now() + APPEARS;
@@ -450,7 +548,7 @@ impl Hand {
             }
         };
         let line = match text {
-            Some(text) => self.keep_long_text(Line::TypeElement { n, text, replace: true }),
+            Some(text) => Line::TypeElement { n, text, replace: true },
             None => Line::PressElement { n },
         };
         let cmd = gate_command(&line)?;
@@ -459,9 +557,16 @@ impl Hand {
 
     /// What these lines would do. Nothing is sent, so all are judged on the
     /// screen as it is now.
-    fn rehearse(&mut self, lines: Vec<(&String, Step)>) -> String {
+    fn rehearse(&mut self, steps: impl Iterator<Item = Result<(String, Step), String>>) -> String {
         let mut out = String::from("DRY RUN: nothing was sent to the app.\n");
-        for (raw, step) in lines {
+        for next in steps {
+            let (raw, step) = match next {
+                Ok(s) => s,
+                Err(e) => {
+                    out += &format!("would fail: {e}\n");
+                    break;
+                }
+            };
             let Ok((line, cmd)) = self.settle_on(step, false) else {
                 out += &format!("would look for it first: {raw}\n");
                 continue;
@@ -479,32 +584,23 @@ impl Hand {
         out
     }
 
-    /// Keep what was typed since the last Return, for the shell-text rule.
-    /// `fill` replaces the words in a field, never someone's whole text.
-    fn keep_long_text(&self, mut line: Line) -> Line {
-        if let Line::TypeElement { n, replace, .. } = &mut line
-            && let Some(view) = &self.seen
-        {
-            let short = |e: &AxElement| {
-                let holds = e.value.as_deref().unwrap_or_default();
-                e.role != "document" && holds.chars().count() < 200 && !holds.contains('\n')
-            };
-            *replace &= view.elements.iter().any(|e| e.n == Some(*n) && short(e));
-        }
-        line
-    }
-
     /// A search button often refuses while its field is already open.
-    fn is_open(&self, next: Option<&(&String, Step)>) -> bool {
-        let (Some((_, Step::Named(name, Some(_)))), Some(view)) = (next, &self.seen) else {
+    fn is_open(&self, pressed: &Line, next: Option<&Result<(String, Step), String>>) -> bool {
+        let (Line::PressElement { n }, Some(Ok((_, Step::Named(name, Some(_))))), Some(view)) =
+            (pressed, next, &self.seen)
+        else {
             return false;
         };
-        let found = view.named(name, true).ok();
-        found.is_some() && view.elements.iter().any(|e| e.n == found && risk::is_search(e))
+        let is = |n: u32, fits: fn(&AxElement) -> bool| view.elements.iter().any(|e| e.n == Some(n) && fits(e));
+        is(*n, risk::searches) && view.named(name, true).is_ok_and(|field| is(field, risk::is_search))
     }
 
+    /// Keep what was typed since the last Return, for the shell-text rule.
     fn note_typed(&mut self, line: &Line, cmd: &Command) {
         match line {
+            Line::TypeElement {
+                text, replace: true, ..
+            } => self.typed.clone_from(text),
             Line::Type { text } | Line::TypeElement { text, .. } => self.typed.push_str(text),
             Line::Press { .. } => match cmd.keys.as_deref() {
                 Some([k]) if k == "return" => self.typed.clear(),
@@ -540,7 +636,8 @@ impl Hand {
         })
     }
 
-    fn run(&mut self, raw: &str, line: &Line, cmd: &Command) -> Result<(), String> {
+    /// Err when the rules or the user say no.
+    fn permit(&mut self, line: &Line, cmd: &Command) -> Result<(), String> {
         self.check_stop()?;
         let question = self.needs_yes(line, cmd)?;
         let asks = |why: &str| self.consent == Consent::Ask || why == risk::OWN_WORD;
@@ -552,7 +649,9 @@ impl Hand {
                 self.app
             );
             if !(self.ask)(&question) {
-                return Err("the user said no. Do not retry it another way; ask them what they want".into());
+                return Err(format!(
+                    "{SAID_NO}. Do not retry it another way; ask them what they want"
+                ));
             }
             // The screen may have changed while the question was open.
             // Keys and drags belong to no control, so for them any change counts.
@@ -564,6 +663,10 @@ impl Hand {
                 return Err("the app changed while the user was deciding; look again".into());
             }
         }
+        Ok(())
+    }
+
+    fn run(&mut self, raw: &str, line: &Line, cmd: &Command) -> Result<(), String> {
         let seen = self.seen.as_ref().ok_or("look first")?;
         link::tell(State::Acting, &shorten(&seen.saying(line)), seen.on_screen(line));
         self.count += 1;
@@ -733,7 +836,8 @@ impl Hand {
                     let typed = self.typed.clone();
                     let now = self.view()?;
                     let held = now.holding(&typed);
-                    if !held.is_empty() && held.iter().all(|e| risk::is_search(e)) {
+                    // Return goes to the field with the keyboard, which can be another one.
+                    if held.iter().any(|e| e.focused) && held.iter().all(|e| risk::is_search(e)) {
                         return Ok(None);
                     }
                 }

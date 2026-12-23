@@ -3,7 +3,7 @@
 //! a cache request scoped to the target's top-level windows) and hands them
 //! here, so the mapping and the privacy rules are tested on any OS.
 
-use freefall_client_core::backend::AxAction;
+use freefall_client_core::backend::{AxAction, may_replace};
 use freefall_client_core::privacy::{AxNode, SECURE_BACKGROUND_FOCUS, SECURE_ROLE, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 
@@ -419,7 +419,10 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
             let current = current.ok_or("bad_command: could not read the current field value")?;
             UiaAct::SetValue(format!("{current}{text}"))
         }
-        AxAction::Replace(text) if p.value => UiaAct::SetValue(text.clone()),
+        AxAction::Replace(text) if p.value => {
+            may_replace(role(e.control_type), current)?;
+            UiaAct::SetValue(text.clone())
+        }
         AxAction::Insert(_) | AxAction::Replace(_) => return Err("bad_command: element takes no text".into()),
     })
 }

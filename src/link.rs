@@ -71,10 +71,7 @@ pub fn ask(question: &str) -> bool {
         return platform::ask(question);
     };
     // No answer in time is a no, also when the orb closes meanwhile.
-    let _ = s.set_read_timeout(Some(Duration::from_secs(ASK_SECONDS)));
-    let mut answer = String::new();
-    let _ = BufReader::new(s.take(200)).read_line(&mut answer);
-    answer.trim_end() == format!("{proof} yes")
+    answer(s, Duration::from_secs(ASK_SECONDS)) == format!("{proof} yes")
 }
 
 fn secret() -> Result<String, String> {
@@ -94,9 +91,25 @@ fn write_private(path: &PathBuf, text: &str) -> std::io::Result<()> {
     o.open(path)?.write_all(text.as_bytes())
 }
 
-/// Whether an orb is already open.
+/// The first line of the answer, or nothing when none comes in time.
+fn answer(s: TcpStream, wait: Duration) -> String {
+    let _ = s.set_read_timeout(Some(wait));
+    let mut line = String::new();
+    let _ = BufReader::new(s.take(200)).read_line(&mut line);
+    line.trim_end().into()
+}
+
+/// Whether an orb is already open. Another program can have its old port, so
+/// only the proof counts.
 pub fn is_open() -> bool {
-    send(json!({})).is_some()
+    send(json!({ "state": "hello" })).is_some_and(|(s, proof)| answer(s, QUICK) == proof)
+}
+
+/// The orb closes: sessions need not look for it any more.
+pub fn close() {
+    if let Some(f) = file() {
+        let _ = std::fs::remove_file(f);
+    }
 }
 
 /// Hear from sessions until the program ends.
@@ -120,6 +133,9 @@ fn hear(mut s: TcpStream, key: &str, proof: &str, news: impl Fn(News)) -> Option
     let mut line = String::new();
     BufReader::new((&s).take(MAX_MESSAGE)).read_line(&mut line).ok()?;
     let message: Value = serde_json::from_str(line.strip_prefix(key)?).ok()?;
+    if message["state"] == "hello" {
+        return writeln!(s, "{proof}").ok();
+    }
     let state = SENT.iter().find(|(_, n)| message["state"] == *n)?.0;
     let part = |i: usize| message["at"][i].as_f64().map(|v| v as f32);
     let (reply, answer) = channel();
@@ -178,6 +194,7 @@ mod tests {
 
     #[test]
     fn answers_a_question() {
+        assert_eq!(talk(r#"key {"state":"hello"}"#, true).1, "proof\n");
         assert_eq!(talk(r#"key {"state":"asking","text":"?"}"#, true).1, "proof yes\n");
         assert_eq!(talk(r#"key {"state":"asking","text":"?"}"#, false).1, "proof no\n");
     }

@@ -302,6 +302,11 @@ impl Source for DbusSource {
             Err("bad_command: the field refused the text".into())
         }
     }
+
+    fn set_text(&mut self, o: &ObjRef, text: &str) -> Result<(), String> {
+        let ok: bool = self.call(&o.bus, &o.path, EDITABLE, "SetTextContents", &(text,))?;
+        ok.then_some(()).ok_or("bad_command: the field refused the text".into())
+    }
 }
 
 #[cfg(test)]

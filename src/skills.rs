@@ -4,6 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+const LONGEST_RECALL: usize = 8000;
 const LONGEST_STEPS: usize = 2000;
 const LONGEST_FILE: u64 = 1024 * 1024;
 const FOUND: usize = 5;
@@ -34,26 +35,45 @@ fn one_line(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Whether an app goes by this name: its own, or in the title of its window,
+/// because every web app is "msedge".
+pub fn is_about(name: &str, app: &str, title: &str) -> bool {
+    let name = slug(name);
+    !name.is_empty() && (name == slug(app) || format!("-{}-", slug(title)).contains(&format!("-{name}-")))
+}
+
 impl Memory {
-    /// What was learned about an app: by its name, or by the title of its
-    /// window, because every web app is "msedge".
+    /// What was learned about an app.
     pub fn recall(&self, app: &str, title: &str) -> String {
         let Some(entries) = self.skills.as_ref().and_then(|d| fs::read_dir(d).ok()) else {
             return String::new();
         };
-        let (app, title) = (slug(app), format!("-{}-", slug(title)));
         let mut out = String::new();
         for path in entries.flatten().map(|e| e.path()) {
             let is_note = path.extension().is_some_and(|e| e == "md");
             let name = path.file_stem().and_then(|n| n.to_str()).unwrap_or_default();
             if is_note
-                && (name == app || title.contains(&format!("-{name}-")))
+                && is_about(name, app, title)
                 && let Some(text) = read(&path)
             {
                 out += &format!("\nWhat you learned before about {name}:\n{}\n", body(&text));
             }
         }
+        // It comes with every request about the app, and has to stay quick to read.
+        let Some((end, _)) = out.char_indices().nth(LONGEST_RECALL) else {
+            return out;
+        };
+        // Half a task would run as if it were a whole one.
+        let whole = out[..end].rfind("\n## ").unwrap_or(end);
+        out.truncate(whole);
         out
+    }
+
+    /// Whether there are already steps for this task.
+    pub fn knows(&self, app: &str, task: &str) -> bool {
+        let file = self.skills.as_ref().map(|d| d.join(format!("{}.md", slug(app))));
+        let text = file.and_then(|f| fs::read_to_string(f).ok()).unwrap_or_default();
+        heading(&text.lines().collect::<Vec<_>>(), &one_line(task)).is_some()
     }
 
     /// Write one task into the app's file; the rest of the file stays.
@@ -154,14 +174,18 @@ fn body(text: &str) -> &str {
     inner.map_or(text, |(_, rest)| rest).trim()
 }
 
+fn heading(lines: &[&str], task: &str) -> Option<usize> {
+    let wanted = format!("## {task}").to_lowercase();
+    lines.iter().position(|l| l.trim().to_lowercase() == wanted)
+}
+
 /// Replace the section with this heading, or add it at the end.
 fn with_section(text: &str, task: &str, steps: &str) -> String {
     // A heading in the steps would split them into another section.
     let steps: Vec<_> = steps.lines().map(|l| l.trim_start_matches('#')).collect();
     let section = format!("## {task}\n\n{}\n", steps.join("\n").trim());
-    let heading = format!("## {task}").to_lowercase();
     let lines: Vec<&str> = text.lines().collect();
-    let Some(from) = lines.iter().position(|l| l.trim().to_lowercase() == heading) else {
+    let Some(from) = heading(&lines, task) else {
         return format!("{}\n\n{section}", text.trim_end());
     };
     let next = lines[from + 1..].iter().position(|l| l.starts_with("## "));
@@ -214,6 +238,7 @@ mod tests {
         m.learn("prime video", "Search for a title", "1. Press the magnifier")
             .unwrap();
         m.learn("Prime Video", "play", "Press Play").unwrap();
+        assert!(m.knows("Prime Video", "PLAY") && !m.knows("Prime Video", "pause"));
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.starts_with("---\ntitle: \"How to use Prime Video\"\n"), "{text}");
         assert!(text.contains("magnifier") && !text.contains("Press Search"), "{text}");
@@ -224,6 +249,10 @@ mod tests {
         // Every web app is the browser, so the title of the window counts too.
         assert!(m.recall("msedge", "Prime Video - Home").contains("magnifier"));
         assert_eq!(m.recall("msedge", "Primed videos"), "");
+        fs::write(&path, "x".repeat(50_000)).unwrap();
+        assert_eq!(m.recall("Prime Video", "").chars().count(), LONGEST_RECALL);
+        fs::write(&path, format!("## a\n\npress \"A\"\n\n## b\n\n{}", "x".repeat(50_000))).unwrap();
+        assert!(m.recall("Prime Video", "").ends_with("press \"A\"\n"));
         for bad in ["", "../..", "   "] {
             assert!(m.learn(bad, "t", "s").is_err(), "{bad:?}");
         }

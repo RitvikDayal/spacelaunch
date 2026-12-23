@@ -374,7 +374,10 @@ pub fn assistant(name: &str, agent: &Agent) -> Result<Option<Command>, String> {
 #[cfg(windows)]
 fn in_a_terminal(mut c: Command) -> Command {
     const CREATE_NEW_CONSOLE: u32 = 0x10;
-    std::os::windows::process::CommandExt::creation_flags(&mut c, CREATE_NEW_CONSOLE);
+    // Stopping the AI that asked for this window must not close it.
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    let flags = CREATE_NEW_CONSOLE | CREATE_BREAKAWAY_FROM_JOB;
+    std::os::windows::process::CommandExt::creation_flags(&mut c, flags);
     c
 }
 

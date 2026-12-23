@@ -2,16 +2,19 @@
 //! Ollama, llama.cpp, LM Studio, DeepSeek, xAI and OpenAI all speak. The model
 //! gets these tools and nothing else: no shell and no files.
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::mcp::{INSTRUCTIONS, Session, call, tools};
+use crate::mcp::{INSTRUCTIONS, Session, act_as_written, call, tools};
+use crate::reply::{Reply, Written};
 use crate::skills::computer_use;
 
 /// How the orb says which app the user is in.
 pub const FRONT: &str = "App in front: ";
+pub const SAID: &str = "The user said: ";
+const LEARN_IT: &str = "The user just told you how this is done. If it worked, call `learn` once: the app, the task in the words of their first request, and the lines to send again. Then answer: ok";
 const MAX_STEPS: usize = 40;
 /// Old screens are cut to this, so a small context window lasts.
 const OLD_RESULT: usize = 300;
@@ -24,19 +27,21 @@ pub struct Model {
 }
 
 /// Screens go to this address, so plain http is only for this computer.
-fn check_url(url: &str) -> Result<bool, String> {
+pub fn check_url(url: &str) -> Result<bool, String> {
     let uri: ureq::http::Uri = url.parse().map_err(|_| format!("{url:?} is not a web address"))?;
     let host = uri.host().unwrap_or_default();
     let local = matches!(host, "127.0.0.1" | "localhost" | "[::1]");
     match uri.scheme_str() {
         Some("https") => Ok(local),
         Some("http") if local => Ok(true),
-        _ => Err("use https, or http on this computer only: screenshots are sent there".into()),
+        _ => {
+            Err("use https, or http on this computer only: what is on your screen or what you say is sent there".into())
+        }
     }
 }
 
-/// One request to the model; returns its message.
-pub fn chat(model: &Model) -> Result<impl FnMut(&Value) -> Result<Value, String>, String> {
+/// One request to the model; returns its answer, which may still be coming.
+pub fn chat(model: &Model) -> Result<impl FnMut(&Value) -> Result<Reply, String>, String> {
     let local = check_url(&model.url)?;
     // A local model can take minutes for its first answer.
     let mut config = ureq::Agent::config_builder()
@@ -60,7 +65,7 @@ pub fn chat(model: &Model) -> Result<impl FnMut(&Value) -> Result<Value, String>
                 "name": t["name"], "description": t["description"], "parameters": t["inputSchema"] } })
             })
             .collect();
-        let mut body = json!({ "model": name, "messages": messages, "tools": functions });
+        let mut body = json!({ "model": name, "messages": messages, "tools": functions, "stream": true });
         if local {
             // Thinking out loud makes a click take many times longer.
             body["chat_template_kwargs"] = json!({ "enable_thinking": false });
@@ -72,6 +77,14 @@ pub fn chat(model: &Model) -> Result<impl FnMut(&Value) -> Result<Value, String>
         let mut reply = request
             .send(body.to_string())
             .map_err(|e| format!("cannot reach the model at {url}: {e}"))?;
+        let streams = reply
+            .headers()
+            .get("content-type")
+            .and_then(|t| t.to_str().ok())
+            .is_some_and(|t| t.starts_with("text/event-stream"));
+        if reply.status().is_success() && streams {
+            return Ok(Reply::stream(BufReader::new(reply.into_body().into_reader())));
+        }
         let text = reply
             .body_mut()
             .read_to_string()
@@ -81,13 +94,10 @@ pub fn chat(model: &Model) -> Result<impl FnMut(&Value) -> Result<Value, String>
             return Err(format!("the model server said {}: {short}", reply.status()));
         }
         let v: Value = serde_json::from_str(&text).map_err(|e| format!("the model server did not send JSON: {e}"))?;
-        // A cut-off answer can hold half an action.
-        if v["choices"][0]["finish_reason"] == "length" {
-            return Err("the model ran out of room; give it a larger context".into());
-        }
-        match &v["choices"][0]["message"] {
+        let first = &v["choices"][0];
+        match &first["message"] {
             Value::Null => Err("the model server sent no message".into()),
-            m => Ok(m.clone()),
+            m => Ok(Reply::whole(m.clone(), &first["finish_reason"])),
         }
     })
 }
@@ -106,47 +116,87 @@ fn forget(messages: &mut Vec<Value>) {
     }
 }
 
+/// What a model does with a tool.
+pub enum Use<'a> {
+    Tool(&'a str, &'a Value),
+    /// `act` in this app, with the lines the model is still writing.
+    Lines(&'a Value, &'a mut dyn Iterator<Item = String>),
+}
+
+fn use_it(session: &mut Session, images: bool, what: Use) -> Result<Vec<Value>, String> {
+    match what {
+        Use::Tool(name, args) => call(session, images, name, args),
+        Use::Lines(app, lines) => act_as_written(session, images, app, lines),
+    }
+}
+
 /// Let the model work until it answers without using a tool.
 pub fn run(
     messages: &mut Vec<Value>,
     images: bool,
-    mut chat: impl FnMut(&Value) -> Result<Value, String>,
-    mut tool: impl FnMut(&str, &Value) -> Result<Vec<Value>, String>,
+    chat: impl FnMut(&Value) -> Result<Reply, String>,
+    mut tool: impl FnMut(Use) -> Result<Vec<Value>, String>,
 ) -> Result<String, String> {
+    let mut acted = false;
+    let answer = work(messages, images, chat, |what| {
+        acted |= matches!(what, Use::Lines(..) | Use::Tool("act", _));
+        tool(what)
+    });
+    // Asking for the same again could do it twice.
+    answer.map_err(|e| match acted {
+        true => format!("{e}. Some steps were already done, so check the app before you ask again"),
+        false => e,
+    })
+}
+
+fn work(
+    messages: &mut Vec<Value>,
+    images: bool,
+    mut chat: impl FnMut(&Value) -> Result<Reply, String>,
+    mut tool: impl FnMut(Use) -> Result<Vec<Value>, String>,
+) -> Result<String, String> {
+    let mut last = (Value::Null, 0);
     for _ in 0..MAX_STEPS {
-        let message = chat(&json!(messages))?;
-        let calls = message["tool_calls"].as_array().cloned().unwrap_or_default();
-        if calls.is_empty() {
-            let said = message["content"].as_str().unwrap_or_default().trim().to_string();
-            messages.push(json!({ "role": "assistant", "content": said }));
+        let mut reply = chat(&json!(messages))?;
+        let mut results = Vec::new();
+        while let Some(name) = reply.call(results.len())? {
+            let i = results.len();
+            // Whether it is the same call a third time shows only at its end.
+            let written = if name == "act" && last.1 < 2 {
+                reply.act(i, |app, lines| tool(Use::Lines(app, lines)))?
+            } else {
+                reply.whole_arguments(i)?.map(Written::Whole)
+            };
+            let args = reply.whole_arguments(i)?.unwrap_or_default();
+            eprintln!("> {name} {args}");
+            let this = json!([name, args]);
+            last = if last.0 == this { (this, last.1 + 1) } else { (this, 1) };
+            results.push(match written {
+                Ok(Written::Ran(done, false)) => done,
+                Ok(Written::Ran(done, true)) => done.map(|mut parts| {
+                    parts.push(json!({ "type": "text", "text": "error: the lines after these could not be read" }));
+                    parts
+                }),
+                Ok(Written::Whole(_)) if last.1 > 2 => Err(
+                    "you already did exactly this twice. Do something else, or tell the user what is in the way".into(),
+                ),
+                Ok(Written::Whole(args)) => tool(Use::Tool(&name, &args)),
+                Err(e) => Err(e),
+            });
+        }
+        let message = reply.message()?;
+        if results.is_empty() {
+            let said = message["content"].as_str().unwrap_or_default().to_string();
+            messages.push(message);
             return Ok(said);
         }
         forget(messages);
-        let mut said = json!({ "role": "assistant", "content": message["content"], "tool_calls": calls });
-        // DeepSeek refuses the next request without it.
-        if let Some(r) = message.get("reasoning_content") {
-            said["reasoning_content"] = r.clone();
-        }
-        messages.push(said);
+        messages.push(message);
         let mut screen = None;
-        for c in &calls {
-            let name = c["function"]["name"].as_str().unwrap_or_default();
-            let raw = &c["function"]["arguments"];
-            // Most servers send the arguments as text, some as an object.
-            let args = raw.as_str().map_or_else(
-                || Ok(raw.clone()),
-                |s| serde_json::from_str(if s.is_empty() { "{}" } else { s }),
-            );
-            let result = match args {
-                Ok(args) => {
-                    eprintln!("> {name} {args}");
-                    tool(name, &args)
-                }
-                Err(e) => Err(format!("the arguments are not JSON: {e}")),
-            };
+        for (i, result) in results.into_iter().enumerate() {
             let parts = result.unwrap_or_else(|e| vec![json!({ "type": "text", "text": format!("error: {e}") })]);
             let text: Vec<&str> = parts.iter().filter_map(|p| p["text"].as_str()).collect();
-            messages.push(json!({ "role": "tool", "tool_call_id": c["id"], "content": text.join("\n") }));
+            messages.push(json!({ "role": "tool", "tool_call_id": reply.id(i), "content": text.join("\n") }));
             if let Some(p) = parts.iter().find(|p| p["type"] == "image") {
                 screen = p["data"].as_str().map(String::from);
             }
@@ -165,28 +215,45 @@ pub fn start(task: &str, images: bool, model: &Model, mut session: Session) -> R
         json!({ "role": "system", "content": INSTRUCTIONS }),
         json!({ "role": "user", "content": task }),
     ];
-    run(&mut messages, images, chat(model)?, |name, args| {
-        call(&mut session, images, name, args)
+    run(&mut messages, images, chat(model)?, |what| {
+        use_it(&mut session, images, what)
     })
+}
+
+/// Where each request starts; screenshots are user messages too, but not text.
+fn requests(messages: &[Value]) -> Vec<usize> {
+    let asked = |m: &Value| m["role"] == "user" && m["content"].is_string();
+    (0..messages.len()).filter(|i| asked(&messages[*i])).collect()
+}
+
+/// Forget the last request and all that came of it.
+fn drop_last(messages: &mut Vec<Value>) {
+    if let Some(start) = requests(messages).pop() {
+        messages.truncate(start);
+    }
 }
 
 /// Keep the system message and the last requests, whole ones only: servers
 /// refuse a tool result without its call.
 fn keep_recent(messages: &mut Vec<Value>) {
     const REQUESTS: usize = 8;
-    let asked = |m: &Value| m["role"] == "user" && m["content"].is_string();
-    let starts: Vec<usize> = (0..messages.len()).filter(|i| asked(&messages[*i])).collect();
+    let starts = requests(messages);
     if let Some(over) = starts.len().checked_sub(REQUESTS) {
         messages.drain(1..starts[over]);
     }
 }
 
+/// The app in front, what the user said, and what was learned, from a message of the orb's.
+pub fn said_in(message: &str) -> Option<(&str, &str, &str)> {
+    let (app, rest) = message.strip_prefix(FRONT)?.split_once('\n')?;
+    let (said, learned) = rest.strip_prefix(SAID)?.split_once('\n')?;
+    Some((app, said, learned))
+}
+
 /// The app to attach before the model is asked: the one in front, unless the
 /// request starts by naming another. Saves a turn, and small models forget to.
 fn front_app(message: &str) -> Option<&str> {
-    let mut lines = message.lines();
-    let app = lines.next()?.strip_prefix(FRONT)?;
-    let said = lines.next()?.strip_prefix("The user said: ")?;
+    let (app, said, _) = said_in(message)?;
     let first = said.split_whitespace().next()?.to_lowercase();
     (!["open", "launch", "use", "ask", "switch"].contains(&first.as_str())).then_some(app)
 }
@@ -202,25 +269,30 @@ pub fn talk(
 ) -> Result<(), String> {
     let mut chat = chat(model)?;
     let mut messages = vec![json!({ "role": "system", "content": computer_use() })];
+    let mut asked = false;
     for line in input.lines() {
         let line = line.map_err(|e| e.to_string())?;
         let m: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-        let before = messages.len();
         messages.push(json!({ "role": "user", "content": m["message"]["content"] }));
         let mut first = front_app(m["message"]["content"].as_str().unwrap_or_default());
         let mut ask = |messages: &Value| match first.take() {
-            Some(app) => Ok(
-                json!({ "content": null, "tool_calls": [{ "id": "front", "type": "function",
-                "function": { "name": "attach", "arguments": json!({ "app": app }).to_string() } }] }),
-            ),
+            Some(app) => Ok(Reply::whole(
+                json!({ "tool_calls": [{ "id": "front", "function": { "name": "attach", "arguments": { "app": app } } }] }),
+                &Value::Null,
+            )),
             None => chat(messages),
         };
-        let answer = run(&mut messages, images, &mut ask, |name, args| {
-            call(&mut session, images, name, args)
+        let (mut acted, mut learned) = (false, false);
+        let answer = run(&mut messages, images, &mut ask, |what| {
+            let acts = matches!(what, Use::Lines(..) | Use::Tool("act", _));
+            learned |= matches!(what, Use::Tool("learn", _));
+            let done = use_it(&mut session, images, what);
+            acted |= acts && done.is_ok();
+            done
         });
         if answer.is_err() {
             // Half a turn would make every later request fail too.
-            messages.truncate(before);
+            drop_last(&mut messages);
         }
         keep_recent(&mut messages);
         let failed = answer.is_err();
@@ -229,6 +301,17 @@ pub fn talk(
         writeln!(output, "{result}")
             .and_then(|()| output.flush())
             .map_err(|e| e.to_string())?;
+        // Small models forget to remember what the user just showed them.
+        // The user has the answer already, so this does not keep them waiting.
+        if asked && acted && !learned && !failed {
+            messages.push(json!({ "role": "user", "content": LEARN_IT }));
+            let _ = run(&mut messages, images, &mut chat, |what| match what {
+                Use::Tool("learn", args) => call(&mut session, images, "learn", args),
+                _ => Err("only `learn` now".into()),
+            });
+            drop_last(&mut messages);
+        }
+        asked = said.contains('?');
     }
     Ok(())
 }
@@ -236,6 +319,10 @@ pub fn talk(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn says(message: Value) -> Result<Reply, String> {
+        Ok(Reply::whole(message, &Value::Null))
+    }
 
     #[test]
     fn plain_http_is_only_for_this_computer() {
@@ -267,6 +354,30 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_request_is_forgotten_whole() {
+        let ask = |t: &str| json!({ "role": "user", "content": t });
+        let screen = || vec![json!({ "type": "image", "mimeType": "image/jpeg", "data": "" })];
+        let look = || json!({ "tool_calls": [{ "id": "1", "function": { "name": "look", "arguments": "{}" } }] });
+        let mut m = vec![json!({ "role": "system", "content": "s" }), ask("one")];
+        let mut turns = vec![says(json!({ "content": "done" })), says(look())];
+        run(&mut m, true, |_| turns.pop().unwrap(), |_| Ok(screen())).unwrap();
+        m.push(ask("two"));
+        let mut turns = vec![Err("network".into()), says(look())];
+        let e = run(&mut m, true, |_| turns.pop().unwrap(), |_| Ok(screen())).unwrap_err();
+        assert_eq!(e, "network", "a look changes nothing");
+        drop_last(&mut m);
+        assert_eq!(m.last().unwrap()["content"], "done", "{m:?}");
+    }
+
+    #[test]
+    fn a_failure_says_when_something_was_already_done() {
+        let act = json!({ "tool_calls": [{ "id": "1", "function": { "name": "act", "arguments": { "app": "x", "lines": ["wait 1"] } } }] });
+        let mut turns = vec![Err("network".into()), says(act)];
+        let e = run(&mut vec![], false, |_| turns.pop().unwrap(), |_| Ok(vec![])).unwrap_err();
+        assert!(e.contains("network") && e.contains("already done"), "{e}");
+    }
+
+    #[test]
     fn a_long_talk_keeps_whole_requests() {
         let mut m = vec![json!({ "role": "system", "content": "s" })];
         for i in 0..20 {
@@ -283,13 +394,35 @@ mod tests {
     }
 
     #[test]
+    fn the_same_step_does_not_run_three_times() {
+        let mut turn = 0;
+        let chat = |_: &Value| {
+            turn += 1;
+            says(match turn {
+                1..=4 => {
+                    json!({ "tool_calls": [{ "id": "a", "function": { "name": "act", "arguments": { "app": "x", "lines": ["press #1"] } } }] })
+                }
+                _ => json!({ "content": "stuck" }),
+            })
+        };
+        let mut ran = 0;
+        let tool = |_: Use| {
+            ran += 1;
+            Ok(vec![])
+        };
+        let mut talk = vec![json!({ "role": "user", "content": "t" })];
+        assert_eq!(run(&mut talk, false, chat, tool).unwrap(), "stuck");
+        assert_eq!(ran, 2);
+    }
+
+    #[test]
     fn runs_tools_and_keeps_only_the_newest_screen() {
         let mut turn = 0;
         let mut sent = Vec::new();
         let chat = |m: &Value| {
             sent.push(m.clone());
             turn += 1;
-            Ok(match turn {
+            says(match turn {
                 1 => {
                     json!({ "tool_calls": [{ "id": "a", "function": { "name": "attach", "arguments": "{\"app\":\"x\"}" } }] })
                 }
@@ -301,7 +434,10 @@ mod tests {
             })
         };
         let mut used = Vec::new();
-        let tool = |name: &str, args: &Value| {
+        let tool = |what: Use| {
+            let Use::Tool(name, args) = what else {
+                panic!("no app was named")
+            };
             used.push((name.to_string(), args.clone()));
             Ok(vec![
                 json!({ "type": "text", "text": "y".repeat(900) }),

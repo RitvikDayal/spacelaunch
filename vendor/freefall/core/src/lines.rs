@@ -173,16 +173,16 @@ fn unquote(s: &str) -> Result<String, String> {
         return Ok(s.into());
     };
     let mut escaped = false;
-    let closed = s[1..].chars().any(|c| {
+    let closed = s[1..].find(|c| {
         let end = !escaped && c == quote;
         escaped = !escaped && c == '\\';
         end
     });
-    if !closed {
-        return Err("unterminated string".into());
-    }
-    if !is_quoted(s) {
-        return Ok(s.into());
+    // SpaceLaunch: `type "a" press "b"` was typed as it stands.
+    match closed {
+        None => return Err("unterminated string".into()),
+        Some(at) if at + 2 != s.len() => return Err("text after the closing quote; write \\\" inside the text".into()),
+        Some(_) => {}
     }
     let mut out = String::new();
     let mut chars = s[1..s.len() - 1].chars();
@@ -259,6 +259,18 @@ pub fn parse(line: &str) -> Result<Line, String> {
     let rest = rest.trim();
     if verb == "focus" || (matches!(verb, "press" | "click" | "type" | "fill") && rest.starts_with('#')) {
         return element(verb, right, rest);
+    }
+    // SpaceLaunch: the rest of `wait 500 click 10 20` was dropped without a word.
+    let most = match verb {
+        "wait" => 1 + usize::from(rest.trim_end().ends_with(" ms")),
+        "press" if !rest.contains('+') => 1,
+        "hold" | "release" => 1 + usize::from(rest.to_ascii_lowercase().starts_with("mouse")),
+        "move" | "double" => 2,
+        "drag" | "scroll" => 4,
+        _ => usize::MAX,
+    };
+    if tokens(rest).nth(most).is_some() {
+        return Err("too many words; one command per line".into());
     }
     let quoted = rest.strip_prefix(':').unwrap_or(rest); // `type: "text"` is accepted too
     let mut toks = tokens(rest);
@@ -413,6 +425,26 @@ mod tests {
             }
         );
         assert!(parse(r#"fill "Jev""#).is_err());
+        for two in [
+            r#"type "a" b"#,
+            "wait 500 click 10 20",
+            "press enter tab",
+            "move 1 2 click 3 4",
+            "scroll 1 2 3 4 5",
+            "hold shift click 1 2",
+            r#"type "a" press "b""#,
+            r#"type #2 "a" press "b""#,
+        ] {
+            assert!(parse(two).is_err(), "{two}");
+        }
+        for one in [
+            "hold mouse right",
+            "press ctrl + t",
+            "click 1 2 right x2",
+            r#"type "say \"hi\"""#,
+        ] {
+            assert!(parse(one).is_ok(), "{one}");
+        }
         assert_eq!(parse("focus #9").unwrap(), Line::FocusElement { n: 9 });
         assert_eq!(
             parse(r#"say "This is a dry run.""#).unwrap(),
@@ -471,7 +503,6 @@ mod tests {
             (r#"type: "a""#, "a"),
             (r#"type "it\'s""#, "it's"),
             (r#"type "C:\dir""#, r"C:\dir"),
-            (r#"type "a" b"#, r#""a" b"#),
         ] {
             assert_eq!(parse(line).unwrap(), Line::Type { text: text.into() }, "{line}");
         }

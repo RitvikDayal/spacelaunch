@@ -21,6 +21,7 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
 use crate::agent::Model;
 use crate::config::{self, Config};
+use crate::instant::{self, Plan};
 use crate::link::{self, News, State};
 use crate::platform::{self, ASK_SECONDS};
 use brain::{Answer, Brain};
@@ -31,6 +32,9 @@ const SIZE: Vec2 = vec2(430.0, 560.0);
 /// From the orb's middle to the window's bottom, or to its top when the orb is high on the screen.
 const EDGE: f32 = 125.0;
 const TEXT_WIDTH: f32 = 380.0;
+/// More text than this does not fit above the orb with its buttons.
+const TALLEST: f32 = 240.0;
+const TITLE: &str = "SpaceLaunch";
 const CURSOR_TITLE: &str = "SpaceLaunch cursor";
 const CURSOR_SIZE: f32 = 150.0;
 /// Pressed longer than this, the orb listens; shorter is a click.
@@ -40,6 +44,8 @@ const TOO_SOON: Duration = Duration::from_millis(500);
 /// An AI in its own window does not say when it is done.
 const QUIET: Duration = Duration::from_secs(25);
 const LONGEST_ANSWER: usize = 400;
+/// How many things done without the AI it is told of.
+const KEPT: usize = 10;
 
 /// A value that follows its goal like a weight on a spring.
 #[derive(Clone, Copy)]
@@ -62,6 +68,50 @@ impl Spring {
     }
 }
 
+/// One spoken request at a time, from the press to its words.
+#[derive(Default)]
+struct Talk {
+    /// The microphone is on.
+    on: bool,
+    /// The words are still being worked out.
+    reading: bool,
+    /// What an older take still brings is dropped.
+    take: u64,
+}
+
+impl Talk {
+    fn start(&mut self) -> Option<u64> {
+        if self.on || self.reading {
+            return None;
+        }
+        self.on = true;
+        self.take += 1;
+        Some(self.take)
+    }
+
+    /// True when the microphone was on.
+    fn end(&mut self) -> bool {
+        self.reading |= self.on;
+        std::mem::take(&mut self.on)
+    }
+
+    /// Forget this take. True when the microphone was on.
+    fn stop(&mut self) -> bool {
+        self.take += 1;
+        self.reading = false;
+        std::mem::take(&mut self.on)
+    }
+
+    /// The words are there, or why not. False when nobody waits for them any more.
+    fn finish(&mut self, take: u64) -> bool {
+        let ours = take == self.take && (self.on || self.reading);
+        if ours {
+            (self.on, self.reading) = (false, false);
+        }
+        ours
+    }
+}
+
 struct Question {
     reply: Sender<bool>,
     text: String,
@@ -69,6 +119,13 @@ struct Question {
     since: Instant,
     /// When it was sent; the other side stops waiting ASK_SECONDS later.
     sent: Instant,
+}
+
+/// What the user said, and what they were looking at.
+struct Request {
+    said: String,
+    app: Option<String>,
+    learned: String,
 }
 
 struct Orb {
@@ -83,7 +140,7 @@ struct Orb {
     news: Receiver<News>,
     questions: VecDeque<Question>,
     voice: Voice,
-    talking: bool,
+    talk: Talk,
     /// The number of the shortcut's key.
     key: i32,
     /// Talking by the shortcut, not by the mouse.
@@ -91,6 +148,12 @@ struct Orb {
     typing: Option<String>,
     ctx: Context,
     brain: Option<Brain>,
+    /// Does what needs no AI.
+    quick: Option<Brain>,
+    /// What it is doing, for the AI in case it cannot.
+    given: Option<Request>,
+    /// What it did that the AI has not heard of.
+    unheard: Vec<String>,
     /// How many were started.
     brains: u64,
     answers: (Sender<Answer>, Receiver<Answer>),
@@ -98,6 +161,8 @@ struct Orb {
     /// Dropping it would give the shortcut back.
     _manager: Option<GlobalHotKeyManager>,
     pressed: Option<Instant>,
+    /// While it is dragged: from the window's corner to the mouse, in pixels.
+    held_at: Option<Vec2>,
     escape: (bool, Option<Instant>),
     /// The window the user was in before clicking the orb.
     front: Option<isize>,
@@ -132,7 +197,7 @@ pub fn run(config: &Config) -> Result<(), String> {
     }
     desk::drop_console();
     let options = eframe::NativeOptions {
-        viewport: window("SpaceLaunch", SIZE),
+        viewport: window(TITLE, SIZE),
         vsync: false, // with two windows, each would wait for the screen
         centered: true,
         ..Default::default()
@@ -140,7 +205,7 @@ pub fn run(config: &Config) -> Result<(), String> {
     let (speech, mic, hotkey) = (config.speech.clone(), config.mic.clone(), config.hotkey.clone());
     let start =
         move |cc: &eframe::CreationContext| Ok(Box::new(Orb::new(cc, speech, mic, hotkey)?) as Box<dyn eframe::App>);
-    eframe::run_native("SpaceLaunch", options, Box::new(start)).map_err(|e| e.to_string())
+    eframe::run_native(TITLE, options, Box::new(start)).map_err(|e| e.to_string())
 }
 
 /// The system's own font, when it is where Windows keeps it.
@@ -198,17 +263,21 @@ impl Orb {
             news,
             questions: VecDeque::new(),
             voice: Voice::start(speech, mic, move || wake.request_repaint()),
-            talking: false,
+            talk: Talk::default(),
             key,
             by_key: false,
             typing: None,
             ctx: ctx.clone(),
             brain: None,
+            quick: None,
+            given: None,
+            unheard: Vec::new(),
             brains: 0,
             answers: channel(),
             keys,
             _manager: manager,
             pressed: None,
+            held_at: None,
             escape: (false, None),
             front: None,
             orb: None,
@@ -235,40 +304,46 @@ impl Orb {
     }
 
     fn working(&self) -> bool {
-        self.brain.as_ref().is_some_and(|b| b.busy)
+        [&self.brain, &self.quick].into_iter().flatten().any(|b| b.busy)
     }
 
     fn hold(&mut self) {
-        if self.talking || !self.questions.is_empty() || self.busy() {
+        let half_typed = self.typing.as_ref().is_some_and(|t| !t.trim().is_empty());
+        if half_typed || !self.questions.is_empty() || self.busy() {
             return;
         }
-        self.talking = true;
+        let Some(take) = self.talk.start() else { return };
         self.typing = None;
         self.goal = None;
         self.show(State::Listening, "One moment");
-        self.voice.hold(true);
+        self.voice.start_take(take);
         // It starts while the user speaks. What goes wrong shows with the request.
         if self.brain.is_none() {
             let _ = self.wake("");
         }
+        let _ = self.wake_quick();
     }
 
     fn let_go(&mut self) {
         self.by_key = false;
-        if std::mem::take(&mut self.talking) {
-            self.voice.hold(false);
+        if self.talk.end() {
+            self.voice.end_take();
             self.show(State::Thinking, "");
         }
     }
 
-    fn submit(&mut self, request: &str) {
+    /// False when it could not be handed over.
+    fn submit(&mut self, request: &str) -> bool {
         if self.busy() {
-            return;
+            return false;
         }
         self.show(State::Thinking, request);
-        if let Err(e) = self.start(request) {
+        let started = self.start(request);
+        let ok = started.is_ok();
+        if let Err(e) = started {
             self.show(State::Stopped, e);
         }
+        ok
     }
 
     /// Have the AI for this request running. False: it only has a terminal app.
@@ -289,29 +364,94 @@ impl Orb {
         Ok(true)
     }
 
-    /// Hand the request to the AI it names, with the app the user is in.
-    fn start(&mut self, request: &str) -> Result<(), String> {
-        if !self.wake(request)? {
-            return config::open_window(request);
+    /// Have the part that needs no AI running.
+    fn wake_quick(&mut self) -> Result<&mut Brain, String> {
+        if self.quick.is_none() {
+            let mut program = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+            program.arg("instant");
+            self.brains += 1;
+            let ctx = self.ctx.clone();
+            let wake = move || ctx.request_repaint();
+            self.quick = Some(Brain::start(
+                "instant",
+                self.brains,
+                program,
+                self.answers.0.clone(),
+                wake,
+            )?);
         }
+        self.quick.as_mut().ok_or_else(|| "it did not start".into())
+    }
+
+    /// Do the request without an AI when that is enough, else hand it to one.
+    fn start(&mut self, request: &str) -> Result<(), String> {
+        let request = self.look_at(request);
+        if request.app.is_some() && self.needs_no_ai(&request) {
+            let message = brain::message(&request.said, request.app.as_deref(), &request.learned);
+            if self.wake_quick().and_then(|q| q.ask(&message)).is_ok() {
+                self.given = Some(request);
+                return Ok(());
+            }
+            self.quick = None;
+        }
+        self.start_ai(request)
+    }
+
+    fn needs_no_ai(&self, request: &Request) -> bool {
+        // What comes after a question of the AI's is the answer to it.
+        if self.brain.is_some() && self.answer.contains('?') {
+            return false;
+        }
+        match instant::plan(&request.said, &request.learned) {
+            // "Again" after the AI did something means that.
+            Some(Plan::Again(_)) => !self.unheard.is_empty(),
+            plan => plan.is_some(),
+        }
+    }
+
+    /// The request with the app the user is in, and what was learned about it.
+    fn look_at(&self, said: &str) -> Request {
         let front = self.front.and_then(platform::app_of);
         let learned = front.as_ref().map_or(String::new(), |app| {
             let memory = config::load().map(|c| c.memory()).unwrap_or_default();
             memory.recall(app, &platform::title(app).unwrap_or_default())
         });
+        Request {
+            said: said.into(),
+            app: front,
+            learned,
+        }
+    }
+
+    /// Hand the request to the AI it names.
+    fn start_ai(&mut self, request: Request) -> Result<(), String> {
+        let Request { said, app, mut learned } = request;
+        if !self.wake(&said)? {
+            return config::open_window(&said);
+        }
+        if !self.unheard.is_empty() {
+            learned += &format!(
+                "\nDone without you since your last answer:\n{}\n",
+                self.unheard.join("\n")
+            );
+            self.unheard.clear();
+        }
         let asked = self.brain.as_mut().map(|b| {
-            let request = config::Config::addressed(request, &b.name);
-            b.ask(&brain::message(&request, front.as_deref(), &learned))
+            let said = config::Config::addressed(&said, &b.name);
+            b.ask(&brain::message(&said, app.as_deref(), &learned))
         });
         asked.unwrap_or(Ok(())).inspect_err(|_| self.brain = None)
     }
 
     fn stop(&mut self) {
-        if std::mem::take(&mut self.talking) {
+        if self.talk.stop() {
             self.voice.cancel();
         }
         // Dropping it ends it, and with it the sharing.
         self.brain = None;
+        if self.quick.as_ref().is_some_and(|q| q.busy) {
+            self.quick = None;
+        }
         for q in self.questions.drain(..) {
             let _ = q.reply.send(false);
         }
@@ -336,7 +476,7 @@ impl Orb {
             match e.state {
                 HotKeyState::Pressed => {
                     self.hold();
-                    self.by_key = self.talking;
+                    self.by_key = self.talk.on;
                 }
                 HotKeyState::Released => self.let_go(),
             }
@@ -346,28 +486,32 @@ impl Orb {
         if self.by_key && !desk::held(self.key) {
             self.let_go();
         }
-        while let Ok(h) = self.voice.heard.try_recv() {
+        while let Ok((take, h)) = self.voice.heard.try_recv() {
+            if take != self.talk.take {
+                continue;
+            }
             match h {
-                Heard::Live if self.talking => self.show(State::Listening, "Speak now"),
+                Heard::Live if self.talk.on => self.show(State::Listening, "Speak now"),
                 Heard::Live => {}
                 Heard::Loading(n) => self.show(
                     State::Thinking,
                     format!("Getting the speech model, only this once: {n}%"),
                 ),
-                Heard::Text(t) => {
-                    self.talking = false;
+                Heard::Text(t) if self.talk.finish(take) => {
                     self.submit(&t);
                 }
-                Heard::Failed(e) => {
-                    self.talking = false;
-                    self.show(State::Idle, e);
-                }
+                Heard::Failed(e) if self.talk.finish(take) => self.show(State::Idle, e),
+                Heard::Text(_) | Heard::Failed(_) => {}
             }
         }
         while let Ok(n) = self.news.try_recv() {
             self.hear(n);
         }
         while let Ok((id, answer)) = self.answers.1.try_recv() {
+            if self.quick.as_ref().is_some_and(|q| q.id == id) {
+                self.quick_answered(answer);
+                continue;
+            }
             // Another id: it was stopped, and that is on show already.
             let Some(b) = self.brain.as_mut().filter(|b| b.id == id) else {
                 continue;
@@ -389,8 +533,10 @@ impl Orb {
                 }
             }
         }
-        if self.brain.as_ref().is_some_and(Brain::is_stale) {
-            self.brain = None;
+        for b in [&mut self.brain, &mut self.quick] {
+            if b.as_ref().is_some_and(Brain::is_stale) {
+                *b = None;
+            }
         }
         while self
             .questions
@@ -402,6 +548,38 @@ impl Orb {
         self.settle();
         self.watch_escape();
         self.front = desk::front().or(self.front);
+    }
+
+    fn quick_answered(&mut self, answer: Result<String, String>) {
+        let Some(q) = self.quick.as_mut() else { return };
+        // It closed on its own; the next request starts another.
+        if !q.busy {
+            self.quick = None;
+            return;
+        }
+        q.answered();
+        let Some(request) = self.given.take() else { return };
+        match answer {
+            Ok(a) => {
+                self.goal = None;
+                self.unheard.push(format!("The user said: {}. {a}", request.said));
+                if self.unheard.len() > KEPT {
+                    self.unheard.remove(0);
+                }
+                self.show(State::Done, shorten(&a));
+                self.answer = a;
+            }
+            Err(tried) => {
+                if !tried.is_empty() {
+                    self.unheard
+                        .push(format!("Tried for this request, by the steps you learned:\n{tried}"));
+                }
+                self.show(State::Thinking, request.said.as_str());
+                if let Err(e) = self.start_ai(request) {
+                    self.show(State::Stopped, e);
+                }
+            }
+        }
     }
 
     /// What a session says.
@@ -422,7 +600,7 @@ impl Orb {
             }
             State::Stopped => self.goal = None,
             // It thinks again right after each line: leave that line, or the stop, on show.
-            _ if matches!(self.state, State::Acting | State::Stopped) || self.talking => return,
+            _ if matches!(self.state, State::Acting | State::Stopped) || self.talk.on => return,
             _ => {}
         }
         self.show(n.state, n.text);
@@ -450,7 +628,7 @@ impl Orb {
         let down = desk::escape_down();
         if down && !self.escape.0 {
             let twice = self.escape.1.is_some_and(|t| t.elapsed() < Duration::from_secs(1));
-            if twice && (self.working() || self.talking || !self.questions.is_empty()) {
+            if twice && (self.working() || self.talk.on || self.talk.reading || !self.questions.is_empty()) {
                 self.stop();
             }
             self.escape.1 = Some(Instant::now());
@@ -475,7 +653,30 @@ impl Orb {
 
     fn toggle_typing(&mut self, ctx: &Context) {
         self.typing = self.typing.is_none().then(String::new);
-        ctx.send_viewport_cmd(ViewportCommand::Focus);
+        if self.typing.is_some() {
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+        } else {
+            self.give_back();
+        }
+    }
+
+    /// Let the orb follow the mouse. Windows' own way to drag a window keeps
+    /// every later click when the button is up before it starts.
+    fn grab(&mut self, ctx: &Context) {
+        let corner = ctx.input(|i| i.viewport().inner_rect).map(|r| r.min.to_vec2());
+        match desk::pointer().zip(corner) {
+            Some((at, corner)) => self.held_at = Some(Vec2::from(at) - corner * ctx.pixels_per_point()),
+            None => ctx.send_viewport_cmd(ViewportCommand::StartDrag),
+        }
+    }
+
+    fn follow_mouse(&mut self) {
+        if !desk::button_down() {
+            self.held_at = None;
+        }
+        if let Some((held, at)) = self.held_at.zip(desk::pointer()) {
+            desk::place(TITLE, (Vec2::from(at) - held).into());
+        }
     }
 
     fn orb_ui(&mut self, ui: &mut Ui, orb: Pos2) {
@@ -492,16 +693,14 @@ impl Orb {
         });
         match (self.pressed, down) {
             (None, true) if ui.input(|i| i.pointer.primary_pressed()) => self.pressed = Some(Instant::now()),
-            // Once the button is up again, Windows would wait for it forever and
-            // keep every later click.
-            (Some(_), true) if moved && !self.talking && desk::button_down() => {
+            (Some(_), true) if moved && !self.talk.on && desk::button_down() => {
                 self.pressed = None;
-                ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+                self.grab(ui.ctx());
             }
-            (Some(t), true) if t.elapsed() > HOLD && !self.talking => self.hold(),
+            (Some(t), true) if t.elapsed() > HOLD && !self.talk.on => self.hold(),
             (Some(t), false) => {
                 self.pressed = None;
-                if self.talking {
+                if self.talk.on {
                     self.let_go();
                     self.give_back();
                 } else if t.elapsed() <= HOLD && self.questions.is_empty() {
@@ -556,7 +755,18 @@ impl Orb {
         };
         let title = lay(title, 13.0, self.mood.accent());
         let body = lay(body, if body.len() > 120 { 14.0 } else { 17.0 }, Color32::WHITE);
-        let tall = |g: &egui::Galley| if g.is_empty() { 0.0 } else { g.size().y + 4.0 };
+        // A yes must cover all of the question, so a long one scrolls.
+        let long = question
+            .as_ref()
+            .filter(|_| body.size().y > TALLEST)
+            .map(|q| q.0.clone());
+        let tall = |g: &egui::Galley| {
+            if g.is_empty() {
+                0.0
+            } else {
+                g.size().y.min(TALLEST) + 4.0
+            }
+        };
         let height = tall(&title) + tall(&body) + if answers { 50.0 } else { 0.0 };
         const GAP: f32 = 92.0;
         let top = if self.below { orb.y + GAP } else { orb.y - GAP - height };
@@ -577,7 +787,19 @@ impl Orb {
         let mut y = area.top();
         for g in [title, body] {
             let h = tall(&g);
-            p.galley(pos2(orb.x, y), g, Color32::WHITE);
+            if let Some(text) = long.as_ref().filter(|_| g.size().y > TALLEST) {
+                let place = Rect::from_min_size(pos2(area.left(), y), vec2(TEXT_WIDTH, TALLEST));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(place), |ui| {
+                    egui::ScrollArea::vertical()
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new(text).size(14.0).color(Color32::WHITE))
+                        });
+                });
+            } else {
+                p.galley(pos2(orb.x, y), g, Color32::WHITE);
+            }
             y += h;
         }
         let row = area.bottom() - 20.0;
@@ -608,11 +830,15 @@ impl Orb {
             ui.put(field.shrink2(vec2(18.0, 9.0)), edit).request_focus();
             if ui.input(|i| i.key_pressed(Key::Escape)) {
                 self.typing = None;
+                self.give_back();
             } else if ui.input(|i| i.key_pressed(Key::Enter)) && !text.trim().is_empty() {
                 let text = std::mem::take(text);
-                self.typing = None;
-                self.give_back();
-                self.submit(&text);
+                if self.submit(&text) {
+                    self.typing = None;
+                    self.give_back();
+                } else {
+                    self.typing = Some(text);
+                }
             }
         }
         answers.then_some(area)
@@ -675,7 +901,7 @@ impl Orb {
 
     /// Clicks beside the orb belong to whatever is under this window.
     fn let_clicks_through(&mut self, ctx: &Context, pointer: Pos2, orb: Pos2, panel: Option<Rect>) {
-        let busy = self.pressed.is_some() || egui::Popup::is_any_open(ctx);
+        let busy = self.pressed.is_some() || self.held_at.is_some() || egui::Popup::is_any_open(ctx);
         let ours = busy || pointer.distance(orb) < 44.0 || panel.is_some_and(|r| r.contains(pointer));
         if ours == self.through {
             self.through = !ours;
@@ -690,6 +916,10 @@ fn middle(below: bool) -> Vec2 {
 }
 
 impl eframe::App for Orb {
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        link::close();
+    }
+
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         [0.0; 4]
     }
@@ -698,6 +928,7 @@ impl eframe::App for Orb {
         let dt = self.last.elapsed().as_secs_f32().min(0.05);
         self.last = Instant::now();
         self.catch_up();
+        self.follow_mouse();
         self.mood.step(self.mood_state(), self.voice.level(), dt, self.calm);
         self.tap *= (-dt * 7.0).exp();
 
@@ -741,21 +972,23 @@ impl eframe::App for Orb {
             self.orb_ui(ui, pose.orb);
             panel = self.words(ui, middle(self.below).to_pos2());
         });
-        // It opens when the cursor gets a goal, so it is there once needed.
-        if far || self.goal.is_some() {
-            self.cursor_window(ctx, far, pose, seconds);
-            if self.flown < 3 {
-                desk::see_through(CURSOR_TITLE);
-            }
-            self.flown = self.flown.saturating_add(1);
-        } else {
-            self.flown = 0;
+        // Always open: a new window catches clicks for a moment, and the action
+        // it flies to would find its target covered.
+        self.cursor_window(ctx, far, pose, seconds);
+        if self.flown < 3 {
+            desk::see_through(CURSOR_TITLE);
+            self.flown += 1;
         }
         if let Some(at) = desk::pointer() {
             self.let_clicks_through(ctx, here(at.into()), pose.orb, panel);
         }
-        let still = self.state == State::Idle && self.text.is_empty() && away < 0.5 && self.pressed.is_none();
-        ctx.request_repaint_after(Duration::from_millis(if still { 40 } else { 15 }));
+        let still = self.state == State::Idle
+            && self.text.is_empty()
+            && away < 0.5
+            && self.pressed.is_none()
+            && self.held_at.is_none();
+        // egui takes a sixtieth of a second off: 15 here meant as fast as it could.
+        ctx.request_repaint_after(Duration::from_millis(if still { 40 } else { 32 }));
     }
 }
 
@@ -777,6 +1010,27 @@ fn without_window(c: &mut Command) {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         std::os::windows::process::CommandExt::creation_flags(c, CREATE_NO_WINDOW);
     }
-    #[cfg(not(windows))]
-    let _ = c;
+    // Its own group, so that it ends with everything it started.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(c, 0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stopped_take_never_comes_back() {
+        let mut t = Talk::default();
+        let first = t.start().unwrap();
+        assert_eq!(t.start(), None);
+        assert!(t.end() && !t.end());
+        assert_eq!(t.start(), None, "the words are not there yet");
+        assert!(!t.stop(), "the microphone was off already");
+        assert!(!t.finish(first), "stopped while its words were worked out");
+        let second = t.start().unwrap();
+        assert!(!t.finish(first) && t.on, "an old take does not end a new one");
+        assert!(t.end() && t.finish(second) && !t.finish(second));
+        assert!(t.start().is_some());
+    }
 }
