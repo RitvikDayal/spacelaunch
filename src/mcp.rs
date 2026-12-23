@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use freefall_client_core::privacy::is_password_manager;
 
 use crate::config::{self, Agent};
-use crate::hand::{Consent, Hand, Look, MAX_LINES};
+use crate::hand::{Consent, Hand, Look, MAX_LINES, has_fixed_place};
 use crate::link::{self, State};
 use crate::platform;
 use crate::skills::{Memory, is_about};
@@ -228,6 +228,9 @@ fn learn(s: &mut Session, args: &Value) -> Result<String, String> {
     let steps = list
         .or_else(|| serde_json::from_str(of("steps")).ok())
         .map_or(of("steps").to_string(), |l| l.join("\n"));
+    if has_fixed_place(&steps) {
+        return Err("a place on the screen or a #N will be wrong next time; use the names of the controls".into());
+    }
     if !hand.just_did(&steps) || s.memory.knows(app, task) {
         if s.consent == Consent::NoAsk {
             return Err("without questions only a new task can be saved, with nothing but lines that worked".into());

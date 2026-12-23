@@ -387,7 +387,11 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
         let wants_focus = match action {
             AxAction::Focus => true,
             // Press on a field plans to Focus (below): same refusal.
-            AxAction::Press => matches!(role(e.control_type), "field" | "combobox" | "document"),
+            // A drop-down that can be opened does not need the focus for it.
+            AxAction::Press => match role(e.control_type) {
+                "combobox" => !e.patterns.expand_collapse,
+                r => matches!(r, "field" | "document"),
+            },
             AxAction::Insert(_) | AxAction::Replace(_) => false,
         };
         if wants_focus {

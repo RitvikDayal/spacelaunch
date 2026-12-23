@@ -852,8 +852,7 @@ impl<T: Transport> Client<T> {
         }
         if self.cfg.mode == Mode::Background
             && (matches!(action, AxAction::Focus)
-                || (matches!(action, AxAction::Press)
-                    && matches!(current.role.as_str(), "field" | "combobox" | "document")))
+                || (matches!(action, AxAction::Press) && matches!(current.role.as_str(), "field" | "document")))
         {
             return Err(
                 "background_focus: focusing would steal the foreground in Background mode; use coordinates or Drive mode"

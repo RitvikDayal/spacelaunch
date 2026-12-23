@@ -166,7 +166,8 @@ impl View {
         let wanted = name.trim().to_lowercase();
         let fits = |e: &&AxElement| {
             e.n.is_some()
-                && risk::takes_text(e) == field
+                // A drop-down takes text in some apps and is pressed open in all.
+                && (risk::takes_text(e) == field || e.role == "combobox")
                 && risk::names(e).iter().any(|n| n.trim().to_lowercase() == wanted)
         };
         let mut found: Vec<_> = self
@@ -186,7 +187,9 @@ impl View {
         let found = self.called(name, field);
         match found[..] {
             [one] => one.n.ok_or("no number".into()),
-            [] => Err(format!("no control called {name:?} is on screen")),
+            [] => Err(format!(
+                "no control called {name:?} is on screen; if it may be further down, scroll there first"
+            )),
             _ => Err(format!("{} controls are called {name:?}; use #N", found.len())),
         }
     }
@@ -238,6 +241,23 @@ fn by_name(raw: &str) -> Option<(String, Option<String>)> {
     }
 }
 
+/// Whether steps to remember name a place or number that only fits one screen.
+/// Scrolling is fine: anywhere in the page does.
+pub fn has_fixed_place(steps: &str) -> bool {
+    let fixed = |l: Line| on_old_screen(&l) && !matches!(l, Line::Scroll { .. });
+    steps
+        .lines()
+        .any(|l| by_name(l).is_none() && lines::parse(l.trim()).is_ok_and(fixed))
+}
+
+fn on_old_screen(line: &Line) -> bool {
+    let by_number = matches!(
+        line,
+        Line::PressElement { .. } | Line::TypeElement { .. } | Line::FocusElement { .. }
+    );
+    line.point().is_some() || by_number
+}
+
 /// Read one line. `#N` and coordinates belong to a screen the model has seen.
 fn read(raw: &str, shown: bool, after_name: bool) -> Result<Step, String> {
     if let Some((name, text)) = by_name(raw) {
@@ -245,11 +265,7 @@ fn read(raw: &str, shown: bool, after_name: bool) -> Result<Step, String> {
     }
     let line = lines::parse(raw).map_err(|e| format!("{raw:?}: {e}"))?;
     let cmd = gate_command(&line).map_err(|e| format!("{raw:?}: {e}"))?;
-    let old_screen = line.point().is_some()
-        || matches!(
-            line,
-            Line::PressElement { .. } | Line::TypeElement { .. } | Line::FocusElement { .. }
-        );
+    let old_screen = on_old_screen(&line);
     if old_screen && !shown {
         return Err(format!("{raw:?}: you have not seen this app yet; here it is"));
     }

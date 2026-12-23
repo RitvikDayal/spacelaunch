@@ -646,3 +646,30 @@ fn a_key_after_a_fill_needs_the_keyboard_in_that_field() {
         assert_eq!(out.contains("keyboard is not in"), !runs, "{out}");
     }
 }
+
+#[test]
+fn a_drop_down_opens_by_its_name_not_its_label() {
+    let mut r = rig(true);
+    r.fake.tree.borrow_mut()[0].children.extend([
+        node("text", "City ", [400, 100, 50, 30]),
+        node("combobox", "City", [460, 100, 80, 30]),
+    ]);
+    let out = act(&mut r, &["press \"City\""]).unwrap();
+    assert!(out.contains("ok: press"), "{out}");
+    let pressed = format!("{:?}", r.fake.acted.borrow());
+    assert!(pressed.contains("\"City\"") && !pressed.contains("\"City \""), "{pressed}");
+}
+
+#[test]
+fn a_place_on_the_screen_is_nothing_to_remember() {
+    for steps in [
+        "press \"Bold\"\nclick 400 300",
+        "double 400 300",
+        "press #3",
+        "type #1 \"a\"",
+    ] {
+        assert!(spacelaunch::hand::has_fixed_place(steps), "{steps}");
+    }
+    let good = "press \"Bold\"\nfill \"Search\" \"<title>\"\nscroll 400 300 0 600\npress Return\nThen pick the first.";
+    assert!(!spacelaunch::hand::has_fixed_place(good));
+}
