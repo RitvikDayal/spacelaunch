@@ -1,0 +1,568 @@
+//! One attached app: look at it and act on it. Freefall's client session does
+//! the capture, input and stop handling; this file plays the brain's side in
+//! the same process and decides what needs the user's yes.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use freefall_client_core::backend::Capture;
+use freefall_client_core::lines::{self, Line};
+use freefall_client_core::media;
+use freefall_client_core::privacy::{CaptureScope, TargetBinding};
+use freefall_client_core::protocol::*;
+use freefall_client_core::transport::{Incoming, Transport};
+use freefall_client_core::{Client, ClientConfig};
+use freefall_gate::{Action, Command, Platform, Rules};
+use freefall_lines::keys::{is_modifier, normalize_key};
+use serde_json::json;
+
+use crate::platform::{self, Opened};
+use crate::risk;
+
+/// Freefall keeps eight element tables; one per line must not push out the
+/// one the AI is reading.
+pub const MAX_LINES: usize = 6;
+const LINE_TIMEOUT: Duration = Duration::from_secs(10);
+/// No new line starts after this, so a call ends before clients give up on it.
+/// Clients wait 60 s: this, one question (40 s) and one line (10 s) fit.
+const BATCH: Duration = Duration::from_secs(8);
+const SETTLE: Duration = Duration::from_millis(150);
+
+pub type Ask = Box<dyn FnMut(&str) -> bool>;
+
+#[derive(Default)]
+struct Inbox {
+    commands: VecDeque<String>,
+    jpeg: Vec<u8>,
+    meta: Option<FrameMeta>,
+    table: String,
+    elements: Vec<AxElement>,
+    truncated: bool,
+    results: Vec<CommandResult>,
+}
+
+#[derive(Clone, Default)]
+struct Wire(Rc<RefCell<Inbox>>);
+
+impl Transport for Wire {
+    fn send_text(&mut self, text: String) -> Result<(), String> {
+        let bad = |e: serde_json::Error| e.to_string();
+        let e: Envelope = serde_json::from_str(&text).map_err(bad)?;
+        let mut inbox = self.0.borrow_mut();
+        match e.kind.as_str() {
+            ev::FRAME_META => inbox.meta = Some(serde_json::from_value(e.data).map_err(bad)?),
+            ev::AX_ELEMENTS => {
+                let t: AxElements = serde_json::from_value(e.data).map_err(bad)?;
+                inbox.table = t.table;
+                // Without elements the list is the same as before.
+                if let Some(elements) = t.elements {
+                    inbox.elements = elements;
+                    inbox.truncated = t.truncated == Some(true);
+                }
+            }
+            ev::COMMAND_RESULTS => {
+                let r: CommandResults = serde_json::from_value(e.data).map_err(bad)?;
+                inbox.results.extend(r.results);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), String> {
+        self.0.borrow_mut().jpeg = media::decode(&bytes)?.3.to_vec();
+        Ok(())
+    }
+    fn recv(&mut self, timeout: Duration) -> Result<Option<Incoming>, String> {
+        let next = self.0.borrow_mut().commands.pop_front();
+        if next.is_none() {
+            std::thread::sleep(timeout);
+        }
+        Ok(next.map(Incoming::Text))
+    }
+}
+
+/// What the app looked like at one moment.
+#[derive(Clone)]
+struct View {
+    meta: FrameMeta,
+    table: String,
+    elements: Vec<AxElement>,
+    /// There are more controls than the list holds.
+    truncated: bool,
+}
+
+impl View {
+    /// The controls under a point, innermost first.
+    fn at(&self, x: i64, y: i64) -> Vec<&AxElement> {
+        let under = |e: &&AxElement| x >= e.x && y >= e.y && x < e.x + e.w && y < e.y + e.h;
+        let mut out: Vec<_> = self.elements.iter().filter(under).collect();
+        out.sort_by_key(|e| e.w * e.h);
+        out
+    }
+    /// Every control by name and place, to tell whether the app changed.
+    /// Values are left out: clocks and counters tick.
+    fn outline(&self) -> Vec<String> {
+        let line = |e: &AxElement| format!("{} {:?} {:?}", risk::describe(e), (e.x, e.y, e.w, e.h), e.dialog);
+        self.elements.iter().map(line).collect()
+    }
+    /// The names on the same line as a control, which say what it applies to.
+    fn row(&self, el: &AxElement) -> Vec<String> {
+        let middle = el.y + el.h / 2;
+        let beside = |e: &&AxElement| e.h <= el.h * 2 && middle >= e.y && middle < e.y + e.h;
+        self.elements.iter().filter(beside).map(risk::describe).collect()
+    }
+    fn same_place(&self, other: &View) -> bool {
+        (self.meta.width, self.meta.height, self.meta.region)
+            == (other.meta.width, other.meta.height, other.meta.region)
+    }
+}
+
+pub struct Look {
+    pub text: String,
+    pub jpeg: Vec<u8>,
+}
+
+pub struct Hand {
+    app: String,
+    client: Client<Wire>,
+    wire: Wire,
+    ask: Ask,
+    rules: Rules,
+    /// What the AI last saw: its coordinates and #N refer to this.
+    seen: Option<View>,
+    /// The last click landed in a text control, so typing goes there.
+    in_text: bool,
+    /// Text typed since the last Return, so a command cannot arrive in pieces.
+    typed: String,
+    count: u64,
+}
+
+impl Hand {
+    pub fn new(app: &str, opened: Opened, ask: Ask) -> Result<Hand, String> {
+        let display =
+            display_of(opened.backends.capture.as_ref(), opened.target).ok_or("the app has no visible window")?;
+        let mut cfg = ClientConfig::new("spacelaunch");
+        cfg.platform = Some(platform::NAME.into());
+        cfg.mode = Mode::Background;
+        cfg.scope = CaptureScope::Private {
+            display,
+            binding: opened.target,
+            name: app.into(),
+        };
+        let wire = Wire::default();
+        let mut client = Client::new(cfg, wire.clone(), opened.backends);
+        client.set_user_monitor(opened.monitor);
+        Ok(Hand {
+            app: app.into(),
+            client,
+            wire,
+            ask,
+            rules: Rules::new(Platform::host()),
+            seen: None,
+            in_text: false,
+            typed: String::new(),
+            count: 0,
+        })
+    }
+
+    fn check_stop(&mut self) -> Result<(), String> {
+        self.client.poll_user()?;
+        if self.client.stopped() {
+            return Err("stopped: the user pressed Esc twice. Do not attach again unless they ask you to".into());
+        }
+        Ok(())
+    }
+
+    fn view(&mut self) -> Result<View, String> {
+        self.check_stop()?;
+        if !self.client.capture_once()? {
+            let why = self.client.log.drain(..).next_back().unwrap_or_default();
+            return Err(format!(
+                "{} is not visible ({why}). If it is closed or minimized, the user must bring it back; if it moved to another monitor, attach again",
+                self.app
+            ));
+        }
+        let inbox = self.wire.0.borrow();
+        Ok(View {
+            meta: inbox.meta.clone().ok_or("no frame")?,
+            table: inbox.table.clone(),
+            elements: inbox.elements.clone(),
+            truncated: inbox.truncated,
+        })
+    }
+
+    pub fn look(&mut self) -> Result<Look, String> {
+        let view = self.view()?;
+        let mut text = format!(
+            "{}: screenshot {}x{}, coordinates are pixels of it. Controls (x y w h):\n",
+            self.app, view.meta.width, view.meta.height
+        );
+        for e in &view.elements {
+            text += &format!(
+                "#{} {} [{} {} {} {}]",
+                e.n.unwrap_or(0),
+                risk::describe(e),
+                e.x,
+                e.y,
+                e.w,
+                e.h
+            );
+            if let Some(v) = &e.value {
+                text += &format!(" value={v:?}");
+            }
+            if e.enabled == Some(false) {
+                text += " disabled";
+            }
+            text.push('\n');
+        }
+        self.seen = Some(view);
+        Ok(Look {
+            text,
+            jpeg: self.wire.0.borrow().jpeg.clone(),
+        })
+    }
+
+    /// Run lines in order; stops at the first that fails. Returns what happened.
+    pub fn act(&mut self, raw: &[String]) -> Result<String, String> {
+        self.check_stop()?;
+        if raw.is_empty() || raw.len() > MAX_LINES {
+            return Err(format!("send 1 to {MAX_LINES} lines"));
+        }
+        if self.seen.is_none() {
+            return Err("look first".into());
+        }
+        // Every line is read before any runs, so a bad one leaves nothing half done.
+        let mut parsed = Vec::new();
+        for r in raw {
+            let line = lines::parse(r).map_err(|e| format!("{r:?}: {e}. Nothing was run"))?;
+            let cmd = gate_command(&line).map_err(|e| format!("{r:?}: {e}. Nothing was run"))?;
+            parsed.push((r, line, cmd));
+        }
+        let mut out = String::new();
+        let started = Instant::now();
+        for (r, line, cmd) in parsed {
+            if started.elapsed() > BATCH {
+                out += &format!("NOT RUN: {r}: this call took long enough. Send the rest again.\n");
+                break;
+            }
+            let before = self.showing(&line);
+            match self.run(r, &line, &cmd) {
+                Ok(()) if self.arrived(&line, before) => out += &format!("ok: {r}\n"),
+                Ok(()) => {
+                    out += &format!(
+                        "UNCONFIRMED: {r}: sent, but the app does not show that text. Check the screenshot.\nLater lines were not run.\n"
+                    );
+                    break;
+                }
+                Err(e) => {
+                    out += &format!("FAILED: {r}: {e}\nLater lines were not run.\n");
+                    break;
+                }
+            }
+        }
+        std::thread::sleep(SETTLE);
+        Ok(out)
+    }
+
+    /// How often the app's fields show the text a line types; None when it
+    /// types nothing or the app cannot be read.
+    fn showing(&mut self, line: &Line) -> Option<usize> {
+        let (Line::Type { text } | Line::TypeElement { text, .. }) = line else {
+            return None;
+        };
+        // Tables shorten long values, so the start of the text is compared.
+        let start: String = text.trim().chars().take(40).collect();
+        let view = self.view().ok()?;
+        let values = view.elements.iter().filter_map(|e| e.value.as_deref());
+        Some(values.map(|v| v.matches(&start).count()).sum())
+    }
+
+    /// Whether typed text shows up in the app. Apps can accept input and drop
+    /// it, and the same text may have been there before.
+    fn arrived(&mut self, line: &Line, before: Option<usize>) -> bool {
+        if !matches!(line, Line::Type { .. } | Line::TypeElement { .. }) {
+            return true;
+        }
+        (0..5).any(|_| {
+            std::thread::sleep(SETTLE);
+            matches!((before, self.showing(line)), (Some(b), Some(now)) if now > b)
+        })
+    }
+
+    fn run(&mut self, raw: &str, line: &Line, cmd: &Command) -> Result<(), String> {
+        self.check_stop()?;
+        if let Some((what, why)) = self.needs_yes(line, cmd)? {
+            let before = self.view()?.outline();
+            let question = format!(
+                "The AI wants to {} in {:?}.\n\nAsking because {why}.\n\nAllow it?",
+                shorten(&what),
+                self.app
+            );
+            if !(self.ask)(&question) {
+                return Err("the user said no. Do not retry it another way; ask them what they want".into());
+            }
+            // The screen may have changed while the question was open.
+            // Keys and drags belong to no control, so for them any change counts.
+            let own_control = matches!(
+                line,
+                Line::PressElement { .. } | Line::TypeElement { .. } | Line::Click { .. } | Line::Double { .. }
+            );
+            if self.needs_yes(line, cmd)? != Some((what, why)) || !own_control && self.view()?.outline() != before {
+                return Err("the app changed while the user was deciding; look again".into());
+            }
+        }
+        let seen = self.seen.as_ref().ok_or("look first")?;
+        self.count += 1;
+        let id = format!("c{}", self.count);
+        let element = match line {
+            Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => {
+                Some(json!({ "table": seen.table, "n": n }))
+            }
+            _ => None,
+        };
+        let command = json!({ "cmd_id": id, "line": raw, "frame_seq": seen.meta.seq, "element": element });
+        let event = json!({ "type": ev::COMMANDS, "ts": 0.0, "data": { "cmds": [command] } });
+        self.wire.0.borrow_mut().commands.push_back(event.to_string());
+        let deadline = Instant::now() + LINE_TIMEOUT;
+        while Instant::now() < deadline {
+            self.client.pump(Duration::from_millis(20))?;
+            let done = std::mem::take(&mut self.wire.0.borrow_mut().results);
+            if let Some(result) = done.into_iter().find(|r| r.cmd_id == id) {
+                self.client.results.clear();
+                if result.ok {
+                    match line {
+                        Line::Type { text } | Line::TypeElement { text, .. } => self.typed.push_str(text),
+                        Line::Press { .. } => match cmd.keys.as_deref() {
+                            Some([k]) if k == "return" => self.typed.clear(),
+                            Some([k]) if k == "space" => self.typed.push(' '),
+                            Some([k]) if k.chars().count() == 1 => self.typed.push_str(k),
+                            _ => {}
+                        },
+                        _ => {}
+                    }
+                }
+                return if result.ok {
+                    Ok(())
+                } else {
+                    Err(explain(&result.error.unwrap_or_default()))
+                };
+            }
+        }
+        Err("timed out".into())
+    }
+
+    /// (what, why) when this line needs the user's yes; Err when it may not run.
+    fn needs_yes(&mut self, line: &Line, cmd: &Command) -> Result<Option<(String, String)>, String> {
+        let mut what = describe(line);
+        if let (Line::Type { text } | Line::TypeElement { text, .. }, false) = (line, self.typed.is_empty()) {
+            let whole = Command {
+                text: Some(format!("{}{text}", self.typed)),
+                ..cmd.clone()
+            };
+            if let Some(v) = self.rules.rule_check(&whole, &[]).filter(|v| v.action == Action::Deny) {
+                return Err(format!("refused: together with the text before it: {}", v.reason));
+            }
+        }
+        if let Some(v) = self.rules.rule_check(cmd, &[]) {
+            return match v.action {
+                Action::Deny => Err(format!("refused: {}", v.reason)),
+                Action::Confirm => Ok(Some((what, v.reason))),
+                Action::Allow => Ok(None),
+            };
+        }
+        let seen = self.seen.clone().ok_or("look first")?;
+        let named =
+            |el: &AxElement, verb: &str| risk::reason(el).map(|why| (format!("{verb} {}", risk::describe(el)), why));
+        Ok(match line {
+            Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => {
+                self.in_text = false;
+                let el = seen
+                    .elements
+                    .iter()
+                    .find(|e| e.n == Some(*n))
+                    .ok_or("no such control; look again")?
+                    .clone();
+                let el = &el;
+                let twin = |e: &&AxElement| {
+                    e.role == el.role
+                        && risk::names(e) == risk::names(el)
+                        && (e.x, e.y, e.w, e.h) == (el.x, el.y, el.w, el.h)
+                };
+                if seen.elements.iter().filter(twin).count() > 1 {
+                    return Err("two controls here cannot be told apart; click by coordinates instead".into());
+                }
+                let now = self.view()?;
+                let same = now
+                    .elements
+                    .iter()
+                    .find(twin)
+                    .ok_or("that control changed or is gone; look again")?;
+                // The same button can now belong to another question or another row.
+                if same.dialog != el.dialog || (risk::reason(el).is_some() && now.row(el) != seen.row(el)) {
+                    return Err("what is around that control changed; look again".into());
+                }
+                let verb = if matches!(line, Line::TypeElement { .. }) {
+                    format!("{what} into")
+                } else {
+                    "press".into()
+                };
+                named(el, &verb)
+            }
+            Line::Click { .. } | Line::Double { .. } | Line::Drag { .. } | Line::Scroll { .. } => {
+                let now = self.view()?;
+                if !now.same_place(&seen) {
+                    return Err("the window moved or changed size; look again".into());
+                }
+                if matches!(line, Line::Scroll { .. }) {
+                    return Ok(None);
+                }
+                let (x, y) = line.point().ok_or("no point")?;
+                let under = now.at(x, y);
+                let drag = matches!(line, Line::Drag { .. });
+                self.in_text = !drag && under.first().is_some_and(|el| risk::takes_text(el));
+                if drag {
+                    return Ok(Some((what, "a drag can move or change things".into())));
+                }
+                let Some(inner) = under.first() else {
+                    return Ok(Some((what, "nothing readable is at that point".into())));
+                };
+                // A button can hold a harmless-looking text or icon. Pages and
+                // unnamed boxes around everything say nothing about the click.
+                let judged = |el: &&&AxElement| {
+                    std::ptr::eq(**el, *inner) || !risk::takes_text(el) && !risk::names(el).is_empty()
+                };
+                let on = format!("{what}, on");
+                if let Some(risky) = under.iter().filter(judged).find(|el| risk::reason(el).is_some()) {
+                    let was = seen.at(x, y);
+                    let same = was.iter().any(|e| {
+                        risk::describe(e) == risk::describe(risky)
+                            && e.dialog == risky.dialog
+                            && seen.row(e) == now.row(risky)
+                    });
+                    if !same {
+                        return Err("what is at that point changed; look again".into());
+                    }
+                    return Ok(named(risky, &on));
+                }
+                let on = format!("{on} {}", risk::describe(inner));
+                if matches!(
+                    line,
+                    Line::Click {
+                        button: lines::Button::Middle,
+                        ..
+                    }
+                ) {
+                    Some((on, "a middle click can close or open things".into()))
+                } else if now.truncated {
+                    Some((on, "the app has more controls than can be checked".into()))
+                } else {
+                    None
+                }
+            }
+            Line::Type { .. } if !self.in_text => Some((what, "it is not clear where the text would go".into())),
+            Line::Press { .. } => {
+                let keys = cmd.keys.clone().unwrap_or_default();
+                let has = |k: &str| keys.iter().any(|p| p == k);
+                if has("tab") {
+                    self.in_text = false;
+                }
+                if has("return") && !self.typed.is_empty() {
+                    what += &format!(" after typing {:?}", self.typed);
+                }
+                // In a text field Backspace only takes back typing.
+                let harmless = !self.rules.needs_risk_check(cmd, &[]) || has("backspace") && self.in_text;
+                (!harmless).then(|| (what, "that key can press a button, send or delete".into()))
+            }
+            _ => None,
+        })
+    }
+}
+
+/// The display under the middle of the app's topmost window, else the first.
+fn display_of(capture: &dyn Capture, target: TargetBinding) -> Option<u32> {
+    let displays = capture.displays();
+    let windows = capture.windows();
+    let window = windows.iter().find(|w| w.owner == target && w.on_screen);
+    let under = window.and_then(|w| {
+        let (x, y) = (w.rect[0] + w.rect[2] / 2.0, w.rect[1] + w.rect[3] / 2.0);
+        displays.iter().find(|d| {
+            capture
+                .display_bounds(d.id)
+                .is_some_and(|b| x >= b[0] && y >= b[1] && x < b[0] + b[2] && y < b[1] + b[3])
+        })
+    });
+    under.or(displays.first()).map(|d| d.id)
+}
+
+/// A question longer than the screen would push its buttons off it.
+fn shorten(what: &str) -> String {
+    const MAX: usize = 600;
+    match what.chars().count().checked_sub(MAX) {
+        None | Some(0) => what.into(),
+        Some(more) => {
+            let start: String = what.chars().take(MAX).collect();
+            format!("{start}… (and {more} more characters, not shown)")
+        }
+    }
+}
+
+fn describe(line: &Line) -> String {
+    match line {
+        Line::Type { text } | Line::TypeElement { text, .. } => format!("type {text:?}"),
+        Line::Press { keys } => format!("press {}", keys.join("+")),
+        Line::Click { x, y, button, count } => format!("{button:?}-click x{count} at {x}, {y}").to_lowercase(),
+        Line::Double { x, y } => format!("double-click at {x}, {y}"),
+        Line::Drag { x1, y1, x2, y2 } => format!("drag from {x1}, {y1} to {x2}, {y2}"),
+        other => format!("{other:?}"),
+    }
+}
+
+/// The line as the safety rules read it. Built from the same parse the client
+/// runs, so what is checked is what is done.
+fn gate_command(line: &Line) -> Result<Command, String> {
+    let verb = |v: &str| Command {
+        verb: v.into(),
+        ..Default::default()
+    };
+    Ok(match line {
+        Line::Press { keys } => {
+            let keys: Option<Vec<String>> = keys.iter().map(|k| normalize_key(k, cfg!(windows))).collect();
+            let keys = keys.ok_or("unknown key")?;
+            if keys.iter().any(|k| is_modifier(k)) {
+                return Err(
+                    "shortcuts with Ctrl, Alt, Shift or Win are not available; use the app's own controls".into(),
+                );
+            }
+            Command {
+                keys: Some(keys),
+                ..verb("press")
+            }
+        }
+        Line::Type { text } => Command {
+            text: Some(text.clone()),
+            ..verb("type")
+        },
+        Line::TypeElement { text, .. } => Command {
+            text: Some(text.clone()),
+            ..verb("el_type")
+        },
+        Line::PressElement { .. } => verb("el_press"),
+        Line::Click { .. } => verb("click"),
+        Line::Double { .. } => verb("double"),
+        Line::Drag { .. } => verb("drag"),
+        Line::Move { .. } | Line::Scroll { .. } | Line::Wait { .. } => verb("wait"),
+        _ => return Err("not supported here; see the act tool for the lines you can use".into()),
+    })
+}
+
+/// Freefall's error codes in words the AI can act on.
+fn explain(code: &str) -> String {
+    match code {
+        "secure_field" => "that is a password field, or the focus could not be read; the user must type there".into(),
+        "stale_target" => "that control changed or is gone; look again".into(),
+        "off_target_window" => "that point or field is outside the app or covered by another window".into(),
+        other => other.into(),
+    }
+}

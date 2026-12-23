@@ -1,0 +1,24 @@
+use super::Opened;
+
+pub const NAME: &str = "macos";
+pub const STOP_HINT: &str = "";
+const WHY: &str = "SpaceLaunch has no backend for this system yet (Windows and Linux only)";
+
+pub fn init() -> Result<(), String> {
+    Err(WHY.into())
+}
+pub fn apps() -> Result<Vec<String>, String> {
+    Err(WHY.into())
+}
+pub fn find(_: &str) -> Result<(), String> {
+    Err(WHY.into())
+}
+pub fn names(_: u32) -> Vec<String> {
+    Vec::new()
+}
+pub fn open(_: &str) -> Result<Opened, String> {
+    Err(WHY.into())
+}
+pub fn ask(_: &str) -> bool {
+    false
+}

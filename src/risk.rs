@@ -1,0 +1,172 @@
+//! Which on-screen controls need the user's yes before the AI uses them.
+
+use std::sync::{LazyLock, OnceLock};
+
+use freefall_client_core::protocol::AxElement;
+use regex::Regex;
+
+static RISKY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)\b(send(s|ing)?|submit(s|ting)?|repl(y|ies|ying)|forward(s|ing)?|publish(es|ing)?|post(s|ing)?|tweet|",
+        r"share|invite|delet(e|es|ing|ions?)|remov(e|es|ing|al)|eras(e|es|ing)|trash|permanently|discard|don.?t save|",
+        r"overwrite|replace|reset|format|install|uninstall|buy|purchas(e|es|ing)|pay(s|ing)?|payments?|checkout|",
+        r"place (an? |the |your )?order|order now|transfer|subscribe|unsubscribe|cancel (my |the |your )?(subscription|membership|plan|account|order)|",
+        r"passwords?|passcodes?|passphrases?|credentials?|(api|secret|private) keys?|sign[ -]?(in|up|out)|log[ -]?(in|out)|",
+        r"card number|cvv|cvc|security code|verification code|one.time code|otp|iban|",
+        r"accept|agree|allow|authori[sz]e|approve|grant|confirm|close|quit|exit|shut ?down|restart|reboot|empty|clear all|run|",
+        r"pin|account number|routing number|(recovery|seed) phrase|private key|social security|ssn|",
+        // Other languages in Latin letters. Names with accents or another script ask anyway.
+        r"invia|elimina|cancella|rimuovi|acquista|paga|conferma|accedi|",
+        r"verwijder(en)?|verzend(en)?|verstuur|betaal|betalen|kopen|",
+        r"senden|absenden|entfernen|kaufen|bezahlen|abschicken|anmelden|",
+        r"enviar|eliminar|borrar|pagar|comprar|aceptar|confirmar|excluir|apagar|remover|aceitar|",
+        r"supprimer|envoyer|effacer|payer|acheter|accepter|confirmer|",
+        r"hapus|kirim|bayar|beli|wyslij|usun|kup|sil|gonder|satin al|",
+        r"bhejo|bhej do|hatao|mitao|kharido|bhugtan)\b"
+    ))
+    .unwrap()
+});
+/// The user's own words that must ask, lowercase.
+static ALWAYS_ASK: OnceLock<Vec<String>> = OnceLock::new();
+
+pub fn always_ask(words: &[String]) {
+    let _ = ALWAYS_ASK.set(words.iter().map(|w| w.to_lowercase()).collect());
+}
+
+static BACKS_OUT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(cancel|not now|keep\b.*|back|dismiss|never mind)$").unwrap());
+/// Dialogs where a "No" or "Don't" loses work.
+static UNSAVED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(un)?sav(e|ed|ing)\b").unwrap());
+static CAMEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([a-z])([A-Z])").unwrap());
+
+/// Punctuation that shows up in ordinary English control names.
+const PLAIN: &[char] = &[
+    '…', '–', '—', '‘', '’', '“', '”', '•', '·', '\u{a0}', '©', '®', '™', '×',
+];
+
+pub fn names(el: &AxElement) -> Vec<&str> {
+    [&el.title, &el.label, &el.placeholder, &el.id]
+        .into_iter()
+        .filter_map(|n| n.as_deref())
+        .filter(|n| !n.trim().is_empty())
+        .collect()
+}
+
+pub fn describe(el: &AxElement) -> String {
+    match names(el).first() {
+        // Escaped: a name with line breaks could fake the rest of a question.
+        Some(n) => format!("{} {n:?}", el.role),
+        None => format!("unnamed {}", el.role),
+    }
+}
+
+pub fn takes_text(el: &AxElement) -> bool {
+    matches!(el.role.as_str(), "field" | "document" | "combobox" | "terminal")
+}
+
+/// Why using this control needs a yes, or None. Words the list cannot judge,
+/// in another script or with accents, ask: that also covers lookalike letters.
+pub fn reason(el: &AxElement) -> Option<String> {
+    let names = names(el);
+    if names.is_empty() && !takes_text(el) {
+        return Some("the control has no name".into());
+    }
+    for n in &names {
+        if ALWAYS_ASK
+            .get()
+            .is_some_and(|words| words.iter().any(|w| n.to_lowercase().contains(w)))
+        {
+            return Some("your settings say to ask about it".into());
+        }
+        if RISKY.is_match(&CAMEL.replace_all(n, "$1 $2").replace('_', " ")) {
+            return Some("its name suggests an action that may be hard to undo".into());
+        }
+        if n.chars().any(|c| !c.is_ascii() && !PLAIN.contains(&c)) {
+            return Some("its name could not be checked".into());
+        }
+    }
+    let backs_out = names.first().is_some_and(|n| BACKS_OUT.is_match(n.trim()));
+    match &el.dialog {
+        Some(d) if !backs_out && (RISKY.is_match(d) || UNSAVED.is_match(d) || !d.is_ascii()) => {
+            Some(format!("it answers a dialog: {d:?}"))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn button(title: &str) -> AxElement {
+        AxElement {
+            role: "button".into(),
+            title: Some(title.into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn risky_names_ask() {
+        for n in [
+            "Send",
+            "Delete Report 12",
+            "send_button",
+            "btnDelete",
+            "Pay now",
+            "Sign in",
+            "Close",
+            "Ѕеnd",
+            "削除",
+            "S\u{200b}end",
+            "",
+            "Invia",
+            "Elimina",
+            "Verwijderen",
+            "Löschen",
+            "Senden",
+            "Enviar",
+            "Excluir",
+            "Supprimer",
+            "Hapus",
+            "Kirim",
+            "Bayar",
+            "Usuń",
+            "Bhejo",
+            "PIN",
+            "Account number",
+            "Recovery phrase",
+            "Restart now",
+            "Empty Recycle Bin",
+        ] {
+            assert!(reason(&button(n)).is_some(), "{n:?}");
+        }
+        for n in ["Bold", "Next page", "Postcard view", "Search…"] {
+            assert!(reason(&button(n)).is_none(), "{n:?}");
+        }
+    }
+
+    #[test]
+    fn a_risky_dialog_asks_unless_the_button_backs_out() {
+        let under = |n: &str| AxElement {
+            dialog: Some("Delete Report 12?".into()),
+            ..button(n)
+        };
+        assert!(reason(&under("OK")).is_some());
+        assert!(reason(&under("Cancel")).is_none());
+        assert!(reason(&under("Cancel subscription")).is_some());
+        assert!(reason(&under("No")).is_some());
+        let unsaved = AxElement {
+            dialog: Some("Do you want to keep the changes to Report? They are not saved.".into()),
+            ..button("No")
+        };
+        assert!(reason(&unsaved).is_some(), "No throws the work away");
+    }
+
+    #[test]
+    fn the_users_own_words_ask() {
+        assert!(reason(&button("Archive")).is_none());
+        always_ask(&["archive".into()]);
+        assert!(reason(&button("Archive all")).is_some());
+    }
+}

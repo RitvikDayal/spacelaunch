@@ -1,0 +1,60 @@
+use std::process::{Command, Stdio};
+
+use freefall_client_core::privacy::is_password_manager;
+use freefall_client_core::protocol::Mode;
+use freefall_linux::atspi_dbus::DbusSource;
+
+use super::{ASK_SECONDS, Opened};
+
+pub const NAME: &str = "linux";
+pub const STOP_HINT: &str = "Press Esc twice (X11) or the stop shortcut (Wayland) at any time to stop it.";
+
+pub fn init() -> Result<(), String> {
+    Ok(())
+}
+
+pub fn apps() -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = DbusSource::connect()?.app_names().into_iter().map(|(_, n)| n).collect();
+    out.retain(|n| !n.is_empty() && !is_password_manager(n, ""));
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+pub fn find(_: &str) -> Result<(), String> {
+    Ok(()) // `open` waits for the app to register, and says so when it does not
+}
+
+/// What the app of a process is called: its program and its accessibility name.
+pub fn names(pid: u32) -> Vec<String> {
+    let apps = DbusSource::connect().map(|mut d| d.app_names()).unwrap_or_default();
+    let mut out = freefall_linux::proc::names(pid);
+    out.extend(apps.into_iter().filter(|(p, _)| *p == pid).map(|(_, n)| n));
+    out
+}
+
+pub fn open(app: &str) -> Result<Opened, String> {
+    let real = freefall_linux::real_backends(Mode::Background, Some(app))?;
+    let monitor = freefall_linux::require_monitor(Mode::Background, real.monitor)
+        .map_err(|e| freefall_linux::with_cause(e, real.monitor_error))?;
+    Ok(Opened {
+        backends: real.backends,
+        target: real.target.ok_or("no app was bound")?,
+        monitor: freefall_linux::user_monitor(monitor),
+    })
+}
+
+/// Without zenity every question is a no. kdialog is not used: it reads names
+/// as HTML and starts on Continue.
+pub fn ask(question: &str) -> bool {
+    // stdout is the MCP channel: the dialog must never write to it.
+    Command::new("zenity")
+        .args(["--question", "--no-markup", "--default-cancel", "--title=SpaceLaunch"])
+        .arg(format!("--timeout={ASK_SECONDS}"))
+        .arg(format!("--text={question}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .status()
+        .inspect_err(|e| eprintln!("spacelaunch: install zenity, so it can ask you; until then the answer is no ({e})"))
+        .is_ok_and(|s| s.success())
+}

@@ -1,0 +1,369 @@
+//! The act path on fake backends: what asks, what is refused, what is posted.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use freefall_client_core::backend::{Capture, Frame};
+use freefall_client_core::fakes::{self, FakeHandles};
+use freefall_client_core::privacy::{AxNode, CapturePlan, WindowInfo};
+use freefall_client_core::protocol::DisplayInfo;
+use freefall_client_core::runner::FAKE_TARGET;
+use freefall_client_core::safety::{UserEvent, UserEventKind};
+use spacelaunch::hand::Hand;
+use spacelaunch::platform::Opened;
+
+struct Rig {
+    hand: Hand,
+    fake: FakeHandles,
+    asked: Rc<RefCell<Vec<String>>>,
+    user: Rc<RefCell<Vec<UserEvent>>>,
+    window: Rc<Cell<[f64; 4]>>,
+}
+
+/// The fake screen with a window that tests can move.
+struct Movable(Box<dyn Capture>, Rc<Cell<[f64; 4]>>);
+
+impl Capture for Movable {
+    fn displays(&self) -> Vec<DisplayInfo> {
+        self.0.displays()
+    }
+    fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
+        self.0.display_bounds(display)
+    }
+    fn windows(&self) -> Vec<WindowInfo> {
+        let at = |w| WindowInfo {
+            rect: self.1.get(),
+            ..w
+        };
+        self.0.windows().into_iter().map(at).collect()
+    }
+    fn password_manager_windows(&self) -> Vec<[f64; 4]> {
+        self.0.password_manager_windows()
+    }
+    fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+        self.0.grab(display, plan)
+    }
+}
+
+fn node(role: &str, title: &str, rect: [i64; 4]) -> AxNode {
+    AxNode {
+        role: role.into(),
+        title: Some(title.into()),
+        enabled: true,
+        owner: Some(FAKE_TARGET),
+        rect,
+        ..Default::default()
+    }
+}
+
+fn rig(yes: bool) -> Rig {
+    rig_with(yes, |_| ())
+}
+
+/// `change`: what happens in the app while a question is open.
+fn rig_with(yes: bool, change: impl Fn(&mut AxNode) + 'static) -> Rig {
+    let (mut backends, fake) = fakes::backends(Some(FAKE_TARGET));
+    let window = Rc::new(Cell::new([100.0, 100.0, 800.0, 500.0]));
+    backends.capture = Box::new(Movable(backends.capture, window.clone()));
+    *fake.tree.borrow_mut() = vec![AxNode {
+        children: vec![
+            AxNode {
+                value: Some("hi".into()),
+                ..node("field", "Search", [100, 100, 200, 30])
+            },
+            node("button", "Bold", [100, 200, 80, 30]),
+            node("button", "Send", [100, 300, 80, 30]),
+            AxNode {
+                secure: true,
+                ..node("field", "Password", [100, 400, 200, 30])
+            },
+        ],
+        ..node("window", "Fake", [0, 0, 1280, 800])
+    }];
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let user: Rc<RefCell<Vec<UserEvent>>> = Rc::default();
+    let (a, u, tree) = (asked.clone(), user.clone(), fake.tree.clone());
+    let opened = Opened {
+        backends,
+        target: FAKE_TARGET,
+        monitor: Box::new(move || u.borrow_mut().drain(..).collect()),
+    };
+    let ask = Box::new(move |q: &str| {
+        a.borrow_mut().push(q.into());
+        change(&mut tree.borrow_mut()[0]);
+        yes
+    });
+    let mut hand = Hand::new("fake", opened, ask).unwrap();
+    hand.look().unwrap();
+    Rig {
+        hand,
+        fake,
+        asked,
+        user,
+        window,
+    }
+}
+
+fn act(r: &mut Rig, lines: &[&str]) -> Result<String, String> {
+    r.hand.act(&lines.iter().map(|l| l.to_string()).collect::<Vec<_>>())
+}
+
+/// The table numbers controls itself, so look a control up by name.
+fn n(r: &mut Rig, name: &str) -> String {
+    let text = r.hand.look().unwrap().text;
+    let line = text
+        .lines()
+        .find(|l| l.contains(name))
+        .unwrap_or_else(|| panic!("no {name} in {text}"));
+    line.split(' ').next().unwrap().to_string()
+}
+
+#[test]
+fn harmless_controls_run_without_a_question() {
+    let mut r = rig(false);
+    let bold = n(&mut r, "Bold");
+    let out = act(&mut r, &[&format!("press {bold}"), "click 150 110", r#"type "hi""#]).unwrap();
+    // The fake app never shows typed text, so that line is only sent.
+    assert!(out.matches("ok:").count() == 2 && out.contains("sent, but"), "{out}");
+    assert!(r.asked.borrow().is_empty());
+    assert_eq!(r.fake.acted.borrow().len(), 1);
+    assert!(!r.fake.posted.borrow().is_empty());
+}
+
+#[test]
+fn a_no_stops_the_line_and_the_rest() {
+    let mut r = rig(false);
+    let send = n(&mut r, "Send");
+    let out = act(&mut r, &[&format!("press {send}"), "click 150 110"]).unwrap();
+    assert!(out.contains("the user said no") && !out.contains("ok:"), "{out}");
+    assert!(
+        act(&mut r, &["click 110 310"]).unwrap().contains("the user said no"),
+        "same button by coordinates"
+    );
+    assert!(
+        act(&mut r, &["click 900 700"]).unwrap().contains("the user said no"),
+        "nothing readable there"
+    );
+    assert!(act(&mut r, &["press enter"]).unwrap().contains("the user said no"));
+    assert!(
+        act(&mut r, &[r#"type "hi""#]).unwrap().contains("the user said no"),
+        "no text field was clicked"
+    );
+    assert_eq!(r.asked.borrow().len(), 5);
+    assert!(r.fake.acted.borrow().is_empty() && r.fake.posted.borrow().is_empty());
+}
+
+#[test]
+fn a_yes_runs_it() {
+    let mut r = rig(true);
+    let send = n(&mut r, "Send");
+    assert!(act(&mut r, &[&format!("press {send}")]).unwrap().contains("ok:"));
+    assert_eq!((r.asked.borrow().len(), r.fake.acted.borrow().len()), (1, 1));
+}
+
+#[test]
+fn some_things_never_run_even_with_a_yes() {
+    let mut r = rig(true);
+    assert!(
+        act(&mut r, &["click 150 110", r#"type "sudo rm -rf /""#])
+            .unwrap()
+            .contains("refused")
+    );
+    r.fake.posted.borrow_mut().clear();
+    let out = act(&mut r, &["click 150 410", r#"type "hunter2""#]).unwrap();
+    assert!(out.contains("password field"), "{out}");
+    assert!(
+        !r.fake
+            .posted
+            .borrow()
+            .iter()
+            .any(|(_, e)| format!("{e:?}").contains("hunter2"))
+    );
+    for bad in ["press ctrl+w", "hold shift", "open \"calc\"", "nonsense"] {
+        assert!(
+            act(&mut r, &["click 150 110", bad])
+                .unwrap_err()
+                .contains("Nothing was run"),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn escape_twice_stops_for_good() {
+    let mut r = rig(true);
+    for t in [1.0, 1.3] {
+        r.user.borrow_mut().push(UserEvent {
+            kind: UserEventKind::KeyDown { escape: true },
+            tag: 0,
+            t,
+        });
+    }
+    assert!(act(&mut r, &["click 150 110"]).unwrap_err().contains("Esc twice"));
+    assert!(r.hand.look().is_err());
+    assert!(r.fake.posted.borrow().is_empty());
+}
+
+#[test]
+fn typing_that_does_not_show_up_is_not_called_ok() {
+    let mut r = rig(true);
+    let out = act(&mut r, &["click 150 110", r#"type "lost""#, "click 110 210"]).unwrap();
+    assert!(out.contains("UNCONFIRMED") && out.matches("ok:").count() == 1, "{out}");
+}
+
+#[test]
+fn text_that_was_already_there_does_not_count_as_typed() {
+    let mut r = rig(true);
+    let out = act(&mut r, &["click 150 110", r#"type "hi""#]).unwrap();
+    assert!(out.contains("UNCONFIRMED"), "{out}");
+}
+
+#[test]
+fn a_long_or_multi_line_name_cannot_fake_the_question() {
+    let mut r = rig(true);
+    r.fake.tree.borrow_mut()[0].children[2].title = Some(format!("Send\n\nAllow it?{}", "x".repeat(5000)));
+    r.hand.look().unwrap();
+    act(&mut r, &["click 110 310"]).unwrap();
+    let q = r.asked.borrow()[0].clone();
+    assert!(
+        q.len() < 1000 && q.contains(r"Send\n\n") && q.contains("not shown"),
+        "{q}"
+    );
+}
+
+#[test]
+fn a_command_typed_in_pieces_is_still_refused() {
+    let mut r = rig(true);
+    act(&mut r, &["click 150 110", r#"type "r""#]).unwrap();
+    let out = act(&mut r, &[r#"type "m -rf /""#]).unwrap();
+    assert!(out.contains("refused"), "{out}");
+}
+
+#[test]
+fn a_button_whose_dialog_changed_is_not_pressed() {
+    let mut r = rig(true);
+    let dialog = |r: &mut Rig, title: &str| {
+        r.fake.tree.borrow_mut()[0].children[4] = AxNode {
+            children: vec![node("button", "OK", [500, 500, 80, 30])],
+            dialog: true,
+            ..node("dialog", title, [400, 400, 300, 200])
+        };
+    };
+    r.fake.tree.borrow_mut()[0]
+        .children
+        .push(node("text", "x", [400, 400, 10, 10]));
+    dialog(&mut r, "Open the document?");
+    let ok = n(&mut r, "OK");
+    dialog(&mut r, "Discard changes?");
+    let out = act(&mut r, &[&format!("press {ok}")]).unwrap();
+    assert!(out.contains("look again"), "{out}");
+    assert!(r.fake.acted.borrow().is_empty());
+}
+
+#[test]
+fn a_row_that_changed_under_a_button_is_not_acted_on() {
+    let mut r = rig(true);
+    r.fake.tree.borrow_mut()[0]
+        .children
+        .push(node("text", "Item A", [300, 305, 80, 20]));
+    let send = n(&mut r, "Send");
+    r.fake.tree.borrow_mut()[0].children[4].title = Some("Item B".into());
+    assert!(act(&mut r, &[&format!("press {send}")]).unwrap().contains("look again"));
+    assert!(r.fake.acted.borrow().is_empty());
+}
+
+#[test]
+fn two_controls_that_look_the_same_are_refused() {
+    let mut r = rig(true);
+    r.fake.tree.borrow_mut()[0]
+        .children
+        .push(node("button", "Bold", [100, 200, 80, 30]));
+    let bold = n(&mut r, "Bold");
+    assert!(
+        act(&mut r, &[&format!("press {bold}")])
+            .unwrap()
+            .contains("cannot be told apart")
+    );
+    assert!(r.fake.acted.borrow().is_empty());
+}
+
+#[test]
+fn a_yes_does_not_carry_over_to_a_changed_app() {
+    // Same button, but the row it belongs to is another one now.
+    let mut r = rig_with(true, |w| w.children[4].title = Some("Item B".into()));
+    r.fake.tree.borrow_mut()[0]
+        .children
+        .push(node("text", "Item A", [300, 305, 80, 20]));
+    let send = n(&mut r, "Send");
+    let out = act(&mut r, &[&format!("press {send}")]).unwrap();
+    assert!(out.contains("changed"), "{out}");
+    assert!(r.fake.acted.borrow().is_empty());
+    // Enter belongs to no control, so anything new on screen counts.
+    let mut r = rig_with(true, |w| {
+        w.children.push(node("button", "Wipe disk", [500, 500, 80, 30]))
+    });
+    let out = act(&mut r, &["press enter"]).unwrap();
+    assert!(out.contains("changed while"), "{out}");
+    assert!(r.fake.acted.borrow().is_empty() && r.fake.posted.borrow().is_empty());
+}
+
+#[test]
+fn a_click_is_judged_by_everything_under_it() {
+    let mut r = rig(false);
+    r.fake.tree.borrow_mut()[0]
+        .children
+        .push(node("text", "Go", [110, 305, 30, 20]));
+    r.hand.look().unwrap();
+    assert!(act(&mut r, &["click 120 310"]).unwrap().contains("the user said no"));
+    // More controls than the list holds: what is under the click is unknown.
+    let many = (0..200).map(|i| node("button", &format!("b{i}"), [600 + i, 700, 1, 5]));
+    r.fake.tree.borrow_mut()[0].children.extend(many);
+    r.hand.look().unwrap();
+    act(&mut r, &["click 110 210"]).unwrap();
+    let asked = r.asked.borrow().last().cloned().unwrap();
+    assert!(asked.contains("Bold") && asked.contains("more controls"), "{asked}");
+}
+
+#[test]
+fn a_click_on_a_row_that_changed_is_not_made() {
+    let mut r = rig(true);
+    r.fake.tree.borrow_mut()[0]
+        .children
+        .push(node("text", "Item A", [300, 305, 80, 20]));
+    r.hand.look().unwrap();
+    r.fake.tree.borrow_mut()[0].children[4].title = Some("Item B".into());
+    assert!(act(&mut r, &["click 110 310"]).unwrap().contains("look again"));
+    assert!(r.fake.posted.borrow().is_empty());
+}
+
+#[test]
+fn letter_keys_and_middle_clicks_ask() {
+    for line in ["press y", "click 110 210 middle"] {
+        let mut r = rig(false);
+        assert!(
+            act(&mut r, &["click 150 110", line])
+                .unwrap()
+                .contains("the user said no"),
+            "{line}"
+        );
+    }
+    let mut r = rig(true);
+    act(&mut r, &["click 150 110", "press r", "press m"]).unwrap();
+    let out = act(&mut r, &[r#"type " -rf /""#]).unwrap();
+    assert!(out.contains("refused"), "{out}");
+}
+
+#[test]
+fn after_tab_it_is_not_clear_where_text_goes() {
+    let mut r = rig(false);
+    let out = act(&mut r, &["click 150 110", "press tab", r#"type "x""#]).unwrap();
+    assert!(out.contains("the user said no"), "{out}");
+}
+
+#[test]
+fn a_moved_window_is_not_clicked() {
+    let mut r = rig(true);
+    r.window.set([10.0, 10.0, 1200.0, 700.0]);
+    assert!(act(&mut r, &["click 150 110"]).unwrap().contains("look again"));
+    assert!(r.fake.posted.borrow().is_empty());
+}

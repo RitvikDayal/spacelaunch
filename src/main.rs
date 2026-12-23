@@ -1,0 +1,85 @@
+use std::process::exit;
+
+use spacelaunch::agent::{self, Model};
+use spacelaunch::config::{self, Agent};
+use spacelaunch::{mcp, platform, risk};
+
+const USAGE: &str = "usage:
+  spacelaunch \"use gemini to prepare notes on X\"        start the AI you name with your request
+  spacelaunch [--text]                                   tools for an AI app (MCP over stdio)
+  spacelaunch run --model NAME [--url URL] [--text] TASK  use a model directly
+
+--url   the model server's chat API; default http://127.0.0.1:11434/v1 (Ollama).
+        llama.cpp: http://127.0.0.1:8080/v1
+--text  no screenshots, for models that only read text
+run reads an API key, when the server needs one, from SPACELAUNCH_API_KEY.
+Settings: see the README.";
+
+fn usage() -> ! {
+    eprintln!("{USAGE}");
+    exit(2)
+}
+
+fn or_fail<T>(r: Result<T, String>) -> T {
+    r.unwrap_or_else(|e| {
+        eprintln!("spacelaunch: {e}");
+        exit(1)
+    })
+}
+
+fn main() {
+    let settings = or_fail(config::load());
+    risk::always_ask(&settings.always_ask);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let answer = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] | ["--text"] => {
+            or_fail(platform::init());
+            let (input, output) = (std::io::stdin().lock(), std::io::stdout().lock());
+            return or_fail(mcp::serve(input, output, args.is_empty(), settings.never_apps).map_err(|e| e.to_string()));
+        }
+        ["run", ref rest @ ..] => {
+            let (mut images, mut name, mut task) = (true, None, None);
+            let mut url = "http://127.0.0.1:11434/v1";
+            let mut rest = rest.iter();
+            while let Some(a) = rest.next() {
+                match *a {
+                    "--text" => images = false,
+                    "--model" => name = rest.next(),
+                    "--url" => url = rest.next().unwrap_or_else(|| usage()),
+                    a if task.is_none() && !a.starts_with("--") => task = Some(a),
+                    _ => usage(),
+                }
+            }
+            let (Some(name), Some(task)) = (name, task) else {
+                usage()
+            };
+            let key = std::env::var("SPACELAUNCH_API_KEY")
+                .ok()
+                .filter(|k| !k.trim().is_empty());
+            or_fail(platform::init());
+            agent::start(
+                task,
+                images,
+                &Model {
+                    url: url.into(),
+                    name: name.to_string(),
+                    key,
+                },
+                settings.never_apps,
+            )
+        }
+        [request] if request.contains(' ') => {
+            let (name, chosen) = or_fail(settings.pick(request));
+            eprintln!("starting {name}");
+            match chosen {
+                Agent::App(run) => exit(or_fail(config::open(&run, request)).code().unwrap_or(1)),
+                Agent::Model { model, images } => {
+                    or_fail(platform::init());
+                    agent::start(request, images, &model, settings.never_apps.clone())
+                }
+            }
+        }
+        _ => usage(),
+    };
+    println!("{}", or_fail(answer));
+}

@@ -1,0 +1,226 @@
+//! `spacelaunch run`: gives a model the tools directly, over the chat API that
+//! Ollama, llama.cpp, LM Studio, DeepSeek, xAI and OpenAI all speak. The model
+//! gets these tools and nothing else: no shell and no files.
+
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::mcp::{INSTRUCTIONS, call, tools};
+
+const MAX_STEPS: usize = 40;
+/// Old screens are cut to this, so a small context window lasts.
+const OLD_RESULT: usize = 300;
+
+pub struct Model {
+    pub url: String,
+    pub name: String,
+    pub key: Option<String>,
+}
+
+/// Screens go to this address, so plain http is only for this computer.
+fn check_url(url: &str) -> Result<bool, String> {
+    let uri: ureq::http::Uri = url.parse().map_err(|_| format!("{url:?} is not a web address"))?;
+    let host = uri.host().unwrap_or_default();
+    let local = matches!(host, "127.0.0.1" | "localhost" | "[::1]");
+    match uri.scheme_str() {
+        Some("https") => Ok(local),
+        Some("http") if local => Ok(true),
+        _ => Err("use https, or http on this computer only: screenshots are sent there".into()),
+    }
+}
+
+/// One request to the model; returns its message.
+pub fn chat(model: &Model) -> Result<impl FnMut(&Value) -> Result<Value, String>, String> {
+    let local = check_url(&model.url)?;
+    // A local model can take minutes for its first answer.
+    let mut config = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(600)))
+        .max_redirects(0)
+        .http_status_as_error(false);
+    if local {
+        config = config.proxy(None);
+    }
+    let agent: ureq::Agent = config.build().into();
+    let url = format!("{}/chat/completions", model.url.trim_end_matches('/'));
+    let auth = model.key.as_ref().map(|k| format!("Bearer {}", k.trim()));
+    let name = model.name.clone();
+    Ok(move |messages: &Value| {
+        let functions: Vec<Value> = tools()
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|t| {
+                json!({ "type": "function", "function": {
+                "name": t["name"], "description": t["description"], "parameters": t["inputSchema"] } })
+            })
+            .collect();
+        let body = json!({ "model": name, "messages": messages, "tools": functions });
+        let mut request = agent.post(&url).header("content-type", "application/json");
+        if let Some(auth) = &auth {
+            request = request.header("authorization", auth);
+        }
+        let mut reply = request
+            .send(body.to_string())
+            .map_err(|e| format!("cannot reach the model at {url}: {e}"))?;
+        let text = reply
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| format!("the model's answer was cut off: {e}"))?;
+        if !reply.status().is_success() {
+            let short: String = text.chars().take(400).collect();
+            return Err(format!("the model server said {}: {short}", reply.status()));
+        }
+        let v: Value = serde_json::from_str(&text).map_err(|e| format!("the model server did not send JSON: {e}"))?;
+        // A cut-off answer can hold half an action.
+        if v["choices"][0]["finish_reason"] == "length" {
+            return Err("the model ran out of room; give it a larger context".into());
+        }
+        match &v["choices"][0]["message"] {
+            Value::Null => Err("the model server sent no message".into()),
+            m => Ok(m.clone()),
+        }
+    })
+}
+
+/// Drop old screenshots and shorten old control lists.
+fn forget(messages: &mut Vec<Value>) {
+    messages.retain(|m| !(m["role"] == "user" && m["content"].is_array()));
+    for m in messages.iter_mut().filter(|m| m["role"] == "tool") {
+        let old = m["content"].as_str().unwrap_or_default();
+        if old.chars().count() > OLD_RESULT {
+            m["content"] = json!(format!(
+                "{}… (old screen, left out)",
+                old.chars().take(OLD_RESULT).collect::<String>()
+            ));
+        }
+    }
+}
+
+/// Let the model work until it answers without using a tool.
+pub fn run(
+    task: &str,
+    images: bool,
+    mut chat: impl FnMut(&Value) -> Result<Value, String>,
+    mut tool: impl FnMut(&str, &Value) -> Result<Vec<Value>, String>,
+) -> Result<String, String> {
+    let mut messages = vec![
+        json!({ "role": "system", "content": INSTRUCTIONS }),
+        json!({ "role": "user", "content": task }),
+    ];
+    for _ in 0..MAX_STEPS {
+        let message = chat(&json!(messages))?;
+        let calls = message["tool_calls"].as_array().cloned().unwrap_or_default();
+        if calls.is_empty() {
+            return Ok(message["content"].as_str().unwrap_or_default().trim().to_string());
+        }
+        forget(&mut messages);
+        let mut said = json!({ "role": "assistant", "content": message["content"], "tool_calls": calls });
+        // DeepSeek refuses the next request without it.
+        if let Some(r) = message.get("reasoning_content") {
+            said["reasoning_content"] = r.clone();
+        }
+        messages.push(said);
+        let mut screen = None;
+        for c in &calls {
+            let name = c["function"]["name"].as_str().unwrap_or_default();
+            let raw = &c["function"]["arguments"];
+            // Most servers send the arguments as text, some as an object.
+            let args = raw.as_str().map_or_else(
+                || Ok(raw.clone()),
+                |s| serde_json::from_str(if s.is_empty() { "{}" } else { s }),
+            );
+            let result = match args {
+                Ok(args) => {
+                    eprintln!("> {name} {args}");
+                    tool(name, &args)
+                }
+                Err(e) => Err(format!("the arguments are not JSON: {e}")),
+            };
+            let parts = result.unwrap_or_else(|e| vec![json!({ "type": "text", "text": format!("error: {e}") })]);
+            let text: Vec<&str> = parts.iter().filter_map(|p| p["text"].as_str()).collect();
+            messages.push(json!({ "role": "tool", "tool_call_id": c["id"], "content": text.join("\n") }));
+            if let Some(p) = parts.iter().find(|p| p["type"] == "image") {
+                screen = p["data"].as_str().map(String::from);
+            }
+        }
+        if let Some(data) = screen.filter(|_| images) {
+            messages.push(json!({ "role": "user", "content": [
+                { "type": "text", "text": "The app now:" },
+                { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{data}") } } ] }));
+        }
+    }
+    Err(format!("stopped after {MAX_STEPS} steps"))
+}
+
+pub fn start(task: &str, images: bool, model: &Model, never: Vec<String>) -> Result<String, String> {
+    let mut session = crate::mcp::Session::new(never);
+    run(task, images, chat(model)?, |name, args| {
+        call(&mut session, images, name, args)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_http_is_only_for_this_computer() {
+        for ok in [
+            "http://127.0.0.1:11434/v1",
+            "http://localhost:8080/v1",
+            "https://api.deepseek.com",
+        ] {
+            assert!(check_url(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "http://192.168.1.5:11434/v1",
+            "http://127.0.0.1.evil.example/v1",
+            "http://127.0.0.1@evil.example/v1",
+            "ftp://x",
+            "x",
+        ] {
+            assert!(check_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn runs_tools_and_keeps_only_the_newest_screen() {
+        let mut turn = 0;
+        let mut sent = Vec::new();
+        let chat = |m: &Value| {
+            sent.push(m.clone());
+            turn += 1;
+            Ok(match turn {
+                1 => {
+                    json!({ "tool_calls": [{ "id": "a", "function": { "name": "attach", "arguments": "{\"app\":\"x\"}" } }] })
+                }
+                2 => {
+                    json!({ "tool_calls": [{ "id": "b", "function": { "name": "act", "arguments": { "lines": ["wait 1"] } } }] })
+                }
+                3 => json!({ "tool_calls": [{ "id": "c", "function": { "name": "act", "arguments": "{oops" } }] }),
+                _ => json!({ "content": " done " }),
+            })
+        };
+        let mut used = Vec::new();
+        let tool = |name: &str, args: &Value| {
+            used.push((name.to_string(), args.clone()));
+            Ok(vec![
+                json!({ "type": "text", "text": "y".repeat(900) }),
+                json!({ "type": "image", "data": "QQ==" }),
+            ])
+        };
+        assert_eq!(run("t", true, chat, tool).unwrap(), "done");
+        assert_eq!(
+            used,
+            [
+                ("attach".into(), json!({ "app": "x" })),
+                ("act".into(), json!({ "lines": ["wait 1"] }))
+            ]
+        );
+        let third = sent[2].to_string();
+        assert_eq!(third.matches("image_url\":{").count(), 1, "one screenshot");
+        assert_eq!(third.matches(&"y".repeat(900)).count(), 1, "one full control list");
+        assert!(sent[3].to_string().contains("not JSON"));
+    }
+}

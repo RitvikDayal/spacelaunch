@@ -1,0 +1,286 @@
+//! Settings, and which AI a request names ("use gemini to ...").
+
+use std::path::PathBuf;
+use std::process::{Command, ExitStatus};
+
+use regex::Regex;
+use serde_json::{Value, json};
+
+use crate::agent::Model;
+
+pub enum Agent {
+    /// The AI's own app, started in this terminal with the request.
+    App(Vec<String>),
+    /// A model that gets the tools directly.
+    Model { model: Model, images: bool },
+}
+
+pub struct Config {
+    default: String,
+    agents: Vec<(String, Value)>,
+    pub always_ask: Vec<String>,
+    pub never_apps: Vec<String>,
+}
+
+/// AIs that work without a settings file once their app or key is there.
+fn known() -> Value {
+    json!({
+        "claude": { "run": ["claude"] },
+        "chatgpt": { "run": ["codex"] },
+        "codex": { "run": ["codex"] },
+        "gemini": { "run": ["gemini", "-i"] },
+        "grok": { "run": ["grok", "-p"] },
+        "cursor": { "run": ["cursor-agent"] },
+        "deepseek": { "url": "https://api.deepseek.com", "model": "deepseek-flash", "key_env": "DEEPSEEK_API_KEY" },
+    })
+}
+
+pub fn path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("SPACELAUNCH_CONFIG") {
+        return Some(p.into());
+    }
+    let base = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+    };
+    Some(base?.join("spacelaunch").join("config.json"))
+}
+
+pub fn load() -> Result<Config, String> {
+    let Some(path) = path() else { return parse("{}") };
+    match std::fs::read_to_string(&path) {
+        Ok(text) => parse(&text).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => parse("{}"),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+fn words(v: &Value, key: &str) -> Result<Vec<String>, String> {
+    let bad = || format!("{key:?} must be a list of words");
+    let list = match v {
+        Value::Null => return Ok(Vec::new()),
+        v => v.as_array().ok_or_else(bad)?,
+    };
+    // An empty word would match everything.
+    list.iter()
+        .map(|w| {
+            w.as_str()
+                .filter(|w| !w.trim().is_empty())
+                .map(String::from)
+                .ok_or_else(bad)
+        })
+        .collect()
+}
+
+/// A misspelled setting is an error: a safety word that is silently ignored
+/// would be worse than not starting.
+fn parse(text: &str) -> Result<Config, String> {
+    let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
+    let known_keys = ["default", "agents", "always_ask", "never_apps"];
+    let top = v.as_object().ok_or("the settings must be an object")?;
+    if let Some(k) = top.keys().find(|k| !known_keys.contains(&k.as_str())) {
+        return Err(format!("unknown setting {k:?}; there is {}", known_keys.join(", ")));
+    }
+    let mut agents = known();
+    if let Some(mine) = v.get("agents") {
+        for (name, a) in mine.as_object().ok_or("\"agents\" must be an object")? {
+            agents[name.to_lowercase()] = a.clone();
+        }
+    }
+    let agents: Vec<(String, Value)> = agents
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    for (name, a) in &agents {
+        read_agent(a).map_err(|e| format!("agent {name:?}: {e}"))?;
+    }
+    let default = match &v["default"] {
+        Value::Null => "claude".into(),
+        d => d.as_str().ok_or("\"default\" must be text")?.to_lowercase(),
+    };
+    if !agents.iter().any(|(n, _)| *n == default) {
+        return Err(format!("\"default\" names {default:?}, which is not an agent"));
+    }
+    Ok(Config {
+        default,
+        agents,
+        always_ask: words(&v["always_ask"], "always_ask")?,
+        never_apps: words(&v["never_apps"], "never_apps")?,
+    })
+}
+
+fn read_agent(a: &Value) -> Result<Agent, String> {
+    let fields = a.as_object().ok_or("must be an object")?;
+    if let Some(k) = fields
+        .keys()
+        .find(|k| !["run", "url", "model", "key_env", "images"].contains(&k.as_str()))
+    {
+        return Err(format!("unknown setting {k:?}"));
+    }
+    let text = |k: &str| match &a[k] {
+        Value::Null => Ok(None),
+        v => v
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(|s| Some(s.to_string()))
+            .ok_or(format!("{k:?} must be text")),
+    };
+    if fields.contains_key("run") {
+        let run = words(&a["run"], "run")?;
+        return if run.is_empty() || fields.len() > 1 {
+            Err("\"run\" needs a command, and nothing else".into())
+        } else {
+            Ok(Agent::App(run))
+        };
+    }
+    let images = match &a["images"] {
+        Value::Null => true,
+        v => v.as_bool().ok_or("\"images\" must be true or false")?,
+    };
+    let key = text("key_env")?
+        .and_then(|k| std::env::var(k).ok())
+        .filter(|k| !k.trim().is_empty());
+    let model = Model {
+        url: text("url")?.ok_or("needs \"run\", or \"url\" and \"model\"")?,
+        name: text("model")?.ok_or("needs a \"model\"")?,
+        key,
+    };
+    Ok(Agent::Model { model, images })
+}
+
+impl Config {
+    /// The agent the request names, else the default. A name counts only after
+    /// a word like "use", so "notes on the Gemini program" does not pick one.
+    /// "use qwen-local" means qwen-local even when there is also a qwen.
+    pub fn pick(&self, request: &str) -> Result<(&str, Agent), String> {
+        let mut found: Option<(usize, &str)> = None;
+        for (name, _) in &self.agents {
+            let named = format!(
+                r"(?i)\b(?:use|using|ask|with|via|let|have|tell)\s+{}\b",
+                regex::escape(name)
+            );
+            if let Some(m) = Regex::new(&named).map_err(|e| e.to_string())?.find(request)
+                && found.is_none_or(|(at, n)| m.start() < at || m.start() == at && name.len() > n.len())
+            {
+                found = Some((m.start(), name.as_str()));
+            }
+        }
+        let name = found.map_or(self.default.as_str(), |(_, n)| n);
+        let (_, settings) = self.agents.iter().find(|(n, _)| n == name).ok_or("no such agent")?;
+        let agent = read_agent(settings)?;
+        if let (Agent::Model { model, .. }, Some(var)) = (&agent, settings["key_env"].as_str())
+            && model.key.is_none()
+        {
+            return Err(format!("{name} needs an API key in the environment variable {var}"));
+        }
+        Ok((name, agent))
+    }
+}
+
+/// The program on PATH, with the endings Windows needs. Never the current
+/// folder, where a downloaded project could plant one.
+fn find_program(name: &str) -> Option<PathBuf> {
+    let endings: &[&str] = if cfg!(windows) {
+        &[".exe", ".cmd", ".bat"]
+    } else {
+        &[""]
+    };
+    let given = PathBuf::from(name);
+    if given.is_absolute() {
+        return given.is_file().then_some(given);
+    }
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths)
+        .filter(|d| d.is_absolute())
+        .flat_map(|d| endings.iter().map(move |e| d.join(format!("{name}{e}"))))
+        .find(|p| p.is_file())
+}
+
+/// Start the AI's own app here, with the request as its first message.
+pub fn open(run: &[String], request: &str) -> Result<ExitStatus, String> {
+    // A request that looks like an option could change how the app runs.
+    if request.trim_start().starts_with('-') {
+        return Err("the request cannot start with a dash".into());
+    }
+    let (program, args) = run.split_first().ok_or("no command")?;
+    let found = find_program(program).ok_or_else(|| format!("{program} is not installed"))?;
+    Command::new(found)
+        // cmd.exe, which runs .cmd files, looks in the current folder first.
+        .env("NoDefaultCurrentDirectoryInExePath", "1")
+        .args(args)
+        .arg(request)
+        .status()
+        .map_err(|e| format!("{program}: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_request_picks_the_agent() {
+        let c =
+            parse(r#"{"agents":{"local":{"url":"http://127.0.0.1:11434/v1","model":"m","images":false}}}"#).unwrap();
+        for (request, name) in [
+            ("USe gemini to prepare notes on a topic X", "gemini"),
+            (
+                "use claude to research and build the clone of XYZ application",
+                "claude",
+            ),
+            ("Can you check with GROK what was the last session it completed", "grok"),
+            ("ask local to use claude's notes", "local"),
+            ("write notes on the Gemini program", "claude"),
+            ("use claudette", "claude"),
+        ] {
+            assert_eq!(c.pick(request).unwrap().0, name, "{request}");
+        }
+        // Without its key an agent says what is missing.
+        match c.pick("Can you use deepseek for texting things on slack") {
+            Ok((name, _)) => assert_eq!(name, "deepseek"),
+            Err(e) => assert!(e.contains("DEEPSEEK_API_KEY"), "{e}"),
+        }
+        assert!(matches!(
+            c.pick("use local").unwrap().1,
+            Agent::Model { images: false, .. }
+        ));
+    }
+
+    #[test]
+    fn the_longer_name_wins() {
+        let c = parse(r#"{"agents":{"qwen":{"run":["x"]},"qwen-local":{"run":["x"]}}}"#).unwrap();
+        assert_eq!(c.pick("use qwen-local to read this").unwrap().0, "qwen-local");
+        assert_eq!(c.pick("use qwen to read this").unwrap().0, "qwen");
+    }
+
+    #[test]
+    fn a_wrong_setting_is_an_error() {
+        for bad in [
+            r#"{"alway_ask":["x"]}"#,
+            r#"{"always_ask":"x"}"#,
+            r#"{"never_apps":[""]}"#,
+            r#"{"default":"nobody"}"#,
+            r#"{"agents":{"a":{"run":[]}}}"#,
+            r#"{"agents":{"a":{"url":"http://x"}}}"#,
+            r#"{"agents":{"a":{"run":["x"],"key":"sk-1"}}}"#,
+            r#"{"default":5}"#,
+            r#"{"agents":{"a":{"url":"http://x","model":"m","key_env":5}}}"#,
+            "[]",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_request_cannot_be_an_option() {
+        assert!(
+            open(&["claude".into()], " --dangerously-skip-permissions")
+                .unwrap_err()
+                .contains("dash")
+        );
+    }
+}

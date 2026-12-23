@@ -1,0 +1,28 @@
+//! What differs per system: finding an app, its backends, and asking the user.
+
+use freefall_client_core::backend::Backends;
+use freefall_client_core::privacy::TargetBinding;
+use freefall_client_core::session::UserMonitor;
+
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod os;
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
+mod os;
+#[cfg(not(any(windows, target_os = "linux")))]
+#[path = "unsupported.rs"]
+mod os;
+
+pub use os::{NAME, STOP_HINT, apps, ask, find, init, names, open};
+
+/// No answer is a no. Codex drops a tool call after 60 seconds, and a late
+/// yes must not act after that.
+pub const ASK_SECONDS: u64 = 40;
+
+pub struct Opened {
+    pub backends: Backends,
+    pub target: TargetBinding,
+    /// Reports the user's own input, so Esc twice can stop everything.
+    pub monitor: UserMonitor,
+}
