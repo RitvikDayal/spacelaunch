@@ -155,7 +155,19 @@ pub fn run(
     })
 }
 
-/// Why an `act` did not do all it was told.
+/// What goes with a screenshot. It is a message of its own, which some models
+/// take for a new request, so it says what they are still doing.
+fn now(messages: &[Value]) -> String {
+    let asked = requests(messages).pop().and_then(|i| messages[i]["content"].as_str());
+    let asked = asked.map(|a| said_in(a).map_or(a, |(_, said, _)| said));
+    format!(
+        "The app now. The request was: {:?}. If it is not done yet, send the next lines with `act`, \
+         other ones if the last failed. If it is done, say so.",
+        asked.unwrap_or_default()
+    )
+}
+
+/// Why a tool did not do all it was told.
 fn failure(result: &Result<Vec<Value>, String>) -> Option<String> {
     let parts = match result {
         Ok(parts) => parts,
@@ -188,7 +200,6 @@ fn work(
             let args = reply.whole_arguments(i)?.unwrap_or_default();
             eprintln!("> {name} {args}");
             let this = json!([name, args]);
-            let is_act = name == "act";
             last = if last.0 == this { (this, last.1 + 1) } else { (this, 1) };
             results.push(match written {
                 Ok(Written::Ran(done, false)) => done,
@@ -202,7 +213,7 @@ fn work(
                 Ok(Written::Whole(args)) => tool(Use::Tool(&name, &args)),
                 Err(e) => Err(e),
             });
-            if let Some(result) = results.last().filter(|_| is_act) {
+            if let Some(result) = results.last() {
                 let repeated = last.1 > 2;
                 match failure(result) {
                     Some(e) if !repeated => (why, failed) = (Some(e), failed + 1),
@@ -230,7 +241,7 @@ fn work(
         }
         if let Some(data) = screen.filter(|_| images) {
             messages.push(json!({ "role": "user", "content": [
-                { "type": "text", "text": "The app now:" },
+                { "type": "text", "text": now(messages) },
                 { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{data}") } } ] }));
         }
         if failed >= MAX_FAILED {
@@ -405,6 +416,30 @@ mod tests {
     }
 
     #[test]
+    fn a_screenshot_comes_with_the_request() {
+        let mut messages =
+            vec![json!({ "role": "user", "content": "App in front: x\nThe user said: scroll to the end\n" })];
+        let mut calls = 0;
+        let answer = run(
+            &mut messages,
+            true,
+            |_| {
+                calls += 1;
+                match calls {
+                    1 => {
+                        says(json!({ "tool_calls": [{ "id": "1", "function": { "name": "look", "arguments": {} } }] }))
+                    }
+                    _ => says(json!({ "content": "done" })),
+                }
+            },
+            |_| Ok(vec![json!({ "type": "image", "data": "AA==" })]),
+        );
+        assert_eq!(answer.unwrap(), "done");
+        let text = messages[3]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("\"scroll to the end\""), "{text}");
+    }
+
+    #[test]
     fn after_a_few_failures_it_asks_the_user() {
         let mut n = 0;
         let mut messages = vec![];
@@ -428,6 +463,21 @@ mod tests {
             (n, messages.last().unwrap()["role"].as_str()),
             (MAX_FAILED, Some("assistant"))
         );
+    }
+
+    #[test]
+    fn other_tools_cannot_fail_forever() {
+        let mut n = 0;
+        let answer = run(
+            &mut vec![],
+            false,
+            |_| {
+                n += 1;
+                says(json!({ "tool_calls": [{ "id": "1", "function": { "name": "learn", "arguments": { "n": n } } }] }))
+            },
+            |_| Err("no".into()),
+        );
+        assert_eq!((answer.unwrap().contains("no"), n), (true, MAX_FAILED));
     }
 
     #[test]
