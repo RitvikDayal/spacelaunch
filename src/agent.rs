@@ -2,6 +2,7 @@
 //! Ollama, llama.cpp, LM Studio, DeepSeek, xAI and OpenAI all speak. The model
 //! gets these tools and nothing else: no shell and no files.
 
+use std::cell::Cell;
 use std::io::{BufRead, BufReader, Write};
 use std::time::Duration;
 
@@ -9,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::mcp::{INSTRUCTIONS, Session, act_as_written, call, tools};
 use crate::reply::{Reply, Written};
+use crate::responses;
 use crate::skills::computer_use;
 
 /// How the orb says which app the user is in.
@@ -46,14 +48,45 @@ pub fn check_url(url: &str) -> Result<bool, String> {
     }
 }
 
+/// False for models that by their name only speak, listen, draw or compare.
+pub fn can_chat(name: &str) -> bool {
+    const OTHER: [&str; 10] = [
+        "live",
+        "realtime",
+        "audio",
+        "transcribe",
+        "tts",
+        "whisper",
+        "image",
+        "embedding",
+        "moderation",
+        "sora",
+    ];
+    !name.split(['-', '/', '_']).any(|part| OTHER.contains(&part)) && !name.contains("dall-e")
+}
+
 /// What a server said about a failed request. Some repeat part of the key.
 pub fn why_refused(status: u16, text: &str) -> String {
     let about_key = text.to_lowercase().contains("api key") || text.contains("api_key");
     if matches!(status, 401 | 403) || status == 400 && about_key {
         return "The key was not accepted. Check it on the provider's page, then save it again in Settings.".into();
     }
+    if text.contains("reasoning_effort") || text.contains("not a chat model") {
+        return "This model does not work with SpaceLaunch. Pick another one in Settings.".into();
+    }
     let short: String = text.chars().take(400).collect();
     format!("the model server said {status}: {short}")
+}
+
+/// The messages with every picture taken out, for models that only read.
+fn without_pictures(messages: &Value) -> Value {
+    let mut all = messages.clone();
+    for m in all.as_array_mut().into_iter().flatten() {
+        if let Some(parts) = m["content"].as_array_mut() {
+            parts.retain(|p| p["type"] != "image_url");
+        }
+    }
+    all
 }
 
 /// The models a server offers, newest first. Also tells whether the key works.
@@ -67,23 +100,43 @@ pub fn models(url: &str, key: Option<&str>) -> Result<Vec<String>, String> {
         config = config.proxy(None);
     }
     let agent: ureq::Agent = config.build().into();
-    let mut request = agent.get(format!("{}/models", url.trim_end_matches('/')));
-    if let Some(k) = key {
-        request = request.header("authorization", format!("Bearer {}", k.trim()));
+    let get = |what: &str| {
+        let mut request = agent.get(format!("{}/{what}", url.trim_end_matches('/')));
+        if let Some(k) = key {
+            request = match url.starts_with("https://api.anthropic.com/") {
+                // Its list does not follow the others, only its chat does.
+                true => request
+                    .header("x-api-key", k.trim())
+                    .header("anthropic-version", "2023-06-01"),
+                false => request.header("authorization", format!("Bearer {}", k.trim())),
+            };
+        }
+        let mut reply = request.call().map_err(|e| match local {
+            true => "Not running. Start it, then look again.".to_string(),
+            false => format!("Could not reach the server: {e}"),
+        })?;
+        let text = reply.body_mut().read_to_string().map_err(|e| e.to_string())?;
+        match reply.status().is_success() {
+            true => Ok(text),
+            false => Err(why_refused(reply.status().as_u16(), &text)),
+        }
+    };
+    if url.starts_with("https://openrouter.ai/") {
+        // It lists its models to anyone, so that does not test the key.
+        get("key")?;
     }
-    let mut reply = request.call().map_err(|e| match local {
-        true => "Not running. Start it, then look again.".to_string(),
-        false => format!("Could not reach the server: {e}"),
-    })?;
-    let text = reply.body_mut().read_to_string().map_err(|e| e.to_string())?;
-    if !reply.status().is_success() {
-        return Err(why_refused(reply.status().as_u16(), &text));
-    }
+    let text = get("models")?;
     let v: Value = serde_json::from_str(&text).map_err(|_| "The server did not send a list of models.")?;
     let mut found: Vec<(i64, String)> = v["data"]
         .as_array()
         .ok_or("The server did not send a list of models.")?
         .iter()
+        // Some servers say what each model takes, and without tools it cannot act.
+        .filter(|m| {
+            m["supported_parameters"]
+                .as_array()
+                .is_none_or(|p| p.contains(&json!("tools")))
+        })
         .filter_map(|m| Some((m["created"].as_i64().unwrap_or(0), m["id"].as_str()?.to_string())))
         .collect();
     found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -93,7 +146,12 @@ pub fn models(url: &str, key: Option<&str>) -> Result<Vec<String>, String> {
 const RETRY: Duration = Duration::from_secs(1);
 
 /// One request to the model; returns its answer, which may still be coming.
-pub fn chat(model: &Model) -> Result<impl FnMut(&Value) -> Result<Reply, String>, String> {
+/// `images` turns false when the model refuses pictures, so it may not click by
+/// coordinates it never saw.
+pub fn chat<'a>(
+    model: &Model,
+    images: &'a Cell<bool>,
+) -> Result<impl FnMut(&Value) -> Result<Reply, String> + use<'a>, String> {
     let local = check_url(&model.url)?;
     // A local model can take minutes for its first answer.
     let mut config = ureq::Agent::config_builder()
@@ -104,10 +162,15 @@ pub fn chat(model: &Model) -> Result<impl FnMut(&Value) -> Result<Reply, String>
         config = config.proxy(None);
     }
     let agent: ureq::Agent = config.build().into();
-    let url = format!("{}/chat/completions", model.url.trim_end_matches('/'));
+    let ours = responses::speaks(&model.url);
+    let way = if ours { "responses" } else { "chat/completions" };
+    let url = format!("{}/{way}", model.url.trim_end_matches('/'));
     let auth = model.key.as_ref().map(|k| format!("Bearer {}", k.trim()));
     let (name, think) = (model.name.clone(), model.think);
+    // Some models only take tools when told not to reason, others do not know the word.
+    let mut no_effort = false;
     Ok(move |messages: &Value| {
+        let mut messages = std::borrow::Cow::Borrowed(messages);
         let functions: Vec<Value> = tools()
             .as_array()
             .into_iter()
@@ -117,57 +180,84 @@ pub fn chat(model: &Model) -> Result<impl FnMut(&Value) -> Result<Reply, String>
                 "name": t["name"], "description": t["description"], "parameters": t["inputSchema"] } })
             })
             .collect();
-        let mut body = json!({ "model": name, "messages": messages, "tools": functions, "stream": true });
+        let mut body = json!({ "model": name, "tools": functions, "stream": true });
         if local {
             // Thinking out loud makes a click take many times longer.
             body["chat_template_kwargs"] = json!({ "enable_thinking": think });
         }
-        let send = || {
-            let mut request = agent.post(&url).header("content-type", "application/json");
-            if let Some(auth) = &auth {
-                request = request.header("authorization", auth);
+        loop {
+            if !images.get() {
+                messages = std::borrow::Cow::Owned(without_pictures(&messages));
             }
-            request.send(body.to_string())
-        };
-        let mut reply = send();
-        // Nothing has run on this answer yet, so asking once more is safe.
-        let blip = match &reply {
-            Ok(r) => matches!(r.status().as_u16(), 429 | 500 | 502 | 503 | 529),
-            Err(ureq::Error::Timeout(_)) => false,
-            Err(_) => true,
-        };
-        if blip {
-            std::thread::sleep(RETRY);
-            reply = send();
-        }
-        let mut reply = reply.map_err(|e| {
-            let hint = if local {
-                ". Is the model's program running on this computer?"
+            if ours {
+                body = responses::body(&name, &messages, &functions, !no_effort);
             } else {
-                ""
+                body["messages"] = messages.clone().into_owned();
+                if no_effort {
+                    body["reasoning_effort"] = json!("none");
+                }
+            }
+            let send = || {
+                let mut request = agent.post(&url).header("content-type", "application/json");
+                if let Some(auth) = &auth {
+                    request = request.header("authorization", auth);
+                }
+                request.send(body.to_string())
             };
-            format!("cannot reach the model at {url}: {e}{hint}")
-        })?;
-        let streams = reply
-            .headers()
-            .get("content-type")
-            .and_then(|t| t.to_str().ok())
-            .is_some_and(|t| t.starts_with("text/event-stream"));
-        if reply.status().is_success() && streams {
-            return Ok(Reply::stream(BufReader::new(reply.into_body().into_reader())));
-        }
-        let text = reply
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| format!("the model's answer was cut off: {e}"))?;
-        if !reply.status().is_success() {
-            return Err(why_refused(reply.status().as_u16(), &text));
-        }
-        let v: Value = serde_json::from_str(&text).map_err(|e| format!("the model server did not send JSON: {e}"))?;
-        let first = &v["choices"][0];
-        match &first["message"] {
-            Value::Null => Err("the model server sent no message".into()),
-            m => Ok(Reply::whole(m.clone(), &first["finish_reason"])),
+            let mut reply = send();
+            // Nothing has run on this answer yet, so asking once more is safe.
+            let blip = match &reply {
+                Ok(r) => matches!(r.status().as_u16(), 429 | 500 | 502 | 503 | 529),
+                Err(ureq::Error::Timeout(_)) => false,
+                Err(_) => true,
+            };
+            if blip {
+                std::thread::sleep(RETRY);
+                reply = send();
+            }
+            let mut reply = reply.map_err(|e| {
+                let hint = if local {
+                    ". Is the model's program running on this computer?"
+                } else {
+                    ""
+                };
+                format!("cannot reach the model at {url}: {e}{hint}")
+            })?;
+            let streams = reply
+                .headers()
+                .get("content-type")
+                .and_then(|t| t.to_str().ok())
+                .is_some_and(|t| t.starts_with("text/event-stream"));
+            if reply.status().is_success() && streams {
+                return Ok(Reply::stream(BufReader::new(reply.into_body().into_reader())));
+            }
+            let text = reply
+                .body_mut()
+                .read_to_string()
+                .map_err(|e| format!("the model's answer was cut off: {e}"))?;
+            if !reply.status().is_success() {
+                let status = reply.status().as_u16();
+                if status == 400
+                    && !no_effort
+                    && (text.contains("reasoning_effort") || text.contains("reasoning.effort"))
+                {
+                    no_effort = true;
+                    continue;
+                }
+                let about_pictures = text.contains("image") || text.contains("vision") || text.contains("multimodal");
+                if matches!(status, 400 | 404 | 415 | 422) && images.get() && about_pictures {
+                    images.set(false);
+                    continue;
+                }
+                return Err(why_refused(status, &text));
+            }
+            let v: Value =
+                serde_json::from_str(&text).map_err(|e| format!("the model server did not send JSON: {e}"))?;
+            let first = &v["choices"][0];
+            return match &first["message"] {
+                Value::Null => Err("the model server sent no message".into()),
+                m => Ok(Reply::whole(m.clone(), &first["finish_reason"])),
+            };
         }
     })
 }
@@ -258,6 +348,7 @@ fn work(
     for _ in 0..MAX_STEPS {
         let mut reply = chat(&json!(messages))?;
         let mut results = Vec::new();
+        let mut only_learned = true;
         while let Some(name) = reply.call(results.len())? {
             let i = results.len();
             // Whether it is the same call a third time shows only at its end.
@@ -284,6 +375,7 @@ fn work(
             });
             if let Some(result) = results.last() {
                 acted |= name == "act" && result.is_ok();
+                only_learned &= name == "learn" && result.is_ok();
                 let repeated = last.1 > 2;
                 match failure(result) {
                     Some(e) if !repeated => (why, failed) = (Some(e), failed + 1),
@@ -298,6 +390,9 @@ fn work(
             messages.push(message);
             return Ok(said);
         }
+        // It answered and saved what it learned in one go, so asking again would add nothing.
+        let said = message["content"].as_str().unwrap_or_default().trim().to_string();
+        let done = only_learned && !said.is_empty();
         forget(messages);
         messages.push(message);
         let mut screen = None;
@@ -308,6 +403,9 @@ fn work(
             if let Some(p) = parts.iter().find(|p| p["type"] == "image") {
                 screen = p["data"].as_str().map(String::from);
             }
+        }
+        if done {
+            return Ok(said);
         }
         if let Some(data) = screen.filter(|_| images) {
             messages.push(json!({ "role": "user", "content": [
@@ -330,8 +428,9 @@ pub fn start(task: &str, images: bool, model: &Model, mut session: Session) -> R
         json!({ "role": "system", "content": INSTRUCTIONS }),
         json!({ "role": "user", "content": task }),
     ];
-    run(&mut messages, images, chat(model)?, |what| {
-        use_it(&mut session, images, what)
+    let images = Cell::new(images);
+    run(&mut messages, images.get(), chat(model, &images)?, |what| {
+        use_it(&mut session, images.get(), what)
     })
 }
 
@@ -383,7 +482,8 @@ pub fn talk(
     mut session: Session,
 ) -> Result<(), String> {
     session.thousandths = model.thousandths;
-    let mut chat = chat(model)?;
+    let images = Cell::new(images);
+    let mut chat = chat(model, &images)?;
     let mut messages = vec![json!({ "role": "system", "content": computer_use() })];
     let mut asked = false;
     for line in input.lines() {
@@ -399,10 +499,10 @@ pub fn talk(
             None => chat(messages),
         };
         let (mut acted, mut learned) = (false, false);
-        let answer = run(&mut messages, images, &mut ask, |what| {
+        let answer = run(&mut messages, images.get(), &mut ask, |what| {
             let acts = matches!(what, Use::Lines(..) | Use::Tool("act", _));
             learned |= matches!(what, Use::Tool("learn", _));
-            let done = use_it(&mut session, images, what);
+            let done = use_it(&mut session, images.get(), what);
             acted |= acts && done.is_ok();
             done
         });
@@ -421,8 +521,8 @@ pub fn talk(
         // The user has the answer already, so this does not keep them waiting.
         if asked && acted && !learned && !failed {
             messages.push(json!({ "role": "user", "content": LEARN_IT }));
-            let _ = run(&mut messages, images, &mut chat, |what| match what {
-                Use::Tool("learn", args) => call(&mut session, images, "learn", args),
+            let _ = run(&mut messages, images.get(), &mut chat, |what| match what {
+                Use::Tool("learn", args) => call(&mut session, images.get(), "learn", args),
                 _ => Err("only `learn` now".into()),
             });
             drop_last(&mut messages);
@@ -457,6 +557,76 @@ mod tests {
             "x",
         ] {
             assert!(check_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn what_a_model_refuses_is_left_out_from_then_on() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", server.local_addr().unwrap());
+        let seen = std::thread::spawn(move || {
+            let refused = r#"{"error":{"message":"tools conflict with the default 'reasoning_effort'"}}"#;
+            let fine = r#"{"choices":[{"message":{"content":"hi"}}]}"#;
+            let blind = r#"{"error":{"message":"this model does not support image input"}}"#;
+            let mut asked = vec![];
+            for (status, body) in [
+                ("400 Bad Request", refused),
+                ("404 Not Found", blind),
+                ("200 OK", fine),
+                ("200 OK", fine),
+            ] {
+                let mut s = server.accept().unwrap().0;
+                let (mut got, mut piece) = (vec![], [0; 4096]);
+                let text = loop {
+                    let n = s.read(&mut piece).unwrap();
+                    got.extend_from_slice(&piece[..n]);
+                    let text = String::from_utf8_lossy(&got).into_owned();
+                    if text.contains("\r\n\r\n") && text.ends_with('}') && text.contains("\"tools\"") {
+                        break text;
+                    }
+                };
+                asked.push((
+                    text.contains(r#""reasoning_effort":"none""#),
+                    text.contains("image_url"),
+                ));
+                write!(s, "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+            asked
+        });
+        let model = Model {
+            url,
+            name: "x".into(),
+            key: None,
+            think: false,
+            thousandths: false,
+        };
+        let pictures = Cell::new(true);
+        let mut ask = chat(&model, &pictures).unwrap();
+        for _ in 0..2 {
+            let picture = json!([{ "role": "user", "content": [{ "type": "image_url" }] }]);
+            assert_eq!(ask(&picture).unwrap().message().unwrap()["content"], "hi");
+        }
+        assert_eq!(
+            seen.join().unwrap(),
+            [(false, true), (true, true), (true, false), (true, false)]
+        );
+        assert!(!pictures.get(), "it may not click on what it cannot see");
+    }
+
+    #[test]
+    fn only_models_that_chat_are_offered() {
+        for yes in ["gpt-6-luna", "gemini-4-flash", "deepseek-flash", "qwen3:8b", "olive-7b"] {
+            assert!(can_chat(yes), "{yes}");
+        }
+        for no in [
+            "gpt-live-1.2",
+            "gpt-image-2",
+            "gpt-4o-mini-tts",
+            "text-embedding-3-small",
+            "dall-e-3",
+        ] {
+            assert!(!can_chat(no), "{no}");
         }
     }
 
@@ -514,14 +684,36 @@ mod tests {
                 c.write_all((head + body).as_bytes()).unwrap();
             }
         });
-        let mut reply = chat(&model(&url)).unwrap()(&json!([])).unwrap();
+        let mut reply = chat(&model(&url), &Cell::new(true)).unwrap()(&json!([])).unwrap();
         assert_eq!(reply.message().unwrap()["content"], "hi");
         serving.join().unwrap();
         // The server is gone now.
-        let Err(e) = chat(&model(&url)).unwrap()(&json!([])) else {
+        let Err(e) = chat(&model(&url), &Cell::new(true)).unwrap()(&json!([])) else {
             panic!("no server, yet an answer")
         };
         assert!(e.contains("Is the model's program running"), "{e}");
+    }
+
+    #[test]
+    fn an_answer_that_comes_with_what_was_learned_is_the_last() {
+        let learn = |said: &str| {
+            says(
+                json!({ "content": said, "tool_calls": [{ "id": "1", "function": { "name": "learn", "arguments": "{}" } }] }),
+            )
+        };
+        let mut turns = vec![says(json!({ "content": "later" })), learn(""), learn("It is 408.")];
+        let mut m = vec![json!({ "role": "user", "content": "x" })];
+        let mut ask = |m: &mut Vec<Value>| run(m, false, |_| turns.pop().unwrap(), |_| Ok(vec![])).unwrap();
+        assert_eq!(ask(&mut m), "It is 408.");
+        assert_eq!(m.last().unwrap()["role"], "tool", "every call has its result");
+        assert_eq!(ask(&mut m), "later", "without words it is asked again");
+    }
+
+    #[test]
+    fn pictures_can_be_left_out() {
+        let m = json!([{ "role": "user", "content": [{ "type": "text", "text": "now" }, { "type": "image_url" }] }, { "role": "user", "content": "x" }]);
+        let left = json!([{ "role": "user", "content": [{ "type": "text", "text": "now" }] }, { "role": "user", "content": "x" }]);
+        assert_eq!(without_pictures(&m), left);
     }
 
     #[test]

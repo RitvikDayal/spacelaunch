@@ -61,6 +61,5 @@ void main() {
     col += light * pow(max(dot(n, normalize(vec3(.55, .8, .35))), 0.), 5.) * .28;
     col *= .72 + .4 * z;
     float glow = exp(-max(d, 0.) / (orb_r * (.34 + level * .5))) * (.34 + level * .45);
-    float shade = exp(-max(d - orb_r * .05, 0.) / (orb_r * .5)) * .32;
-    color = mix(vec4(mid * glow, glow * .55 + shade * (1. - glow)), vec4(col, 1.), smoothstep(px, -px, d));
+    color = mix(vec4(mid * glow, glow * .55), vec4(col, 1.), smoothstep(px, -px, d));
 }

@@ -1,6 +1,7 @@
 //! A model's answer while it is still being written, so that each line of an
 //! `act` runs as soon as it is there.
 
+use crate::responses;
 use std::fmt;
 use std::io::{self, BufRead, Read};
 
@@ -60,6 +61,9 @@ impl Reply {
             if !v["error"].is_null() {
                 let short: String = v["error"].to_string().chars().take(400).collect();
                 return Some(Err(format!("the model server said: {short}")));
+            }
+            if v["type"].is_string() {
+                return responses::piece(&v);
             }
             // Some pieces only count tokens.
             v["choices"].get(0).cloned().map(Ok)

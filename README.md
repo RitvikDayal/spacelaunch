@@ -84,7 +84,7 @@ spacelaunch run --url http://127.0.0.1:8080/v1 --model any "..."                
 SPACELAUNCH_API_KEY=... spacelaunch run --url https://api.deepseek.com --model deepseek-flash "..."
 ```
 
-The model gets SpaceLaunch's tools and nothing else: no shell, no files. It must support tool calls. Add `--text` if it cannot read images. In the settings, `"thousandths": true` is for models that give places from 0 to 999 instead of in pixels (Gemma 4 and Holo4 do), and `"think": true` lets a local model think first, which is slower. Plain `http` is only accepted for this computer.
+The model gets SpaceLaunch's tools and nothing else: no shell, no files. It must support tool calls. If it refuses pictures, SpaceLaunch goes on without them; `--text` leaves them out from the start. In the settings, `"thousandths": true` is for models that give places from 0 to 999 instead of in pixels (Gemma 4 and Holo4 do), and `"think": true` lets a local model think first, which is slower. Plain `http` is only accepted for this computer.
 
 ## Pick an AI by name
 
@@ -96,7 +96,11 @@ spacelaunch "use deepseek to write the reply in Slack"
 
 A name counts after *use, using, ask, with, via, let, have* or *tell*. Without one, the default is used.
 
-Known names: `claude`, `chatgpt` or `codex`, `gemini`, `grok`, `cursor` (these start that AI's own app, which must be installed and signed in) and `deepseek` (needs a key). Once you save a key for ChatGPT, Gemini or Grok, that name uses the key instead of the app. An AI started this way can only use your desktop if you also did its setup above.
+Known names: `claude`, `chatgpt` or `codex`, `gemini`, `grok`, `cursor` (these start that AI's own app, which must be installed and signed in) and `deepseek` (needs a key). Once you save a key for ChatGPT, Gemini or Grok, that name uses the key instead of the app.
+
+With a key saved in Settings, these names work too: `openrouter` (hundreds of models with one key), `anthropic` (Claude by API), `mistral`, `kimi`, `glm`, `qwen`, `minimax`, `groq`, `cerebras`, `together` and `fireworks`. `ollama`, `llama` and `lmstudio` use models on this computer. Any other server that speaks OpenAI's chat completions with tools can be added in the settings file.
+
+An AI started this way can only use your desktop if you also did its setup above.
 
 ## Settings
 
@@ -125,6 +129,7 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
   "never_apps": ["slack", "outlook"],
   "mode": "ask",
   "front": true,
+  "live": true,
   "hotkey": "Ctrl+Space",
   "mic": "realtek",
   "speech": { "url": "https://api.openai.com/v1", "model": "MODEL", "key_env": "OPENAI_API_KEY" },
@@ -141,6 +146,7 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
 - `always_ask`: controls whose name contains one of these always need your yes.
 - `never_apps`: apps that can never be shared, by the name `apps` lists.
 - `front`: bring an app to the front when starting to use it. Windows only.
+- `live`: with Claude, start on clear parts of a request at a short pause, before you let go. It is told to leave sending, buying and deleting until you are done.
 - `mode`: how much it asks. `--no-ask` and `--dry-run` on the command line set it for one run.
 
 | Mode | What it does |
@@ -186,6 +192,7 @@ On one Windows 11 laptop with two monitors, unless it says otherwise.
 |---|---|
 | Claude Code on a Max plan, one task each in Calculator, a web form in Edge, File Explorer, Settings and Notepad | 5 of 5 done, 6 to 15 seconds each, checked in the app itself |
 | The orb on a video site in Edge | A learned search about 2 to 4 seconds, a scroll 1 to 2 |
+| A web form (five steps) and a web list, two runs each | Claude Sonnet 5.5, Claude Haiku 5.5, gpt-6-luna and gpt-6.1-terra: 16 of 16 right. gpt-6-luna took 2 to 5 seconds, the others 4 to 15 |
 | llama.cpp with local models | Gemma 4 26B did 4 of the same 5 tasks right, 3 times out of 3, and Notepad 2 out of 2 on the build before. Others did worse. Only tried on these tasks |
 | "Draw me a picture of Mona Lisa" in Paint, with Claude | A simple but recognisable picture in 101 seconds, one run |
 | Speech | A computer voice was understood; tests with people are still to come |
@@ -193,7 +200,7 @@ On one Windows 11 laptop with two monitors, unless it says otherwise.
 | 600 screenshots, then 30 shares | About 60 MB throughout, no growth (0.1) |
 | Linux X11 (Debian 12 container) | The orb opens and takes typed text; typing and pressing arrive in a GTK app (0.1) |
 
-Not tested: Ollama, DeepSeek, xAI, OpenAI, Gemini, Codex, Cursor, Grok, online speech, Wayland, and most everyday apps. Reports are welcome.
+Of the services in Settings only OpenAI was used with a real key. Not tested: Ollama, LM Studio, the other services, Codex, Cursor, online speech, Wayland, and most everyday apps. Reports are welcome.
 
 ## Code
 

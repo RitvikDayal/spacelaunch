@@ -20,8 +20,8 @@ pub enum Heard {
     Live,
     /// Getting the speech model, in percent.
     Loading(u64),
-    /// A clear command, while the user still holds the orb. It is not in `Text`.
-    Now(String),
+    /// A command or a part of the request, while the user still speaks. It is not in `Text`.
+    Part(String),
     /// What was said, or the rest of it.
     Text(String),
     Failed(String),
@@ -42,8 +42,10 @@ const KEEP_MODEL: Duration = Duration::from_secs(300);
 const PIECE_SECONDS: usize = 28;
 /// Tenths of a second without a word that end a command.
 const PAUSE: usize = 4;
-/// Commands are short; anything longer waits for the end.
-const LONGEST_COMMAND: usize = 10;
+/// Tenths of a second without a word that end a part of any other request.
+const LONG_PAUSE: usize = 8;
+/// Speech without a pause that goes on longer waits for the end.
+const LONGEST_PART: usize = 25;
 /// Below this there is no speech.
 const SILENCE: f32 = 0.004;
 
@@ -90,8 +92,9 @@ enum Hold {
 
 impl Voice {
     /// `online`: a speech service to use instead of the model on this computer.
+    /// `parts`: hand over all that was said at a pause, not only commands.
     /// `wake` is called whenever there is something new in `heard`.
-    pub fn start(online: Option<Model>, mic: Option<String>, wake: impl Fn() + Send + 'static) -> Voice {
+    pub fn start(online: Option<Model>, mic: Option<String>, parts: bool, wake: impl Fn() + Send + 'static) -> Voice {
         let (hold, holds) = channel();
         let (tx, heard) = channel();
         let level = Arc::new(AtomicU32::new(0));
@@ -105,7 +108,7 @@ impl Voice {
                             let _ = tx.send((take, h));
                             wake();
                         };
-                        match request(&holds, online.as_ref(), mic.as_deref(), &mut model, &loud, &say) {
+                        match request(&holds, online.as_ref(), mic.as_deref(), parts, &mut model, &loud, &say) {
                             Ok(Some(text)) => say(Heard::Text(text)),
                             Ok(None) => {}
                             Err(e) => say(Heard::Failed(e)),
@@ -143,6 +146,7 @@ fn request(
     holds: &Receiver<Hold>,
     online: Option<&Model>,
     mic: Option<&str>,
+    parts: bool,
     model: &mut Option<OfflineRecognizer>,
     level: &Arc<AtomicU32>,
     say: &impl Fn(Heard),
@@ -153,16 +157,18 @@ fn request(
     }
     let (device, name) = microphone(mic)?;
     // While the user speaks, a service would have to be paid for every pause.
-    let mut now = |samples: &[f32], rate| {
+    let mut now = |samples: &[f32], rate, long| {
         let text = match online {
             Some(_) => return false,
             None => read(model, samples, rate).unwrap_or_default(),
         };
-        let clear = instant::is_clear(&text);
-        if clear {
-            say(Heard::Now(text));
+        // One word is more often a breath or a "so" than a request.
+        let whole = parts && long && text.split_whitespace().nth(1).is_some();
+        let enough = whole || instant::is_clear(&text);
+        if enough {
+            say(Heard::Part(text));
         }
-        clear
+        enough
     };
     let Some((rate, mut samples, done)) = record(&device, holds, level, say, &mut now)? else {
         return Ok(None);
@@ -192,47 +198,49 @@ fn rms(s: &[f32]) -> f32 {
     (s.iter().map(|v| v * v).sum::<f32>() / s.len().max(1) as f32).sqrt()
 }
 
-/// Finds commands in a recording that still grows.
+/// Finds what can be handed over in a recording that still grows.
 #[derive(Default)]
-struct Commands {
-    /// Samples that need no more reading: commands that are being done.
+struct Parts {
+    /// Samples that need no more reading: they were handed over.
     done: usize,
-    /// Where the last pause that was read began.
-    read: usize,
+    /// Where the last pause that was read began, and whether it was a long one.
+    read: (usize, bool),
 }
 
-impl Commands {
-    /// `now` reads some speech and says whether it was a command.
-    fn find(&mut self, tape: &Mutex<Vec<f32>>, rate: usize, now: &mut dyn FnMut(&[f32], usize) -> bool) {
+impl Parts {
+    /// `now` reads some speech, knows if the pause was long, and says whether it took it.
+    fn find(&mut self, tape: &Mutex<Vec<f32>>, rate: usize, now: &mut dyn FnMut(&[f32], usize, bool) -> bool) {
         let speech = {
             let Ok(tape) = tape.lock() else { return };
             let new = &tape[self.done..];
-            if new.len() > rate * LONGEST_COMMAND {
+            if new.len() > rate * LONGEST_PART {
                 return;
             }
-            let Some(end) = pause(new, rate).map(|end| self.done + end) else {
+            let Some((end, quiet)) = pause(new, rate) else {
                 return;
             };
-            if end == self.read {
+            let (end, long) = (self.done + end, quiet >= LONG_PAUSE);
+            if (end, long) == self.read {
                 return;
             }
-            self.read = end;
+            self.read = (end, long);
             tape[self.done..end].to_vec()
         };
-        if now(&speech, rate) {
-            self.done = self.read;
+        if now(&speech, rate, self.read.1) {
+            self.done = self.read.0;
         }
     }
 }
 
-/// Where the last word ended, when a pause follows it.
-fn pause(samples: &[f32], rate: usize) -> Option<usize> {
+/// Where the last word ended, when a pause follows it, and the tenths it lasts.
+fn pause(samples: &[f32], rate: usize) -> Option<(usize, usize)> {
     let tenth = rate / 10;
     let loud: Vec<f32> = samples.chunks_exact(tenth).map(rms).collect();
     let floor = (loud.iter().copied().fold(0.0, f32::max) * 0.12).max(SILENCE);
     let last = loud.iter().rposition(|l| *l > floor)?;
     // One more tenth, for the soft end of a word.
-    (loud.len() - 1 - last >= PAUSE).then_some((last + 2) * tenth)
+    let quiet = loud.len() - 1 - last;
+    (quiet >= PAUSE).then_some(((last + 2) * tenth, quiet))
 }
 
 /// The loudest tenth of a second.
@@ -270,7 +278,7 @@ fn record(
     holds: &Receiver<Hold>,
     level: &Arc<AtomicU32>,
     say: &impl Fn(Heard),
-    now: &mut dyn FnMut(&[f32], usize) -> bool,
+    now: &mut dyn FnMut(&[f32], usize, bool) -> bool,
 ) -> Result<Option<(usize, Vec<f32>, usize)>, String> {
     let no_mic = |e: cpal::Error| format!("The microphone does not work: {e}");
     let config = device.default_input_config().map_err(no_mic)?;
@@ -298,11 +306,11 @@ fn record(
         say(Heard::Live);
     }
     let started = Instant::now();
-    let mut commands = Commands::default();
+    let mut parts = Parts::default();
     let end = loop {
         match holds.recv_timeout(Duration::from_millis(50)) {
             Err(RecvTimeoutError::Timeout) if started.elapsed().as_secs() < MAX_SECONDS as u64 => {
-                commands.find(&tape, rate, now);
+                parts.find(&tape, rate, now);
             }
             end => break end,
         }
@@ -310,7 +318,7 @@ fn record(
     drop(stream);
     level.store(0, Relaxed);
     let samples = std::mem::take(&mut *tape.lock().map_err(|e| e.to_string())?);
-    Ok((end != Ok(Hold::Cancel)).then_some((rate, samples, commands.done)))
+    Ok((end != Ok(Hold::Cancel)).then_some((rate, samples, parts.done)))
 }
 
 struct Open<'a> {
@@ -514,23 +522,41 @@ mod tests {
     fn a_pause_ends_a_command_once() {
         let (rate, mut read) = (16000, vec![]);
         let tape = Mutex::new(vec![0.1; rate]);
-        let mut c = Commands::default();
+        let mut c = Parts::default();
         // A breath between two words is no pause.
         for (quiet, reads) in [(0.2, 0), (0.4, 1), (0.6, 1)] {
             let more = (rate as f32 * quiet) as usize;
             tape.lock().unwrap().extend(vec![0.001; more]);
-            c.find(&tape, rate, &mut |s, _| {
+            c.find(&tape, rate, &mut |s, _, _| {
                 read.push(s.len());
                 true
             });
             assert_eq!(read.len(), reads, "{quiet}");
         }
         assert_eq!((read[0], c.done), (17600, 17600));
+        // A pause is read again once it got long, and then no more.
+        let mut c = Parts::default();
+        let tape = Mutex::new([vec![0.1; rate], vec![0.001; rate / 2]].concat());
+        let mut long = vec![];
+        for _ in 0..4 {
+            c.find(&tape, rate, &mut |_, _, l| {
+                long.push(l);
+                false
+            });
+            tape.lock().unwrap().extend(vec![0.001; rate / 5]);
+        }
+        assert_eq!(long, [false, true]);
+        let mut c = Parts {
+            done: 17600,
+            ..Default::default()
+        };
+        let tape = Mutex::new(vec![0.1; 17600]);
         // Only what is new, and it stays when it was no command.
         tape.lock().unwrap().extend(vec![0.1; rate]);
         tape.lock().unwrap().extend(vec![0.001; rate]);
         let mut seen = 0;
-        c.find(&tape, rate, &mut |s, _| {
+        c.find(&tape, rate, &mut |s, _, long| {
+            assert!(long);
             seen = s.len();
             false
         });
@@ -562,11 +588,11 @@ mod tests {
             let samples = b[44..].as_chunks().0.iter();
             let s: Vec<f32> = samples.map(|c| i16::from_le_bytes(*c) as f32 / 32768.0).collect();
             // As it would come from the microphone, a twentieth of a second at a time.
-            let (tape, mut c) = (Mutex::new(vec![]), Commands::default());
+            let (tape, mut c) = (Mutex::new(vec![]), Parts::default());
             for more in s.chunks(rate / 20) {
                 tape.lock().unwrap().extend_from_slice(more);
                 let at = tape.lock().unwrap().len() as f32 / rate as f32;
-                c.find(&tape, rate, &mut |s, rate| {
+                c.find(&tape, rate, &mut |s, rate, _| {
                     let text = read(&mut m, s, rate).unwrap();
                     let clear = instant::is_clear(&text);
                     if clear {

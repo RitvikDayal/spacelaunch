@@ -31,6 +31,10 @@ const LABEL: f32 = 110.0;
 const WIDE_LABEL: f32 = 190.0;
 const FIELD: f32 = 360.0;
 const SKY: f32 = 290.0;
+/// The height of an AI in the list.
+const ROW: f32 = 35.0;
+/// More models than this need a search.
+const MANY: usize = 25;
 const OPENAI: &str = "https://api.openai.com/v1";
 
 #[derive(Clone, Copy, PartialEq)]
@@ -71,7 +75,9 @@ const fn ai(title: &'static str, name: &'static str, how: How) -> Ai {
 }
 
 const CHATGPT: usize = 1;
-const AIS: [Ai; 8] = [
+/// These always circle the orb, the others once they are ready.
+const ALWAYS_SHOWN: usize = 8;
+const AIS: [Ai; 20] = [
     ai("Claude", "claude", How::App("claude")),
     ai("ChatGPT", "chatgpt", How::Key(OPENAI, "OPENAI_API_KEY")),
     ai(
@@ -91,6 +97,61 @@ const AIS: [Ai; 8] = [
     ai("Cursor", "cursor", How::App("cursor-agent")),
     ai("Ollama", "ollama", How::Local("http://127.0.0.1:11434/v1")),
     ai("llama.cpp", "llama", How::Local("http://127.0.0.1:8080/v1")),
+    ai("LM Studio", "lmstudio", How::Local("http://127.0.0.1:1234/v1")),
+    ai(
+        "OpenRouter",
+        "openrouter",
+        How::Key("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
+    ),
+    ai(
+        "Claude API",
+        "anthropic",
+        How::Key("https://api.anthropic.com/v1", "ANTHROPIC_API_KEY"),
+    ),
+    ai(
+        "Mistral",
+        "mistral",
+        How::Key("https://api.mistral.ai/v1", "MISTRAL_API_KEY"),
+    ),
+    ai(
+        "Kimi",
+        "kimi",
+        How::Key("https://api.moonshot.ai/v1", "MOONSHOT_API_KEY"),
+    ),
+    ai("GLM", "glm", How::Key("https://api.z.ai/api/paas/v4", "ZAI_API_KEY")),
+    ai(
+        "Qwen",
+        "qwen",
+        How::Key(
+            "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            "DASHSCOPE_API_KEY",
+        ),
+    ),
+    ai(
+        "MiniMax",
+        "minimax",
+        How::Key("https://api.minimax.io/v1", "MINIMAX_API_KEY"),
+    ),
+    ai(
+        "Groq",
+        "groq",
+        How::Key("https://api.groq.com/openai/v1", "GROQ_API_KEY"),
+    ),
+    ai(
+        "Cerebras",
+        "cerebras",
+        How::Key("https://api.cerebras.ai/v1", "CEREBRAS_API_KEY"),
+    ),
+    ai(
+        "Together",
+        "together",
+        How::Key("https://api.together.ai/v1", "TOGETHER_API_KEY"),
+    ),
+    ai(
+        "Fireworks",
+        "fireworks",
+        How::Key("https://api.fireworks.ai/inference/v1", "FIREWORKS_API_KEY"),
+    ),
 ];
 
 #[derive(Default)]
@@ -113,6 +174,8 @@ struct Window {
     rows: Vec<Row>,
     /// What is being typed; never a saved key.
     key: String,
+    /// Typed to shorten a long list of models.
+    find: String,
     address: String,
     note: (Color32, String),
     /// The orb is glad until then.
@@ -261,6 +324,7 @@ impl Window {
             picked: 0,
             rows: AIS.iter().map(|_| Row::default()).collect(),
             key: String::new(),
+            find: String::new(),
             address: String::new(),
             note: (SOFT, String::new()),
             glad: None,
@@ -384,6 +448,7 @@ impl Window {
     fn pick(&mut self, ctx: &Context, i: usize) {
         self.forget_typed(ctx);
         self.picked = i;
+        self.find.clear();
         self.address = self.url(i);
         self.note = (SOFT, String::new());
         if self.rows[i].has_key && self.rows[i].models.is_empty() {
@@ -498,11 +563,14 @@ impl Window {
             out: 0.0,
             tap: 0.0,
         };
-        let around = p.with_clip_rect(Rect::from_center_size(mid, Vec2::splat(120.0)));
+        let around = p.with_clip_rect(Rect::from_center_size(mid, Vec2::splat(270.0)));
         self.liquid.draw(&around, ui.ctx().viewport_rect(), &self.mood, pose);
         let at = r.interact_pointer_pos().filter(|_| r.clicked());
         let mut hit = None;
         for (i, (ai, row)) in AIS.iter().zip(&self.rows).enumerate() {
+            if i >= ALWAYS_SHOWN && !row.ready && i != self.picked {
+                continue;
+            }
             let q = on_ring(i, i as f32 * 2.4 + turn * (1.0 - 0.2 * (i % 3) as f32));
             let (size, edge) = if i == self.picked { (8.5, INK) } else { (6.0, SOFT) };
             p.circle(q, size, if row.ready { ON } else { PANE }, Stroke::new(1.5_f32, edge));
@@ -521,7 +589,7 @@ impl Window {
         let mut hit = None;
         ui.spacing_mut().item_spacing.y = 0.0;
         for (i, (ai, row)) in AIS.iter().zip(&self.rows).enumerate() {
-            let (r, answer) = ui.allocate_exact_size(vec2(ui.available_width(), 35.0), Sense::click());
+            let (r, answer) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
             let here = i == self.picked;
             let mut status = if row.waits { "Looking…" } else { &row.status }.to_string();
             if self.default_ai() == ai.name {
@@ -620,7 +688,12 @@ impl Window {
         line(ui, LABEL, if models.is_empty() { "" } else { "Model" }, |ui| {
             if !models.is_empty() {
                 let now = self.saved(i, "model").unwrap_or(NO_MODEL).to_string();
-                let all: Vec<_> = models.iter().map(|m| (m.as_str(), m.as_str())).collect();
+                if models.len() > MANY {
+                    ui.add(field(&mut self.find).hint_text(faint("search")).desired_width(110.0));
+                }
+                let wanted = self.find.trim().to_lowercase();
+                let fits = |m: &&String| agent::can_chat(m) && m.to_lowercase().contains(&wanted);
+                let all: Vec<_> = models.iter().filter(fits).map(|m| (m.as_str(), m.as_str())).collect();
                 if let Some(m) = choose(ui, "model", &now, &all) {
                     self.use_model(i, m);
                 }
@@ -650,7 +723,13 @@ impl Window {
         ui.horizontal_top(|ui| {
             self.sky(ui);
             ui.add_space(16.0);
-            ui.vertical(|ui| self.table(ui));
+            // Half a row more shows that the list goes on.
+            let tall = (ALWAYS_SHOWN as f32 + 0.5) * ROW;
+            let list = egui::ScrollArea::vertical()
+                .max_height(tall)
+                .min_scrolled_height(tall)
+                .auto_shrink([false, true]);
+            ui.vertical(|ui| list.show(ui, |ui| self.table(ui)));
         });
         ui.add_space(12.0);
         ui.separator();
@@ -673,6 +752,13 @@ impl Window {
         let r = line(ui, WIDE_LABEL, "Shortcut", |ui| ui.add(field(&mut self.hotkey)));
         if r.lost_focus() {
             self.set("hotkey", json!(self.hotkey.trim()));
+        }
+        let mut live = self.settings["live"].as_bool().unwrap_or(true);
+        let r = line(ui, WIDE_LABEL, "While you speak", |ui| {
+            ui.checkbox(&mut live, "Start on clear parts, before you let go")
+        });
+        if r.changed() {
+            self.set("live", json!(live));
         }
         let is_speech = |m: &&String| m.contains("transcribe") || m.contains("whisper");
         let online: Vec<String> = self.rows[CHATGPT].models.iter().filter(is_speech).cloned().collect();
