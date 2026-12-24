@@ -19,7 +19,8 @@
     <Resource Language="en-us" />
   </Resources>
   <Applications>
-    <Application Id="SpaceLaunch" Executable="spacelaunch-orb.exe" EntryPoint="Windows.FullTrustApplication">
+    <!-- Several AI apps can use it at once; a second orb closes by itself. -->
+    <Application Id="SpaceLaunch" Executable="spacelaunch-orb.exe" EntryPoint="Windows.FullTrustApplication" desktop4:SupportsMultipleInstances="true">
       <uap:VisualElements DisplayName="SpaceLaunch" Description="Let the AI you choose click and type in an app you share" BackgroundColor="transparent" Square150x150Logo="store\logo150.png" Square44x44Logo="store\logo44.png" />
       <Extensions>
         <!-- AI apps start it by this name. -->
