@@ -431,6 +431,11 @@ fn work(
                 { "type": "text", "text": now(messages, acted) },
                 { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{data}") } } ] }));
         }
+        if lessons > MAX_FAILED {
+            let said = "As far as I can tell it is done, but I could not save the steps for next time.";
+            messages.push(json!({ "role": "assistant", "content": said }));
+            return Ok(said.into());
+        }
         if failed >= MAX_FAILED {
             let why = why.map_or(String::new(), |w| format!(": {w}"));
             let said = format!("I tried {failed} times and it did not work{why}. How do you do this?");
@@ -747,25 +752,28 @@ mod tests {
             let steps = json!({ "steps": format!("press {n}") }).to_string();
             says(json!({ "tool_calls": [{ "id": "1", "function": { "name": "learn", "arguments": steps } }] }))
         };
-        let mut m = vec![json!({ "role": "user", "content": "x" })];
         let (mut turn, mut tried) = (0, 0);
-        let answer = run(
-            &mut m,
-            false,
-            |_| {
-                turn += 1;
-                if turn < 7 {
-                    learn(turn)
-                } else {
-                    says(json!({ "content": "It is 408." }))
-                }
-            },
-            |_| {
-                tried += 1;
-                Err("not saved".into())
-            },
-        );
-        assert_eq!((answer.unwrap().as_str(), tried), ("It is 408.", 2));
+        let mut ask = |lessons| {
+            run(
+                &mut vec![json!({ "role": "user", "content": "x" })],
+                false,
+                |_| {
+                    turn += 1;
+                    if turn <= lessons {
+                        learn(turn)
+                    } else {
+                        says(json!({ "content": "It is 408." }))
+                    }
+                },
+                |_| {
+                    tried += 1;
+                    Err("not saved".into())
+                },
+            )
+        };
+        assert_eq!(ask(4).unwrap(), "It is 408.");
+        assert!(ask(usize::MAX).unwrap().contains("could not save"));
+        assert_eq!(tried, 4, "twice for each request");
     }
 
     #[test]
@@ -834,7 +842,7 @@ mod tests {
             false,
             |_| {
                 n += 1;
-                says(json!({ "tool_calls": [{ "id": "1", "function": { "name": "learn", "arguments": { "n": n } } }] }))
+                says(json!({ "tool_calls": [{ "id": "1", "function": { "name": "look", "arguments": { "n": n } } }] }))
             },
             |_| Err("no".into()),
         );
