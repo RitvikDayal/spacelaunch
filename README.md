@@ -15,7 +15,9 @@ SpaceLaunch never reads or reuses the sign-in of another app. With a plan, that 
 
 ## Install
 
-**Download** the file for your system from [Releases](https://github.com/RitvikDayal/spacelaunch/releases/latest) and unpack it. The Windows program is not signed, so Windows may warn you the first time. You can check that a download was built here, from this code:
+**On Windows**, download `spacelaunch-setup-x64.exe` from [Releases](https://github.com/RitvikDayal/spacelaunch/releases/latest) and open it. It installs for you only, needs no administrator, and adds SpaceLaunch to the Start menu. It is not signed, so Windows may warn you the first time: "More info", then "Run anyway". Uninstalling keeps your settings, saved keys and the speech model.
+
+**On Linux**, or on Windows without installing, download the archive and unpack it. You can check that a download was built here, from this code:
 
 ```
 gh attestation verify spacelaunch-windows-x64.zip --repo RitvikDayal/spacelaunch

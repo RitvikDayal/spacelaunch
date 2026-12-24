@@ -24,10 +24,19 @@ jobs:
         run: |
           mkdir out && cp "target/release/${{ matrix.bin }}" LICENSE NOTICE README.md out/
           if [ "$RUNNER_OS" = Windows ]; then 7z a "${{ matrix.file }}" ./out/*; else tar -C out -czf "${{ matrix.file }}" .; fi
+      - if: runner.os == 'Windows'
+        name: Make the installer
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DVersion=$($env:GITHUB_REF_NAME.TrimStart('v'))" installer\spacelaunch.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item target\installer\spacelaunch-setup-x64.exe .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.file }}
-          path: ${{ matrix.file }}
+          path: |
+            ${{ matrix.file }}
+            spacelaunch-setup-x64.exe
           if-no-files-found: error
   publish:
     needs: build

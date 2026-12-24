@@ -6,6 +6,7 @@ rust-version = "1.88"
 license = "MIT"
 description = "Lets an AI app see and use one desktop app at a time"
 publish = false
+default-run = "spacelaunch"
 
 [features]
 # Wayland capture. Needs libpipewire-0.3 and clang at build time.
