@@ -563,7 +563,7 @@ impl Window {
             out: 0.0,
             tap: 0.0,
         };
-        let around = p.with_clip_rect(Rect::from_center_size(mid, Vec2::splat(120.0)));
+        let around = p.with_clip_rect(Rect::from_center_size(mid, Vec2::splat(270.0)));
         self.liquid.draw(&around, ui.ctx().viewport_rect(), &self.mood, pose);
         let at = r.interact_pointer_pos().filter(|_| r.clicked());
         let mut hit = None;
@@ -723,9 +723,13 @@ impl Window {
         ui.horizontal_top(|ui| {
             self.sky(ui);
             ui.add_space(16.0);
-            let tall = ui.available_height().min(ALWAYS_SHOWN as f32 * ROW);
-            let list = egui::ScrollArea::vertical().max_height(tall).auto_shrink([false, true]);
-            list.show(ui, |ui| self.table(ui));
+            // Half a row more shows that the list goes on.
+            let tall = (ALWAYS_SHOWN as f32 + 0.5) * ROW;
+            let list = egui::ScrollArea::vertical()
+                .max_height(tall)
+                .min_scrolled_height(tall)
+                .auto_shrink([false, true]);
+            ui.vertical(|ui| list.show(ui, |ui| self.table(ui)));
         });
         ui.add_space(12.0);
         ui.separator();
