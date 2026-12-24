@@ -1193,10 +1193,11 @@ impl eframe::App for Orb {
         // be opaque, and would hide the orb.
         if cfg!(windows) || far || self.goal.is_some() {
             self.cursor_window(ctx, far, pose, seconds);
-            if self.flown < 3 {
+            // Windows can forget this while the window is open, and a black square covers the orb.
+            if self.flown < 3 || self.flown.is_multiple_of(30) {
                 desk::see_through(CURSOR_TITLE);
-                self.flown += 1;
             }
+            self.flown = self.flown.wrapping_add(1);
         }
         if let Some(at) = desk::pointer() {
             self.let_clicks_through(ctx, here(at.into()), pose.orb, panel);
