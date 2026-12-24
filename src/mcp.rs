@@ -41,6 +41,11 @@ pub fn tools() -> Value {
             "app": { "type": "string", "description": "the app to use, by its name from `apps`; it is attached when it is not yet" },
             "lines": { "type": "array", "items": { "type": "string" },
             "minItems": 1, "maxItems": MAX_LINES } }, "required": ["app", "lines"] } },
+        { "name": "point", "description": "Show the user where something is: your pointer goes there with a ring around it, beside a few words, and stays until they click. It presses nothing. For \"where is ...\", \"how do I ...\" and \"show me\".",
+          "inputSchema": { "type": "object", "properties": {
+            "app": { "type": "string", "description": "as in `act`" },
+            "at": { "type": "string", "description": "the control's name, or `#N` or `X Y` from the last screenshot" },
+            "text": { "type": "string", "description": "what to say about it, in one short sentence" } }, "required": ["app", "at", "text"] } },
         { "name": "detach", "description": "Stop sharing the app.", "inputSchema": none },
         { "name": "learn", "description": "Remember how a task is done in the attached app, after it worked. You get it back at the next `attach`. Replaces what you knew about the same task. Nothing private.",
           "inputSchema": { "type": "object", "properties": {
@@ -465,6 +470,14 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
                 .and_then(|l| l.iter().map(|v| v.as_str().map(String::from)).collect());
             let lines = lines.ok_or("lines must be a list of strings")?;
             act(s, images, args, |hand, seen| hand.act(&lines, seen))
+        }
+        "point" => {
+            let word = |k: &str| args[k].as_str().filter(|v| !v.trim().is_empty());
+            let (at, words) = word("at").zip(word("text")).ok_or("at and text must be text")?;
+            act(s, images, args, |hand, seen| {
+                hand.point(at, words, seen)
+                    .map(|_| "The user sees your pointer there. Nothing was pressed.".into())
+            })
         }
         "detach" => {
             s.hand = None;

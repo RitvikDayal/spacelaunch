@@ -40,6 +40,8 @@ const TALLEST: f32 = 240.0;
 const TITLE: &str = "SpaceLaunch";
 const CURSOR_TITLE: &str = "SpaceLaunch cursor";
 const CURSOR_SIZE: f32 = 150.0;
+/// How long it points at something when nobody clicks.
+const POINTS: Duration = Duration::from_secs(20);
 /// Pressed longer than this, the orb listens; shorter is a click.
 const HOLD: Duration = Duration::from_millis(180);
 /// A click that was already on its way when a question appeared must not answer it.
@@ -217,6 +219,8 @@ struct Orb {
     orb: Option<Spring>,
     cursor: Spring,
     goal: Option<Vec2>,
+    /// It points at something for the user: how far that reaches, and since when.
+    ring: Option<(f32, Instant)>,
     tap: f32,
     /// Frames the cursor's own window has been open.
     flown: u32,
@@ -347,6 +351,7 @@ impl Orb {
             orb: None,
             cursor: Spring::at(Vec2::ZERO),
             goal: None,
+            ring: None,
             tap: 0.0,
             flown: 0,
             below: false,
@@ -391,7 +396,7 @@ impl Orb {
         }
         self.renew();
         self.typing = None;
-        self.goal = None;
+        (self.goal, self.ring) = (None, None);
         self.early = Early::default();
         self.show(State::Listening, "One moment");
         self.voice.start_take(take);
@@ -453,6 +458,7 @@ impl Orb {
             return false;
         }
         self.renew();
+        (self.goal, self.ring) = (None, None);
         self.show(State::Thinking, request);
         let started = self.start(request);
         let ok = started.is_ok();
@@ -654,7 +660,7 @@ impl Orb {
             let _ = q.reply.send(false);
         }
         self.typing = None;
-        self.goal = None;
+        (self.goal, self.ring) = (None, None);
         self.early = Early::default();
         self.show(State::Stopped, "Nothing else will happen.");
     }
@@ -746,7 +752,7 @@ impl Orb {
                 // Not the last word: more was said meanwhile, or is being said.
                 Ok(a) if b.busy || self.early.live => self.answer = a,
                 Ok(a) => {
-                    self.goal = None;
+                    self.dock();
                     self.show(State::Done, shorten(&a));
                     if let Some(doing) = self.doing.take().filter(|_| !a.contains('?')) {
                         let memory = config::load().map(|c| c.memory()).unwrap_or_default();
@@ -826,7 +832,7 @@ impl Orb {
         let early = std::mem::take(&mut self.early.running);
         match answer {
             Ok(a) => {
-                self.goal = None;
+                self.dock();
                 self.unheard.push(format!("The user said: {}. {a}", request.said));
                 if self.unheard.len() > KEPT {
                     self.unheard.remove(0);
@@ -894,8 +900,9 @@ impl Orb {
             State::Acting => {
                 self.tap = 1.0;
                 self.goal = n.at.map(|[x, y]| vec2(x, y)).or(self.goal);
+                self.ring = n.ring.map(|r| (r, Instant::now()));
             }
-            State::Stopped => self.goal = None,
+            State::Stopped => (self.goal, self.ring) = (None, None),
             // It thinks again right after each line: leave that line, or the stop, on show.
             _ if matches!(self.state, State::Acting | State::Stopped) || self.talk.on => return,
             // The answer is there; it only saves what it learned.
@@ -905,12 +912,25 @@ impl Orb {
         self.show(n.state, n.text);
     }
 
+    /// The cursor comes home, unless it points at something for the user.
+    fn dock(&mut self) {
+        if self.ring.is_none() {
+            self.goal = None;
+        }
+    }
+
     /// Move on from states that end by themselves.
     fn settle(&mut self) {
         let quiet = self.since.elapsed();
+        // The user's own click is the end of being shown where; the first moment
+        // can still hold the click that asked for it.
+        let clicked = |since: Instant| cfg!(windows) && since.elapsed().as_millis() > 500 && desk::button_down();
+        if self.ring.is_some_and(|(_, t)| t.elapsed() > POINTS || clicked(t)) {
+            (self.goal, self.ring) = (None, None);
+        }
         match self.state {
             State::Acting if quiet > Duration::from_millis(1500) => {
-                self.goal = None;
+                self.dock();
                 self.show(State::Thinking, "");
             }
             State::Thinking if !self.working() && quiet > QUIET => self.show(State::Idle, ""),
@@ -1269,6 +1289,7 @@ impl eframe::App for Orb {
             orb_r: 36.0 + breath - out * 3.0,
             out,
             tap: self.tap,
+            ring: self.ring.map(|(r, _)| r / k),
         };
         // Near the orb its own window draws the cursor, further away a small one does.
         let far = away > 105.0;

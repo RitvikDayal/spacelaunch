@@ -876,6 +876,58 @@ impl Hand {
     }
 
     /// A double-click on the middle of a control.
+    /// Show the user where something is. Nothing is sent to the app.
+    pub fn point(&mut self, at: &str, text: &str, shown: Shown) -> Result<([f32; 2], f32), String> {
+        let now = self.view()?;
+        let old = self.seen.take().ok_or("look first")?;
+        let view = self.seen.insert(now);
+        let at = at.trim();
+        let numbers: Vec<i64> = at.split_whitespace().map_while(|v| v.parse().ok()).collect();
+        let place = match (at.strip_prefix('#').and_then(|n| n.parse::<u32>().ok()), &numbers[..]) {
+            (None, &[x, y]) if at.split_whitespace().count() == 2 => {
+                let mut line = Line::Move { x, y };
+                if self.thousandths {
+                    to_pixels(&mut line, (view.meta.width, view.meta.height))?;
+                }
+                let Line::Move { x, y } = line else { unreachable!() };
+                if shown != Shown::Picture || !old.same_place(view) {
+                    return Err("you have not seen the app as it is now; look, then point again".into());
+                }
+                if !(0..view.meta.width as i64).contains(&x) || !(0..view.meta.height as i64).contains(&y) {
+                    return Err("that is outside the screenshot".into());
+                }
+                [x, y, 0, 0]
+            }
+            (Some(n), _) => {
+                let same = |e: &&AxElement| e.n == Some(n) && shown != Shown::Nothing;
+                let was = old.elements.iter().find(same).ok_or("no such control; look again")?;
+                let is = |e: &&AxElement| {
+                    (e.x, e.y, e.w, e.h) == (was.x, was.y, was.w, was.h) && risk::describe(e) == risk::describe(was)
+                };
+                let e = view
+                    .elements
+                    .iter()
+                    .find(is)
+                    .ok_or("it is not there any more; look again")?;
+                [e.x, e.y, e.w, e.h]
+            }
+            _ => {
+                let n = view.named(at, true).or_else(|_| view.named(at, false))?;
+                let e = view.elements.iter().find(|e| e.n == Some(n)).ok_or("no such control")?;
+                [e.x, e.y, e.w, e.h]
+            }
+        };
+        let [x, y, w, h] = place;
+        let spot = |x, y| {
+            view.on_screen(&Line::Move { x, y })
+                .ok_or("the app has no place on the screen")
+        };
+        let (middle, edge) = (spot(x + w / 2, y + h / 2)?, spot(x + w, y + h)?);
+        let ring = (edge[0] - middle[0]).max(edge[1] - middle[1]);
+        link::point(&shorten(text), middle, ring);
+        Ok((middle, ring))
+    }
+
     fn double(&self, n: u32) -> Result<(Line, Command), String> {
         let seen = self.seen.as_ref().ok_or("look first")?;
         let e = seen.elements.iter().find(|e| e.n == Some(n));

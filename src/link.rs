@@ -37,6 +37,8 @@ pub struct News {
     pub text: String,
     /// Where on the screen it works, in pixels.
     pub at: Option<[f32; 2]>,
+    /// It points at something there for the user: how far that reaches, in pixels.
+    pub ring: Option<f32>,
     /// Lines that worked, in the app `text` names.
     pub did: Vec<String>,
     /// Set for a question: where the answer goes.
@@ -72,6 +74,11 @@ fn send(message: Value) -> Option<(TcpStream, String)> {
 pub fn tell(state: State, text: &str, at: Option<[f32; 2]>) {
     let name = SENT.iter().find(|(s, _)| *s == state).map(|(_, n)| *n);
     let _ = send(json!({ "state": name, "text": text, "at": at }));
+}
+
+/// Point at something on the screen, and leave the pointer there.
+pub fn point(text: &str, at: [f32; 2], ring: f32) {
+    let _ = send(json!({ "state": "acting", "text": text, "at": at, "ring": ring }));
 }
 
 /// These lines worked in this app; the orb learns from them.
@@ -161,6 +168,7 @@ fn hear(mut s: TcpStream, key: &str, proof: &str, news: impl Fn(News)) -> Option
         text: message["text"].as_str().unwrap_or_default().into(),
         did: serde_json::from_value(message["did"].clone()).unwrap_or_default(),
         at: part(0).zip(part(1)).map(|(x, y)| [x, y]),
+        ring: message["ring"].as_f64().map(|r| r as f32),
         reply: (state == State::Asking).then_some(reply),
     });
     if state == State::Asking {
@@ -198,7 +206,9 @@ mod tests {
             (n.state, n.text.as_str(), n.at),
             (State::Acting, "hi", Some([5.0, -7.5]))
         );
-        assert_eq!(answer, "");
+        assert_eq!((answer.as_str(), n.ring), ("", None));
+        let (n, _) = talk(r#"key {"state":"acting","text":"here","at":[5,7],"ring":30}"#, true);
+        assert_eq!(n.unwrap().ring, Some(30.0));
         for bad in [
             r#"kex {"state":"acting"}"#,
             r#"key {"state":"done"}"#,
