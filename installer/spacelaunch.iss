@@ -10,6 +10,7 @@
 AppId={{6E1C2B0F-7E2B-4C0E-9B55-2D1B6D0F3A71}
 AppName=SpaceLaunch
 AppVersion={#Version}
+UninstallDisplayName=SpaceLaunch
 AppPublisher=SpaceLaunch
 AppPublisherURL=https://github.com/RitvikDayal/spacelaunch
 ; For this user only, so it asks for no administrator.
