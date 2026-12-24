@@ -287,6 +287,13 @@ pub fn progress(p: &Painter, m: &Mood, s: Pose, done: f32) {
     p.add(Shape::line((0..=64).map(at).collect(), line));
 }
 
+/// The microphone is open while the orb shows something else.
+pub fn open_mic(p: &Painter, s: Pose) {
+    let at = s.orb + Vec2::splat(s.orb_r * 0.78);
+    let blue = Color32::from_rgb(0x0f, 0xc3, 0xe8);
+    p.circle(at, 6.0, blue, Stroke::new(2.0_f32, Color32::from_rgb(0x04, 0x4a, 0x78)));
+}
+
 fn molecule(p: &Painter, m: &Mood, at: Pos2, near: f32, turn: f32, atoms: &[(f32, f32, f32)], alpha: f32) {
     let depth = 0.72 + 0.14 * (near + 1.0);
     let place = |(d, a, _): (f32, f32, f32)| at + Vec2::angled(a + turn) * d * depth;

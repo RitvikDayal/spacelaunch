@@ -1,8 +1,9 @@
-//! Speech to text. The microphone is open only while the user holds the orb.
+//! Speech to text. The microphone is open only while the user holds the orb,
+//! or from one press to the next when hands-free is on.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -32,6 +33,8 @@ pub struct Voice {
     /// What was heard, and in which take.
     pub heard: Receiver<(u64, Heard)>,
     level: Arc<AtomicU32>,
+    /// The orb itself is speaking.
+    deaf: Arc<AtomicBool>,
 }
 
 /// Longest request kept, so a stuck key cannot fill the memory.
@@ -44,6 +47,8 @@ const PIECE_SECONDS: usize = 28;
 const PAUSE: usize = 4;
 /// Tenths of a second without a word that end a part of any other request.
 const LONG_PAUSE: usize = 8;
+/// How many tenths longer a pause has to be when nobody lets go of a key.
+const HANDS_FREE_PAUSE: usize = 6;
 /// Speech without a pause that goes on longer waits for the end.
 const LONGEST_PART: usize = 25;
 /// Below this there is no speech.
@@ -123,6 +128,8 @@ enum Hold {
     On(u64),
     /// Only say how loud it is, until the next one.
     Try(u64),
+    /// Listen until the next one, and hand over what is said between long pauses.
+    Open(u64),
     Off,
     /// Let go, and forget what was said.
     Cancel,
@@ -143,6 +150,8 @@ impl Voice {
         let (tx, heard) = channel();
         let level = Arc::new(AtomicU32::new(0));
         let loud = level.clone();
+        let deaf = Arc::new(AtomicBool::new(false));
+        let is_deaf = deaf.clone();
         std::thread::spawn(move || {
             let mut model = None;
             loop {
@@ -172,8 +181,19 @@ impl Voice {
                             wake();
                         };
                         let tried = microphone(mic.as_deref())
-                            .and_then(|(d, _)| record(&d, &holds, &loud, &say, &mut |_, _, _| false));
+                            .and_then(|(d, _)| record(&d, &holds, &loud, None, &say, &mut |_, _, _| false));
                         if let Err(e) = tried {
+                            say(Heard::Failed(e));
+                        }
+                    }
+                    Ok(Hold::Open(take)) => {
+                        let say = |h| {
+                            let _ = tx.send((take, h));
+                            wake();
+                        };
+                        let by = online.as_ref().ok_or(local);
+                        let done = stay_open(&holds, by, mic.as_deref(), &mut model, &loud, &is_deaf, &say);
+                        if let Err(e) = done {
                             say(Heard::Failed(e));
                         }
                     }
@@ -183,7 +203,12 @@ impl Voice {
                 }
             }
         });
-        Voice { hold, heard, level }
+        Voice {
+            hold,
+            heard,
+            level,
+            deaf,
+        }
     }
 
     pub fn start_take(&self, take: u64) {
@@ -193,6 +218,16 @@ impl Voice {
     /// Find out whether the microphone hears the user. `cancel` ends it.
     pub fn try_out(&self, take: u64) {
         let _ = self.hold.send(Hold::Try(take));
+    }
+
+    /// Hear every request until `cancel`.
+    pub fn open(&self, take: u64) {
+        let _ = self.hold.send(Hold::Open(take));
+    }
+
+    /// Hear nothing for now when hands-free, or the orb would obey itself.
+    pub fn set_deaf(&self, deaf: bool) {
+        self.deaf.store(deaf, Relaxed);
     }
 
     pub fn end_take(&self) {
@@ -241,7 +276,7 @@ fn request(
         }
         enough
     };
-    let Some((rate, mut samples, done)) = record(&device, holds, level, say, &mut now)? else {
+    let Some((rate, mut samples, done)) = record(&device, holds, level, None, say, &mut now)? else {
         return Ok(None);
     };
     samples.drain(..done);
@@ -265,6 +300,39 @@ fn request(
     }
 }
 
+/// Hands-free: every request that is followed by a long pause, until a key.
+fn stay_open(
+    holds: &Receiver<Hold>,
+    by: Result<&Model, &Speech>,
+    mic: Option<&str>,
+    model: &mut Option<OfflineRecognizer>,
+    level: &Arc<AtomicU32>,
+    deaf: &Arc<AtomicBool>,
+    say: &impl Fn(Heard),
+) -> Result<(), String> {
+    if let Err(local) = by
+        && !have_model(local)?
+    {
+        fetch_model(local, say)?;
+    }
+    let (device, _) = microphone(mic)?;
+    let mut now = |samples: &[f32], rate, long| {
+        if long {
+            let text = match by {
+                Ok(service) => ask_service(service, samples, rate),
+                Err(local) => read(local, model, samples, rate),
+            };
+            match text {
+                Ok(t) if t.trim().is_empty() => {}
+                Ok(t) => say(Heard::Text(t.trim().into())),
+                Err(e) => say(Heard::Failed(e)),
+            }
+        }
+        long
+    };
+    record(&device, holds, level, Some(deaf), say, &mut now).map(|_| ())
+}
+
 fn rms(s: &[f32]) -> f32 {
     (s.iter().map(|v| v * v).sum::<f32>() / s.len().max(1) as f32).sqrt()
 }
@@ -276,6 +344,8 @@ struct Parts {
     done: usize,
     /// Where the last pause that was read began, and whether it was a long one.
     read: (usize, bool),
+    /// Tenths that a long pause has to be longer.
+    patience: usize,
 }
 
 impl Parts {
@@ -290,7 +360,7 @@ impl Parts {
             let Some((end, quiet)) = pause(new, rate) else {
                 return;
             };
-            let (end, long) = (self.done + end, quiet >= LONG_PAUSE);
+            let (end, long) = (self.done + end, quiet >= LONG_PAUSE + self.patience);
             if (end, long) == self.read {
                 return;
             }
@@ -301,6 +371,21 @@ impl Parts {
             self.done = self.read.0;
         }
     }
+}
+
+/// Keep an open recording short: without what was handed over, without silence,
+/// False: it is talk or noise that never pauses.
+fn trim(tape: &mut Vec<f32>, parts: &mut Parts, rate: usize) -> bool {
+    let quiet = tape.len() > rate * 3 && loudest(tape, rate) < SILENCE;
+    let gone = match parts.done {
+        0 if quiet => tape.len() - rate,
+        done => done,
+    };
+    if gone > 0 {
+        tape.drain(..gone);
+        (parts.done, parts.read) = (0, (0, false));
+    }
+    tape.len() <= rate * LONGEST_PART
 }
 
 /// Where the last word ended, when a pause follows it, and the tenths it lasts.
@@ -343,11 +428,14 @@ fn microphone(wanted: Option<&str>) -> Result<(cpal::Device, String), String> {
     Ok((device, name))
 }
 
+/// The recording up to the next `Hold`, its rate and how much `now` took of it.
+/// `open`: go on without an end, except that nothing is heard while this is set.
 fn record(
     device: &cpal::Device,
 
     holds: &Receiver<Hold>,
     level: &Arc<AtomicU32>,
+    open: Option<&Arc<AtomicBool>>,
     say: &impl Fn(Heard),
     now: &mut dyn FnMut(&[f32], usize, bool) -> bool,
 ) -> Result<Option<(usize, Vec<f32>, usize)>, String> {
@@ -356,19 +444,20 @@ fn record(
     let rate = config.sample_rate() as usize;
     let tape = Arc::new(Mutex::new(Vec::new()));
     let (first, live) = channel();
-    let open = Open {
+    let input = Input {
         device,
         config: config.config(),
         tape: tape.clone(),
         level: level.clone(),
         first,
+        deaf: open.cloned(),
     };
     let stream = match config.sample_format() {
-        SampleFormat::F32 => open.stream::<f32>(),
-        SampleFormat::I16 => open.stream::<i16>(),
-        SampleFormat::U16 => open.stream::<u16>(),
-        SampleFormat::I32 => open.stream::<i32>(),
-        SampleFormat::U8 => open.stream::<u8>(),
+        SampleFormat::F32 => input.stream::<f32>(),
+        SampleFormat::I16 => input.stream::<i16>(),
+        SampleFormat::U16 => input.stream::<u16>(),
+        SampleFormat::I32 => input.stream::<i32>(),
+        SampleFormat::U8 => input.stream::<u8>(),
         other => return Err(format!("The microphone gives {other} sound, which is not supported.")),
     }
     .map_err(no_mic)?;
@@ -377,9 +466,19 @@ fn record(
         say(Heard::Live);
     }
     let started = Instant::now();
-    let mut parts = Parts::default();
+    let mut parts = Parts {
+        patience: if open.is_some() { HANDS_FREE_PAUSE } else { 0 },
+        ..Default::default()
+    };
     let end = loop {
         match holds.recv_timeout(Duration::from_millis(50)) {
+            Err(RecvTimeoutError::Timeout) if open.is_some() => {
+                parts.find(&tape, rate, now);
+                if tape.lock().is_ok_and(|mut t| !trim(&mut t, &mut parts, rate)) {
+                    level.store(0, Relaxed);
+                    return Err("I heard no pause for 25 seconds, so I stopped listening.".into());
+                }
+            }
             Err(RecvTimeoutError::Timeout) if started.elapsed().as_secs() < MAX_SECONDS as u64 => {
                 parts.find(&tape, rate, now);
             }
@@ -392,22 +491,23 @@ fn record(
     Ok((end != Ok(Hold::Cancel)).then_some((rate, samples, parts.done)))
 }
 
-struct Open<'a> {
+struct Input<'a> {
     device: &'a cpal::Device,
     config: cpal::StreamConfig,
     tape: Arc<Mutex<Vec<f32>>>,
     level: Arc<AtomicU32>,
     first: Sender<()>,
+    deaf: Option<Arc<AtomicBool>>,
 }
 
-impl Open<'_> {
+impl Input<'_> {
     fn stream<T: SizedSample>(self) -> Result<cpal::Stream, cpal::Error>
     where
         f32: FromSample<T>,
     {
         let channels = self.config.channels.max(1) as usize;
         let most = self.config.sample_rate as usize * MAX_SECONDS;
-        let (tape, level, first) = (self.tape, self.level, self.first);
+        let (tape, level, first, deaf) = (self.tape, self.level, self.first, self.deaf);
         self.device.build_input_stream(
             self.config,
             move |data: &[T], _: &_| {
@@ -416,7 +516,8 @@ impl Open<'_> {
                     .map(|f| f.iter().map(|s| f32::from_sample_(*s)).sum::<f32>() / channels as f32)
                     .collect();
                 level.store((rms(&mono) * 9.0).min(1.0).to_bits(), Relaxed);
-                if let Ok(mut t) = tape.lock() {
+                let hears = deaf.as_ref().is_none_or(|d| !d.load(Relaxed));
+                if hears && let Ok(mut t) = tape.lock() {
                     let room = most.saturating_sub(t.len());
                     t.extend(mono.iter().take(room));
                 }
@@ -611,6 +712,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_open_recording_stays_short_and_keeps_new_words() {
+        const RATE: usize = 1000;
+        let after = |seconds: usize, loud: f32, done: usize| {
+            let mut tape = vec![loud; seconds * RATE];
+            let mut parts = Parts {
+                done,
+                read: (done, true),
+                ..Default::default()
+            };
+            assert_eq!(trim(&mut tape, &mut parts, RATE), seconds <= LONGEST_PART);
+            (tape.len(), parts.done, parts.read.0)
+        };
+        assert_eq!(after(10, 0.0, 0), (RATE, 0, 0), "silence");
+        assert_eq!(after(10, 0.2, 0), (10 * RATE, 0, 0), "words that are not done");
+        assert_eq!(after(10, 0.2, 4000), (6 * RATE, 0, 0), "words after a request");
+        after(LONGEST_PART + 1, 0.2, 0);
+    }
+
+    #[test]
     fn silence_is_not_speech() {
         assert!(loudest(&vec![0.001; 16000], 16000) < 0.004);
         let mut word = vec![0.0; 16000];
@@ -662,6 +782,29 @@ mod tests {
         });
         assert!(seen > rate && seen < 3 * rate, "{seen}");
         assert_eq!(c.done, 17600);
+    }
+
+    #[test]
+    fn hands_free_waits_longer_for_the_end() {
+        let rate = 16000;
+        for (quiet, patience, long) in [
+            (1.0, 0, true),
+            (1.0, HANDS_FREE_PAUSE, false),
+            (1.6, HANDS_FREE_PAUSE, true),
+        ] {
+            let silence = vec![0.0; (rate as f32 * quiet) as usize];
+            let tape = Mutex::new([vec![0.1; rate], silence].concat());
+            let mut parts = Parts {
+                patience,
+                ..Default::default()
+            };
+            let mut seen = None;
+            parts.find(&tape, rate, &mut |_, _, l| {
+                seen = Some(l);
+                l
+            });
+            assert_eq!(seen, Some(long), "{quiet} {patience}");
+        }
     }
 
     #[test]

@@ -101,6 +101,28 @@ pub fn is_clear(said: &str) -> bool {
     matches!(plan(said, ""), Some(Plan::Scroll(_) | Plan::Open(_)))
 }
 
+/// What words mean that were said near the orb, not to it for certain.
+#[derive(Debug, PartialEq)]
+pub enum Overheard {
+    StopListening,
+    No,
+    Request,
+}
+
+/// `asked`: a question is up. A yes to it takes a click, because an "okay" can
+/// be meant for someone else.
+pub fn overheard(said: &str, asked: bool) -> Option<Overheard> {
+    if plain(said).eq_ignore_ascii_case("stop listening") {
+        return Some(Overheard::StopListening);
+    }
+    if asked {
+        return (yes_or_no(said) == Some(false)).then_some(Overheard::No);
+    }
+    // One word is more often a "so" to someone else than a request.
+    let is_request = said.split_whitespace().nth(1).is_some() || is_clear(said);
+    is_request.then_some(Overheard::Request)
+}
+
 /// The answer to a question, when these words are clearly one.
 pub fn yes_or_no(said: &str) -> Option<bool> {
     let said = said.trim();
@@ -468,6 +490,19 @@ mod tests {
         ] {
             assert!(!is_clear(said), "{said}");
         }
+    }
+
+    #[test]
+    fn overheard_words_never_say_yes() {
+        for said in ["yes", "Okay.", "sure", "yes, do it", "allow it", "open the report"] {
+            assert_eq!(overheard(said, true), None, "{said}");
+        }
+        assert_eq!(overheard("No.", true), Some(Overheard::No));
+        for asked in [true, false] {
+            assert_eq!(overheard("Stop listening.", asked), Some(Overheard::StopListening));
+        }
+        assert_eq!(overheard("So.", false), None);
+        assert_eq!(overheard("open the report", false), Some(Overheard::Request));
     }
 
     #[test]

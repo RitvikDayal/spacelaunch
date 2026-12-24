@@ -24,7 +24,7 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use crate::agent::Model;
 use crate::config::{self, Agent, Config};
 use crate::hand::Consent;
-use crate::instant::{self, PEEK, Plan};
+use crate::instant::{self, Overheard, PEEK, Plan};
 use crate::keys;
 use crate::link::{self, News, State};
 use crate::platform::{self, ASK_SECONDS};
@@ -56,6 +56,8 @@ const LONGEST_ANSWER: usize = 400;
 const KEPT: usize = 10;
 /// The take that only tries the microphone.
 const TRY: u64 = u64::MAX;
+/// Takes above this one hear requests until they are ended.
+const OPEN: u64 = 1 << 63;
 /// The orb's radius at the usual size, and as a dot.
 const ROUND: (f32, f32) = (36.0, 9.0);
 /// The name of the font for titles.
@@ -261,6 +263,11 @@ struct Orb {
     look_of: (Option<SystemTime>, Instant),
     /// The mouse is at the orb.
     near: bool,
+    /// The take that listens without a key being held, and how many there were.
+    hands_free: Option<u64>,
+    opened: u64,
+    /// The press that is still held changed that already.
+    flipped: bool,
 }
 
 fn window(title: &str, size: Vec2) -> ViewportBuilder {
@@ -427,6 +434,9 @@ impl Orb {
             ),
             look_of: (config::changed(), Instant::now()),
             near: false,
+            hands_free: None,
+            opened: 0,
+            flipped: false,
         })
     }
 
@@ -572,10 +582,16 @@ impl Orb {
                 format!("Getting the speech model, only this once: {n}%"),
             );
         }
+        if self.hands_free.is_some() {
+            return self.flip_hands_free();
+        }
         let half_typed = self.typing.as_ref().is_some_and(|t| !t.trim().is_empty());
         let question = self.questions.front().map(|q| (q.sent, q.since));
         if question.is_none() && half_typed {
             return;
+        }
+        if question.is_none() && self.guide.is_none() && config::load().is_ok_and(|c| c.hands_free) {
+            return self.flip_hands_free();
         }
         // The commands of what was just said are still being done.
         if question.is_none() && self.early.is_open() {
@@ -605,6 +621,43 @@ impl Orb {
         }
     }
 
+    fn flip_hands_free(&mut self) {
+        self.flipped = true;
+        let state = if self.working() { State::Thinking } else { State::Idle };
+        if self.hands_free.take().is_some() {
+            self.voice.cancel();
+            return self.show(state, "I stopped listening.");
+        }
+        self.opened += 1;
+        self.hands_free = Some(OPEN + self.opened);
+        self.typing = None;
+        self.show(state, "One moment");
+        self.voice.open(OPEN + self.opened);
+    }
+
+    /// Something heard while hands-free.
+    fn overhear(&mut self, h: Heard) {
+        match h {
+            Heard::Live if self.working() => {}
+            Heard::Live => self.show(State::Idle, "Listening. Press again to stop."),
+            Heard::Loading(n) => self.show(State::Idle, format!("Getting the speech model, only this once: {n}%")),
+            Heard::Failed(e) => {
+                self.voice.cancel();
+                self.hands_free = None;
+                self.show(State::Stopped, e);
+            }
+            Heard::Text(t) => match instant::overheard(&t, !self.questions.is_empty()) {
+                Some(Overheard::StopListening) => self.flip_hands_free(),
+                Some(Overheard::No) => self.answer(false),
+                Some(Overheard::Request) => {
+                    self.submit(&t);
+                }
+                None => {}
+            },
+            Heard::Part(_) => {}
+        }
+    }
+
     /// Take over how the orb should look, soon after the settings changed.
     fn restyle(&mut self) {
         if self.look_of.1.elapsed().as_millis() < 500 {
@@ -615,6 +668,9 @@ impl Orb {
             && let Ok(c) = config::load()
         {
             self.look = c.look;
+            if self.hands_free.is_some() && !c.hands_free {
+                self.flip_hands_free();
+            }
         }
         self.look_of = (now, Instant::now());
     }
@@ -955,7 +1011,8 @@ impl Orb {
     }
 
     fn stop(&mut self) {
-        if self.talk.stop() {
+        let listened = self.hands_free.take().is_some();
+        if self.talk.stop() || listened {
             self.voice.cancel();
         }
         // Dropping it ends it, and with it the sharing.
@@ -1003,6 +1060,12 @@ impl Orb {
             if take == TRY {
                 if let (Heard::Failed(e), Some(g)) = (h, &mut self.guide) {
                     g.mic = Some(e);
+                }
+                continue;
+            }
+            if take > OPEN {
+                if self.hands_free == Some(take) {
+                    self.overhear(h);
                 }
                 continue;
             }
@@ -1277,6 +1340,8 @@ impl Orb {
             }
             if twice && (self.working() || self.talk.on || self.talk.reading || !self.questions.is_empty()) {
                 self.stop();
+            } else if twice && self.hands_free.is_some() {
+                self.flip_hands_free();
             }
             self.escape.1 = Some(Instant::now());
         }
@@ -1296,6 +1361,8 @@ impl Orb {
         }
         match self.state {
             _ if !self.questions.is_empty() => State::Asking,
+            // The microphone is open, so it must look like it.
+            State::Idle if self.hands_free.is_some() => State::Listening,
             s => s,
         }
     }
@@ -1345,6 +1412,7 @@ impl Orb {
         );
         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Hold to talk, click to type"));
         let down = r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
+        self.flipped &= down;
         let moved = ui.input(|i| {
             let way = i.pointer.press_origin().zip(i.pointer.latest_pos());
             way.is_some_and(|(a, b)| a.distance(b) > 6.0)
@@ -1355,7 +1423,7 @@ impl Orb {
                 self.pressed = None;
                 self.grab(ui.ctx());
             }
-            (Some(t), true) if t.elapsed() > HOLD && !self.talk.on => self.hold(),
+            (Some(t), true) if t.elapsed() > HOLD && !self.talk.on && !self.flipped => self.hold(),
             (Some(t), false) => {
                 self.pressed = None;
                 if self.talk.on {
@@ -1411,6 +1479,7 @@ impl Orb {
             _ if typing => "",
             _ if cue.is_some() => cue.as_ref().map_or("", |c| c.0.as_str()),
             State::Idle | State::Done => "",
+            State::Listening if self.state == State::Idle => "",
             State::Listening => "Listening",
             State::Thinking => "Thinking",
             State::Acting => "Working",
@@ -1671,6 +1740,7 @@ impl eframe::App for Orb {
         self.guide_on(dt);
         self.run_next();
         self.restyle();
+        self.voice.set_deaf(self.speaker.is_speaking());
         let pace = match self.calm {
             _ if !self.look.animated => 0.0,
             true => 0.15,
@@ -1720,6 +1790,9 @@ impl eframe::App for Orb {
             }
             if let Some(n) = self.guide.as_ref().and_then(Guide::loading) {
                 paint::progress(&p, &self.mood, pose, n as f32 / 100.0);
+            }
+            if self.hands_free.is_some() && self.mood_state() != State::Listening {
+                paint::open_mic(&p, pose);
             }
             if !(far || is_dot && away < 1.0) {
                 paint::cursor(&p, &self.mood, pose, seconds);

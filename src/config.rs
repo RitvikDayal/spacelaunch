@@ -40,6 +40,8 @@ pub struct Config {
     pub live: bool,
     /// Read answers aloud.
     pub speak: bool,
+    /// One press starts listening, the next one stops it.
+    pub hands_free: bool,
     pub look: Look,
     /// The folder it writes what it learned to.
     skills: Option<PathBuf>,
@@ -168,6 +170,7 @@ fn parse(text: &str) -> Result<Config, String> {
         "front",
         "live",
         "speak",
+        "hands_free",
         "size",
         "animation",
         "shrink",
@@ -222,7 +225,7 @@ fn parse(text: &str) -> Result<Config, String> {
         },
     };
     let on = |key: &str| match &v[key] {
-        Value::Null => Ok(!["speak", "shrink"].contains(&key)),
+        Value::Null => Ok(!["speak", "hands_free", "shrink"].contains(&key)),
         f => f.as_bool().ok_or(format!("{key:?} must be true or false")),
     };
     let (front, live, speak) = (on("front")?, on("live")?, on("speak")?);
@@ -288,6 +291,7 @@ fn parse(text: &str) -> Result<Config, String> {
         front,
         live,
         speak,
+        hands_free: on("hands_free")?,
         look,
         speech,
         local_speech,
@@ -667,6 +671,7 @@ mod tests {
             r#"{"speak":1}"#,
             r#"{"size":2}"#,
             r#"{"shrink":"yes"}"#,
+            r#"{"hands_free":1}"#,
             r#"{"mode":true}"#,
             r#"{"speech":{"run":["x"]}}"#,
             r#"{"speech":{"url":"http://x"}}"#,

@@ -770,6 +770,24 @@ impl Window {
         if r.lost_focus() {
             self.set("hotkey", json!(self.hotkey.trim()));
         }
+        let hands_free = self.settings["hands_free"].as_bool().unwrap_or(false);
+        let all = [
+            ("hold", "Hold to talk"),
+            ("press", "Hands-free: press to start, press to stop"),
+        ];
+        let now = if hands_free { "press" } else { "hold" };
+        if let Some(h) = line(ui, WIDE_LABEL, "Talking", |ui| choose(ui, "talking", now, &all)) {
+            self.set("hands_free", json!(h == "press"));
+        }
+        if hands_free {
+            let mut warning = "It takes everything said near it as a request, also in a call or a video.".to_string();
+            if self.settings["mode"] == "no-ask" {
+                warning += " It also acts without asking you: see Permissions.";
+            }
+            line(ui, WIDE_LABEL, "", |ui| {
+                ui.add(egui::Label::new(RichText::new(warning).color(WARN)).wrap())
+            });
+        }
         let mut live = self.settings["live"].as_bool().unwrap_or(true);
         let r = line(ui, WIDE_LABEL, "While you speak", |ui| {
             ui.checkbox(&mut live, "Start on clear parts, before you let go")
