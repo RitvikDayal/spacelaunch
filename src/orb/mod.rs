@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{
     self, Button, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Key, Pos2, Rect,
-    Sense, Shadow, TextEdit, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
+    Sense, TextEdit, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
 };
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -1317,7 +1317,7 @@ impl Orb {
             job.halign = egui::Align::Center;
             p.layout_job(job)
         };
-        let title = lay(title, 13.0, self.mood.accent());
+        let title = lay(title, 13.0, Color32::from_white_alpha(190));
         let body = lay(body, if body.len() > 120 { 14.0 } else { 17.0 }, Color32::WHITE);
         // A yes must cover all of the question, so a long one scrolls.
         let long = question
@@ -1325,7 +1325,7 @@ impl Orb {
             .filter(|_| body.size().y > TALLEST)
             .map(|q| q.0.clone());
         let tall = |g: &egui::Galley| {
-            if g.is_empty() {
+            if g.text().is_empty() {
                 0.0
             } else {
                 g.size().y.min(TALLEST) + 4.0
@@ -1335,18 +1335,26 @@ impl Orb {
         const GAP: f32 = 92.0;
         let top = if self.below { orb.y + GAP } else { orb.y - GAP - height };
         let area = Rect::from_min_size(pos2(orb.x - TEXT_WIDTH / 2.0, top), vec2(TEXT_WIDTH, height));
-        if long.is_some() {
-            // Scrolling words have no outline, and must read on a white window too.
+        // Typing has a field of its own to stand on.
+        if tall(&title) + tall(&body) > 0.0 {
             let least = if answers { 200.0 } else { 0.0 };
-            let wide = title.size().x.max(body.size().x).max(least);
-            let haze = Shadow {
-                offset: [0, 0],
-                blur: 30,
-                spread: 8,
-                color: Color32::from_black_alpha(205),
+            let text = if long.is_some() {
+                TEXT_WIDTH
+            } else {
+                title.size().x.max(body.size().x)
             };
-            let behind = Rect::from_center_size(area.center(), vec2(wide, height));
-            p.add(haze.as_shape(behind, CornerRadius::same(16)));
+            let size = vec2(text.max(least), height) + vec2(32.0, 20.0);
+            let ease = |name, to| ui.ctx().animate_value_with_time(egui::Id::new(name), to, 0.12);
+            let size = vec2(ease("words wide", size.x), ease("words high", size.y));
+            // It grows away from the orb.
+            let near = if self.below {
+                area.top() - 10.0
+            } else {
+                area.bottom() + 10.0
+            };
+            let middle = near + size.y / 2.0 * if self.below { 1.0 } else { -1.0 };
+            let sheet = Rect::from_center_size(pos2(orb.x, middle), size);
+            p.rect_filled(sheet, CornerRadius::same(14), Color32::from_black_alpha(217));
         }
         let mut y = area.top();
         for g in [title, body] {
@@ -1362,12 +1370,6 @@ impl Orb {
                         });
                 });
             } else {
-                // An outline, so white words read on a white window too.
-                for i in 0..12 {
-                    let by = Vec2::angled(i as f32 * std::f32::consts::TAU / 12.0) * 1.4;
-                    let dark = Color32::from_rgb(21, 24, 29);
-                    p.galley_with_override_text_color(pos2(orb.x, y) + by, g.clone(), dark);
-                }
                 p.galley(pos2(orb.x, y), g, Color32::WHITE);
             }
             y += h;
@@ -1391,7 +1393,7 @@ impl Orb {
             }
         } else if cue.is_some() {
             let skip = Button::new(egui::RichText::new("Skip practice").size(15.0).color(Color32::WHITE))
-                .fill(Color32::from_black_alpha(200))
+                .fill(Color32::from_gray(45))
                 .corner_radius(CornerRadius::same(17));
             let place = Rect::from_center_size(pos2(orb.x, row), vec2(130.0, 34.0));
             if ui.put(place, skip).clicked() {

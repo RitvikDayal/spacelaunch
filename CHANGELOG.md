@@ -9,6 +9,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 - Start with Windows: tick it at the end of that tour, or in the settings under Permissions.
 
 **Better**
+- The orb's words are plain white on a dark, slightly see-through panel, without the outline that made them hard to read.
 - Typing where the keyboard already is, such as in Notepad, no longer asks first. Web pages still ask.
 
 ## 0.4.0 (2026-12-24)
