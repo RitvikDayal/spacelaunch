@@ -159,7 +159,7 @@ fn style(ctx: &Context) {
         v.extreme_bg_color = DEEP;
         v.override_text_color = Some(INK);
         v.selection.bg_fill = Color32::from_rgb(0x0a, 0x6f, 0x92);
-        v.selection.stroke = Stroke::new(1.0, INK);
+        v.selection.stroke = Stroke::new(1.0_f32, INK);
         for (w, line) in [
             (&mut v.widgets.noninteractive, LINE),
             (&mut v.widgets.inactive, LINE),
@@ -168,8 +168,8 @@ fn style(ctx: &Context) {
             (&mut v.widgets.open, SOFT),
         ] {
             (w.bg_fill, w.weak_bg_fill) = (SHEET, SHEET);
-            w.bg_stroke = Stroke::new(1.0, line);
-            w.fg_stroke = Stroke::new(2.0, INK);
+            w.bg_stroke = Stroke::new(1.0_f32, line);
+            w.fg_stroke = Stroke::new(2.0_f32, INK);
             w.corner_radius = 5.into();
             w.expansion = 0.0;
         }
@@ -488,7 +488,7 @@ impl Window {
         let on_ring = |k: usize, a: f32| mid + lean * ([76.0, 104.0, 130.0][k % 3] * vec2(a.cos(), a.sin() * 0.86));
         for k in 0..3 {
             let ring: Vec<Pos2> = (0..=72).map(|n| on_ring(k, n as f32 * 5_f32.to_radians())).collect();
-            p.line(ring, Stroke::new(1.0, LINE));
+            p.line(ring, Stroke::new(1.0_f32, LINE));
         }
         let pose = Pose {
             orb: mid,
@@ -505,7 +505,7 @@ impl Window {
         for (i, (ai, row)) in AIS.iter().zip(&self.rows).enumerate() {
             let q = on_ring(i, i as f32 * 2.4 + turn * (1.0 - 0.2 * (i % 3) as f32));
             let (size, edge) = if i == self.picked { (8.5, INK) } else { (6.0, SOFT) };
-            p.circle(q, size, if row.ready { ON } else { PANE }, Stroke::new(1.5, edge));
+            p.circle(q, size, if row.ready { ON } else { PANE }, Stroke::new(1.5_f32, edge));
             let font = FontId::proportional(13.0);
             p.text(q + vec2(0.0, 11.0), Align2::CENTER_TOP, ai.title, font, edge);
             if at.is_some_and(|c| c.distance(q) < 24.0) {
@@ -536,16 +536,16 @@ impl Window {
                 p.rect_filled(r, 0.0, if here { SHEET } else { SHEET.gamma_multiply(0.5) });
             }
             if answer.has_focus() {
-                p.rect_stroke(r, 0.0, Stroke::new(1.5, ON), egui::StrokeKind::Inside);
+                p.rect_stroke(r, 0.0, Stroke::new(1.5_f32, ON), egui::StrokeKind::Inside);
             }
-            p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, LINE));
+            p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0_f32, LINE));
             let y = r.center().y;
             let (dot, edge) = if row.ready {
                 (ON, ON)
             } else {
                 (Color32::TRANSPARENT, SOFT)
             };
-            p.circle(pos2(r.left() + 14.0, y), 4.0, dot, Stroke::new(1.5, edge));
+            p.circle(pos2(r.left() + 14.0, y), 4.0, dot, Stroke::new(1.5_f32, edge));
             let font = FontId::proportional(14.5);
             let name_at = pos2(r.left() + 28.0, y);
             p.text(name_at, Align2::LEFT_CENTER, ai.title, font.clone(), INK);
