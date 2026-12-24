@@ -1,10 +1,6 @@
 # Makes target\installer\spacelaunch.msix from target\release, unsigned: the Store signs it.
-param(
-    [Parameter(Mandatory)] [string] $Name,
-    [Parameter(Mandatory)] [string] $Publisher,
-    [Parameter(Mandatory)] [string] $PublisherName,
-    [string] $Bin = "$PSScriptRoot\..\..\target\release"
-)
+# -Test makes one that installs on this PC, as administrator: Add-AppxPackage spacelaunch.msix -AllowUnsigned
+param([string] $Bin = "$PSScriptRoot\..\..\target\release", [switch] $Test)
 $ErrorActionPreference = 'Stop'
 $root = Resolve-Path "$PSScriptRoot\..\.."
 $version = [regex]::Match([IO.File]::ReadAllText("$root\Cargo.toml"), '(?m)^version = "(\d+\.\d+\.\d+)"').Groups[1].Value
@@ -14,9 +10,9 @@ $folder = "$to\msix-$([guid]::NewGuid())"
 New-Item -ItemType Directory "$folder\store" -Force | Out-Null
 Copy-Item "$Bin\spacelaunch.exe", "$Bin\spacelaunch-orb.exe", "$root\LICENSE", "$root\NOTICE" $folder
 Copy-Item "$PSScriptRoot\*.png" "$folder\store"
-$text = [IO.File]::ReadAllText("$PSScriptRoot\AppxManifest.xml")
-$values = @{ NAME = $Name; PUBLISHER = $Publisher; VERSION = $version; PUBLISHER_NAME = $PublisherName }
-foreach ($k in $values.Keys) { $text = $text.Replace("{$k}", [Security.SecurityElement]::Escape($values[$k])) }
+$text = [IO.File]::ReadAllText("$PSScriptRoot\AppxManifest.xml").Replace('{VERSION}', $version)
+# Windows takes an unsigned package only with this number in its publisher.
+if ($Test) { $text = $text -replace 'Publisher="CN=[^"]*"', 'Publisher="CN=SpaceLaunch test, OID.2.25.311729368913984317654407730594956997722=1"' }
 [IO.File]::WriteAllText("$folder\AppxManifest.xml", $text)
 $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\makeappx.exe" | Sort-Object { [version] $_.Directory.Parent.Name } | Select-Object -Last 1
 if (-not $tool) { throw 'makeappx.exe is missing; it comes with the Windows SDK' }

@@ -1,15 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- For the Microsoft Store, which signs it: see pack.ps1. NAME, PUBLISHER and PUBLISHER_NAME come from Partner Center. -->
+<!-- For the Microsoft Store, which signs it: see pack.ps1. The name and publisher are those Partner Center gave it. -->
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
          xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
          xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
          xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
          xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
          IgnorableNamespaces="uap uap5 desktop4 rescap">
-  <Identity Name="{NAME}" Publisher="{PUBLISHER}" Version="{VERSION}.0" ProcessorArchitecture="x64" />
+  <Identity Name="RitvikDayal.SpaceLaunch" Publisher="CN=F39A3E00-554C-44C0-B19C-B453FECA9C11" Version="{VERSION}.0" ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>SpaceLaunch</DisplayName>
-    <PublisherDisplayName>{PUBLISHER_NAME}</PublisherDisplayName>
+    <PublisherDisplayName>RitvikDayal</PublisherDisplayName>
     <Logo>store\logo50.png</Logo>
   </Properties>
   <Dependencies>
