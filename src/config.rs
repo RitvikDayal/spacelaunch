@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus};
+use std::time::SystemTime;
 
 use global_hotkey::hotkey::HotKey;
 use regex::Regex;
@@ -9,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::agent::Model;
 use crate::hand::Consent;
+use crate::keys;
 use crate::skills::{Memory, computer_use};
 
 pub enum Agent {
@@ -63,6 +65,35 @@ pub fn path() -> Option<PathBuf> {
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
     };
     Some(base?.join("spacelaunch").join("config.json"))
+}
+
+/// When the settings were last written.
+pub fn changed() -> Option<SystemTime> {
+    std::fs::metadata(path()?).ok()?.modified().ok()
+}
+
+/// The settings as written, for the window that edits them.
+pub fn raw() -> Result<Value, String> {
+    match std::fs::read_to_string(path().ok_or("no settings folder")?) {
+        Ok(t) => serde_json::from_str(t.trim_start_matches('\u{feff}')).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Change the settings; what would not load again is not written.
+pub fn change(edit: impl FnOnce(&mut Value)) -> Result<(), String> {
+    let path = path().ok_or("no settings folder")?;
+    let mut v = raw()?;
+    edit(&mut v);
+    let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
+    parse(&text)?;
+    let new = path.with_extension("json.new");
+    path.parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&new, text + "\n"))
+        .and_then(|()| std::fs::rename(&new, &path))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 pub fn load() -> Result<Config, String> {
@@ -290,11 +321,16 @@ impl Config {
     /// The agent with this name.
     pub fn agent(&self, name: &str) -> Result<(&str, Agent), String> {
         let (name, settings) = self.agents.iter().find(|(n, _)| n == name).ok_or("no such agent")?;
-        let agent = read_agent(settings)?;
+        let mut agent = read_agent(settings)?;
+        if let Agent::Model { model, .. } = &mut agent {
+            model.key = keys::get(&model.url).or(model.key.take());
+        }
         if let (Agent::Model { model, .. }, Some(var)) = (&agent, settings["key_env"].as_str())
             && model.key.is_none()
         {
-            return Err(format!("{name} needs an API key in the environment variable {var}"));
+            return Err(format!(
+                "{name} needs an API key: add it in Settings, or in the environment variable {var}"
+            ));
         }
         Ok((name, agent))
     }
@@ -302,7 +338,7 @@ impl Config {
 
 /// The program on PATH, with the endings Windows needs. Never the current
 /// folder, where a downloaded project could plant one.
-fn find_program(name: &str) -> Option<PathBuf> {
+pub fn find_program(name: &str) -> Option<PathBuf> {
     let endings: &[&str] = if cfg!(windows) {
         &[".exe", ".cmd", ".bat"]
     } else {

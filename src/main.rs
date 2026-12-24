@@ -4,11 +4,12 @@ use spacelaunch::agent::{self, Model};
 use spacelaunch::config::{self, Agent};
 use spacelaunch::hand::Consent;
 use spacelaunch::mcp::Session;
-use spacelaunch::{instant, mcp, orb, platform, risk};
+use spacelaunch::{instant, mcp, orb, platform, risk, settings as window};
 
 const USAGE: &str = "usage:
   spacelaunch \"use gemini to prepare notes on X\"        start the AI you name with your request
   spacelaunch orb                                        the orb: hold it and say what you want
+  spacelaunch settings                                   AIs and their keys, voice, permissions
   spacelaunch [--text]                                   tools for an AI app (MCP over stdio)
   spacelaunch run --model NAME [--url URL] [--text] TASK  use a model directly
 
@@ -33,6 +34,10 @@ fn or_fail<T>(r: Result<T, String>) -> T {
 }
 
 fn main() {
+    // Opens even when the settings are wrong, because it says what is.
+    if std::env::args().skip(1).eq(["settings"]) {
+        return or_fail(window::run());
+    }
     let settings = or_fail(config::load());
     risk::always_ask(&settings.always_ask);
     let mut args: Vec<String> = std::env::args().skip(1).collect();

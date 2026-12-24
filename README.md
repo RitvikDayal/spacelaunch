@@ -96,11 +96,22 @@ spacelaunch "use deepseek to write the reply in Slack"
 
 A name counts after *use, using, ask, with, via, let, have* or *tell*. Without one, the default is used.
 
-Known names: `claude`, `chatgpt` or `codex`, `gemini`, `grok`, `cursor` (these start that AI's own app, which must be installed and signed in) and `deepseek` (reads `DEEPSEEK_API_KEY`). An AI started this way can only use your desktop if you also did its setup above.
+Known names: `claude`, `chatgpt` or `codex`, `gemini`, `grok`, `cursor` (these start that AI's own app, which must be installed and signed in) and `deepseek` (needs a key). Once you save a key for ChatGPT, Gemini or Grok, that name uses the key instead of the app. An AI started this way can only use your desktop if you also did its setup above.
 
 ## Settings
 
-Optional. `%APPDATA%\spacelaunch\config.json` on Windows, `~/.config/spacelaunch/config.json` elsewhere, or the file named in `SPACELAUNCH_CONFIG`. A misspelled setting is an error, never ignored.
+Right-click the orb and choose Settings, or run `spacelaunch settings`: connect AIs, save their keys, and choose the microphone and what it may do without asking.
+
+A key you save there (Windows only so far):
+
+- is kept encrypted by Windows in its Credential Manager, for your account on this computer. It is not in the settings file.
+- is never shown again, not even part of it. You can replace or remove it.
+- belongs to one server, and is not sent to any other, also when the settings change.
+- cannot be reached by the AI: SpaceLaunch refuses to open its own window.
+
+What this cannot stop: a program that already runs under your Windows account can ask Windows for the key, as with any app that saves one. Use a key with a spending limit.
+
+The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows, `~/.config/spacelaunch/config.json` elsewhere, or the file named in `SPACELAUNCH_CONFIG`. A misspelled setting is an error, never ignored.
 
 ```json
 {
@@ -138,7 +149,7 @@ Optional. `%APPDATA%\spacelaunch\config.json` on Windows, `~/.config/spacelaunch
 | `no-ask` | Asks nothing. **It can then send, buy and delete on its own**, so use it only where a mistake costs nothing. Clicking a control named in `always_ask` still asks, but keys and drags do not; passwords, password managers, `never_apps` and dangerous shell text stay blocked; Esc twice still stops it |
 | `dry-run` | Asks before sharing an app, looks at it and says what it would do and where it would ask, but sends nothing to it |
 
-- Keys stay in the environment; the file only names the variable.
+- The file never holds a key, only the name of an environment variable that can. A key saved in the window comes first.
 
 ## What it does to stay safe
 

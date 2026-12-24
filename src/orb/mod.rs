@@ -3,14 +3,14 @@
 
 mod brain;
 mod desk;
-mod paint;
+pub mod paint;
 mod voice;
 
 use std::collections::VecDeque;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{
     self, Button, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Key, Pos2, Rect,
@@ -23,6 +23,7 @@ use crate::agent::Model;
 use crate::config::{self, Config};
 use crate::hand::Consent;
 use crate::instant::{self, PEEK, Plan};
+use crate::keys;
 use crate::link::{self, News, State};
 use crate::platform::{self, ASK_SECONDS};
 use brain::{Answer, Brain};
@@ -175,6 +176,8 @@ struct Orb {
     typing: Option<String>,
     ctx: Context,
     brain: Option<Brain>,
+    /// When the settings the running parts started with were written.
+    settled: Option<SystemTime>,
     /// Does what needs no AI.
     quick: Option<Brain>,
     /// What it is doing, for the AI in case it cannot.
@@ -235,14 +238,21 @@ pub fn run(config: &Config) -> Result<(), String> {
         centered: true,
         ..Default::default()
     };
-    let (speech, mic, hotkey) = (config.speech.clone(), config.mic.clone(), config.hotkey.clone());
+    let mut speech = config.speech.clone();
+    if let Some(s) = &mut speech {
+        s.key = keys::get(&s.url).or(s.key.take());
+    }
+    let (mic, hotkey) = (config.mic.clone(), config.hotkey.clone());
     let start =
         move |cc: &eframe::CreationContext| Ok(Box::new(Orb::new(cc, speech, mic, hotkey)?) as Box<dyn eframe::App>);
     eframe::run_native(TITLE, options, Box::new(start)).map_err(|e| e.to_string())
 }
 
+pub use desk::{calm as is_calm, drop_console};
+pub use voice::microphones;
+
 /// The system's own font, when it is where Windows keeps it.
-fn fonts(ctx: &Context) {
+pub fn fonts(ctx: &Context) {
     let mut f = FontDefinitions::default();
     if let Ok(b) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
         f.font_data.insert("system".into(), Arc::new(FontData::from_owned(b)));
@@ -287,7 +297,7 @@ impl Orb {
         let wake = ctx.clone();
         Ok(Orb {
             liquid: Liquid::new(cc.gl.as_ref().ok_or("no OpenGL")?)?,
-            mood: Mood::new(),
+            mood: Mood::default(),
             calm: desk::calm(),
             state: State::Idle,
             text: hello,
@@ -302,6 +312,7 @@ impl Orb {
             typing: None,
             ctx: ctx.clone(),
             brain: None,
+            settled: config::changed(),
             quick: None,
             given: None,
             peeking: None,
@@ -349,6 +360,7 @@ impl Orb {
             return;
         }
         let Some(take) = self.talk.start() else { return };
+        self.renew();
         self.typing = None;
         self.goal = None;
         self.early = Early::default();
@@ -391,6 +403,7 @@ impl Orb {
         if self.busy() {
             return false;
         }
+        self.renew();
         self.show(State::Thinking, request);
         let started = self.start(request);
         let ok = started.is_ok();
@@ -398,6 +411,15 @@ impl Orb {
             self.show(State::Stopped, e);
         }
         ok
+    }
+
+    /// Start anew with settings that changed: another key, model or permission.
+    fn renew(&mut self) {
+        let now = config::changed();
+        if now != self.settled && !self.working() {
+            (self.brain, self.quick, self.peeking) = (None, None, None);
+            self.settled = now;
+        }
     }
 
     /// Have the AI for this request running. False: it only has a terminal app.
@@ -821,6 +843,14 @@ impl Orb {
         r.context_menu(|ui| {
             if ui.button("Copy the last answer").clicked() {
                 ui.ctx().copy_text(self.answer.clone());
+                ui.close();
+            }
+            if ui.button("Settings").clicked() {
+                platform::let_others_show();
+                let us = std::env::current_exe();
+                if let Err(e) = us.and_then(|us| Command::new(us).arg("settings").spawn()) {
+                    self.show(State::Stopped, format!("Settings did not open: {e}"));
+                }
                 ui.close();
             }
             if ui.button("Stop").clicked() {

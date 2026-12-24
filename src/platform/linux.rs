@@ -98,3 +98,8 @@ pub fn title(_: &str) -> Option<String> {
 pub fn show(_: &str) {}
 
 pub fn let_others_show() {}
+
+/// shortcut: only Windows finds a window by its title; elsewhere a second one opens.
+pub fn raise(_: &str) -> bool {
+    false
+}

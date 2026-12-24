@@ -240,6 +240,14 @@ fn loudest(samples: &[f32], rate: usize) -> f32 {
     samples.chunks(rate / 10).map(rms).fold(0.0, f32::max)
 }
 
+pub fn microphones() -> Vec<String> {
+    let found = cpal::default_host().input_devices();
+    let names = found.into_iter().flatten();
+    names
+        .filter_map(|d| Some(d.description().ok()?.name().to_string()))
+        .collect()
+}
+
 /// The one whose name holds `wanted`, or the system's default.
 fn microphone(wanted: Option<&str>) -> Result<(cpal::Device, String), String> {
     let host = cpal::default_host();
@@ -478,6 +486,7 @@ fn ask_service(m: &Model, samples: &[f32], rate: usize) -> Result<String, String
     let mut call = ureq::post(format!("{}/audio/transcriptions", m.url.trim_end_matches('/')))
         .config()
         .timeout_global(Some(Duration::from_secs(60)))
+        .max_redirects(0)
         .build()
         .header("Content-Type", format!("multipart/form-data; boundary={EDGE}"));
     if let Some(k) = &m.key {

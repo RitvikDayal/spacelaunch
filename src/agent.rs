@@ -46,6 +46,50 @@ pub fn check_url(url: &str) -> Result<bool, String> {
     }
 }
 
+/// What a server said about a failed request. Some repeat part of the key.
+pub fn why_refused(status: u16, text: &str) -> String {
+    let about_key = text.to_lowercase().contains("api key") || text.contains("api_key");
+    if matches!(status, 401 | 403) || status == 400 && about_key {
+        return "The key was not accepted. Check it on the provider's page, then save it again in Settings.".into();
+    }
+    let short: String = text.chars().take(400).collect();
+    format!("the model server said {status}: {short}")
+}
+
+/// The models a server offers, newest first. Also tells whether the key works.
+pub fn models(url: &str, key: Option<&str>) -> Result<Vec<String>, String> {
+    let local = check_url(url)?;
+    let mut config = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(if local { 3 } else { 20 })))
+        .max_redirects(0)
+        .http_status_as_error(false);
+    if local {
+        config = config.proxy(None);
+    }
+    let agent: ureq::Agent = config.build().into();
+    let mut request = agent.get(format!("{}/models", url.trim_end_matches('/')));
+    if let Some(k) = key {
+        request = request.header("authorization", format!("Bearer {}", k.trim()));
+    }
+    let mut reply = request.call().map_err(|e| match local {
+        true => "Not running. Start it, then look again.".to_string(),
+        false => format!("Could not reach the server: {e}"),
+    })?;
+    let text = reply.body_mut().read_to_string().map_err(|e| e.to_string())?;
+    if !reply.status().is_success() {
+        return Err(why_refused(reply.status().as_u16(), &text));
+    }
+    let v: Value = serde_json::from_str(&text).map_err(|_| "The server did not send a list of models.")?;
+    let mut found: Vec<(i64, String)> = v["data"]
+        .as_array()
+        .ok_or("The server did not send a list of models.")?
+        .iter()
+        .filter_map(|m| Some((m["created"].as_i64().unwrap_or(0), m["id"].as_str()?.to_string())))
+        .collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    Ok(found.into_iter().map(|(_, id)| id).collect())
+}
+
 const RETRY: Duration = Duration::from_secs(1);
 
 /// One request to the model; returns its answer, which may still be coming.
@@ -117,8 +161,7 @@ pub fn chat(model: &Model) -> Result<impl FnMut(&Value) -> Result<Reply, String>
             .read_to_string()
             .map_err(|e| format!("the model's answer was cut off: {e}"))?;
         if !reply.status().is_success() {
-            let short: String = text.chars().take(400).collect();
-            return Err(format!("the model server said {}: {short}", reply.status()));
+            return Err(why_refused(reply.status().as_u16(), &text));
         }
         let v: Value = serde_json::from_str(&text).map_err(|e| format!("the model server did not send JSON: {e}"))?;
         let first = &v["choices"][0];

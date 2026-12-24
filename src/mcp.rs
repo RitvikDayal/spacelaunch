@@ -249,6 +249,15 @@ fn learn(s: &mut Session, args: &Value) -> Result<String, String> {
     Ok(format!("saved in {}", path.display()))
 }
 
+/// The AI must not reach the window that holds its limits and the keys.
+fn not_us(app: &str) -> Result<(), String> {
+    let us = std::env::current_exe().unwrap_or_default();
+    match same_app(app, "spacelaunch") || same_app(app, &us.to_string_lossy()) {
+        true => Err("SpaceLaunch itself is never shared; the user changes its settings".into()),
+        false => Ok(()),
+    }
+}
+
 /// Have this app shared, after asking the user. True: it was not before.
 fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
     let app = args["app"]
@@ -266,6 +275,7 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
     let title = platform::title(app).unwrap_or_default();
     s.hand = None;
     ruled_out(&s.never, &[app.into()])?;
+    not_us(app)?;
     not_refused(s, app)?;
     platform::find(app)?;
     link::tell(State::Thinking, &format!("Opening {app}"), None);
@@ -289,7 +299,9 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
     }
     let opened = platform::open(app)?;
     // An app can answer to several names; the settings may use another.
-    ruled_out(&s.never, &platform::names(opened.target.pid))?;
+    let names = platform::names(opened.target.pid);
+    ruled_out(&s.never, &names)?;
+    names.iter().try_for_each(|n| not_us(n))?;
     let mut h = Hand::new(app, opened, Box::new(link::ask), s.consent)?;
     h.thousandths = s.thousandths;
     h.look()?;
@@ -589,6 +601,11 @@ mod tests {
         assert!(ruled_out(&[], &names(&["x", r"C:\Program Files\KeePassXC\KeePassXC.exe"])).is_err());
         let e = call(&mut Session::default(), true, "attach", &json!({ "app": "KeePassXC" })).unwrap_err();
         assert!(e.contains("password managers"), "{e}");
+        // Nor the window with its own limits and keys.
+        for us in ["spacelaunch", "SpaceLaunch.exe", r"C:\x\spacelaunch.exe"] {
+            let e = call(&mut Session::default(), true, "attach", &json!({ "app": us })).unwrap_err();
+            assert!(e.contains("itself is never shared"), "{e}");
+        }
     }
 
     #[test]

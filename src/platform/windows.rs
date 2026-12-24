@@ -150,6 +150,19 @@ pub fn show(app: &str) {
     }
 }
 
+/// Bring our own open window with this title to the front. False: there is none.
+pub fn raise(title: &str) -> bool {
+    // SAFETY: plain calls; the handle is used at once, and a stale one only fails.
+    unsafe {
+        let Ok(h) = FindWindowW(None, &HSTRING::from(title)) else {
+            return false;
+        };
+        let _ = ShowWindowAsync(h, SW_RESTORE);
+        let _ = SetForegroundWindow(h);
+    }
+    true
+}
+
 /// Let the AI's program bring an app to the front: only the program the user
 /// just used may, and that is the orb.
 pub fn let_others_show() {
