@@ -33,7 +33,11 @@ const BATCH: Duration = Duration::from_secs(8);
 /// How long a named control may take to show up.
 const APPEARS: Duration = Duration::from_secs(3);
 /// How long a page may take to list its controls.
-const READY: Duration = Duration::from_secs(3);
+const READY: Duration = Duration::from_secs(6);
+/// Their windows always hold a page; without one it is still loading.
+/// shortcut: apps built on a browser are not known here, so theirs can still look empty.
+const BROWSERS: [&str; 6] = ["msedge", "chrome", "firefox", "brave", "vivaldi", "opera"];
+const LOADING: &str = "\nThe page has not loaded yet, so its controls are missing here. That does not mean it is empty: `act` with `wait 3000`, then look at what comes back.\n";
 /// To reach a control further down; a page can grow while it scrolls.
 const MAX_SCROLLS: usize = 5;
 const SETTLE: Duration = Duration::from_millis(150);
@@ -622,6 +626,10 @@ impl Hand {
             text += &more;
             plain += &more;
         }
+        if page_missing(&self.app, &view.elements) {
+            text += LOADING;
+            plain += LOADING;
+        }
         self.seen = Some(view);
         Ok(Look {
             text,
@@ -668,7 +676,7 @@ impl Hand {
             std::thread::sleep(SETTLE);
             let Ok(view) = self.view() else { continue };
             let now = view.elements.len();
-            if now == last && !has_empty_page(&view.elements) {
+            if now == last && !page_missing(&self.app, &view.elements) {
                 return;
             }
             last = now;
@@ -1269,16 +1277,18 @@ fn landed(text: &str, before: &[String], now: &[String]) -> bool {
             || now.iter().any(new_end))
 }
 
-/// Whether there is a page with nothing in it. A document with a value is a text editor.
-fn has_empty_page(elements: &[AxElement]) -> bool {
+/// Whether a page is not there yet, or has nothing in it. A document with a value is a text editor.
+fn page_missing(app: &str, elements: &[AxElement]) -> bool {
     let is_page = |e: &&AxElement| e.role == "document" && e.value.is_none();
-    elements.iter().find(is_page).is_some_and(|page| {
-        let inside = |e: &AxElement| {
-            let (x, y) = (e.x + e.w / 2, e.y + e.h / 2);
-            x > page.x && y > page.y && x < page.x + page.w && y < page.y + page.h
-        };
-        !elements.iter().any(|e| !is_page(&e) && inside(e))
-    })
+    let Some(page) = elements.iter().find(is_page) else {
+        let editor = elements.iter().any(|e| e.role == "document");
+        return !editor && BROWSERS.contains(&app.to_lowercase().trim_end_matches(".exe"));
+    };
+    let inside = |e: &AxElement| {
+        let (x, y) = (e.x + e.w / 2, e.y + e.h / 2);
+        x > page.x && y > page.y && x < page.x + page.w && y < page.y + page.h
+    };
+    !elements.iter().any(|e| !is_page(&e) && inside(e))
 }
 
 /// A question longer than the screen would push its buttons off it.
@@ -1377,10 +1387,13 @@ mod tests {
             serde_json::from_value(json!({ "role": role, "value": value, "x": x, "y": 0, "w": w, "h": 100 })).unwrap()
         };
         let (page, button) = (el("document", None, 0, 100), el("button", None, 10, 20));
-        assert!(has_empty_page(&[page.clone(), el("button", None, 200, 20)]));
-        assert!(!has_empty_page(&[page, button.clone()]));
-        assert!(!has_empty_page(&[el("document", Some(""), 0, 100)]));
-        assert!(!has_empty_page(&[button]));
+        assert!(page_missing("notepad", &[page.clone(), el("button", None, 200, 20)]));
+        assert!(!page_missing("notepad", &[page, button.clone()]));
+        assert!(!page_missing("notepad", &[el("document", Some(""), 0, 100)]));
+        assert!(!page_missing("notepad", &[button]));
+        // Only its title bar is listed.
+        let bar = [el("button", None, 0, 20)];
+        assert!(page_missing("msedge", &bar) && !page_missing("CalculatorApp", &bar));
     }
 
     #[test]
