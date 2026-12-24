@@ -46,11 +46,31 @@ pub fn check_url(url: &str) -> Result<bool, String> {
     }
 }
 
+/// False for models that by their name only speak, listen, draw or compare.
+fn can_chat(name: &str) -> bool {
+    const OTHER: [&str; 10] = [
+        "live",
+        "realtime",
+        "audio",
+        "transcribe",
+        "tts",
+        "whisper",
+        "image",
+        "embedding",
+        "moderation",
+        "sora",
+    ];
+    !name.split(['-', '/', '_']).any(|part| OTHER.contains(&part)) && !name.contains("dall-e")
+}
+
 /// What a server said about a failed request. Some repeat part of the key.
 pub fn why_refused(status: u16, text: &str) -> String {
     let about_key = text.to_lowercase().contains("api key") || text.contains("api_key");
     if matches!(status, 401 | 403) || status == 400 && about_key {
         return "The key was not accepted. Check it on the provider's page, then save it again in Settings.".into();
+    }
+    if text.contains("reasoning_effort") || text.contains("not a chat model") {
+        return "This model does not work with SpaceLaunch. Pick another one in Settings.".into();
     }
     let short: String = text.chars().take(400).collect();
     format!("the model server said {status}: {short}")
@@ -84,6 +104,7 @@ pub fn models(url: &str, key: Option<&str>) -> Result<Vec<String>, String> {
         .as_array()
         .ok_or("The server did not send a list of models.")?
         .iter()
+        .filter(|m| m["id"].as_str().is_some_and(can_chat))
         .filter_map(|m| Some((m["created"].as_i64().unwrap_or(0), m["id"].as_str()?.to_string())))
         .collect();
     found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -107,6 +128,8 @@ pub fn chat(model: &Model) -> Result<impl FnMut(&Value) -> Result<Reply, String>
     let url = format!("{}/chat/completions", model.url.trim_end_matches('/'));
     let auth = model.key.as_ref().map(|k| format!("Bearer {}", k.trim()));
     let (name, think) = (model.name.clone(), model.think);
+    // Some of OpenAI's models only take tools when told not to reason, others do not know the word.
+    let mut no_effort = false;
     Ok(move |messages: &Value| {
         let functions: Vec<Value> = tools()
             .as_array()
@@ -122,52 +145,63 @@ pub fn chat(model: &Model) -> Result<impl FnMut(&Value) -> Result<Reply, String>
             // Thinking out loud makes a click take many times longer.
             body["chat_template_kwargs"] = json!({ "enable_thinking": think });
         }
-        let send = || {
-            let mut request = agent.post(&url).header("content-type", "application/json");
-            if let Some(auth) = &auth {
-                request = request.header("authorization", auth);
+        loop {
+            if no_effort {
+                body["reasoning_effort"] = json!("none");
             }
-            request.send(body.to_string())
-        };
-        let mut reply = send();
-        // Nothing has run on this answer yet, so asking once more is safe.
-        let blip = match &reply {
-            Ok(r) => matches!(r.status().as_u16(), 429 | 500 | 502 | 503 | 529),
-            Err(ureq::Error::Timeout(_)) => false,
-            Err(_) => true,
-        };
-        if blip {
-            std::thread::sleep(RETRY);
-            reply = send();
-        }
-        let mut reply = reply.map_err(|e| {
-            let hint = if local {
-                ". Is the model's program running on this computer?"
-            } else {
-                ""
+            let send = || {
+                let mut request = agent.post(&url).header("content-type", "application/json");
+                if let Some(auth) = &auth {
+                    request = request.header("authorization", auth);
+                }
+                request.send(body.to_string())
             };
-            format!("cannot reach the model at {url}: {e}{hint}")
-        })?;
-        let streams = reply
-            .headers()
-            .get("content-type")
-            .and_then(|t| t.to_str().ok())
-            .is_some_and(|t| t.starts_with("text/event-stream"));
-        if reply.status().is_success() && streams {
-            return Ok(Reply::stream(BufReader::new(reply.into_body().into_reader())));
-        }
-        let text = reply
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| format!("the model's answer was cut off: {e}"))?;
-        if !reply.status().is_success() {
-            return Err(why_refused(reply.status().as_u16(), &text));
-        }
-        let v: Value = serde_json::from_str(&text).map_err(|e| format!("the model server did not send JSON: {e}"))?;
-        let first = &v["choices"][0];
-        match &first["message"] {
-            Value::Null => Err("the model server sent no message".into()),
-            m => Ok(Reply::whole(m.clone(), &first["finish_reason"])),
+            let mut reply = send();
+            // Nothing has run on this answer yet, so asking once more is safe.
+            let blip = match &reply {
+                Ok(r) => matches!(r.status().as_u16(), 429 | 500 | 502 | 503 | 529),
+                Err(ureq::Error::Timeout(_)) => false,
+                Err(_) => true,
+            };
+            if blip {
+                std::thread::sleep(RETRY);
+                reply = send();
+            }
+            let mut reply = reply.map_err(|e| {
+                let hint = if local {
+                    ". Is the model's program running on this computer?"
+                } else {
+                    ""
+                };
+                format!("cannot reach the model at {url}: {e}{hint}")
+            })?;
+            let streams = reply
+                .headers()
+                .get("content-type")
+                .and_then(|t| t.to_str().ok())
+                .is_some_and(|t| t.starts_with("text/event-stream"));
+            if reply.status().is_success() && streams {
+                return Ok(Reply::stream(BufReader::new(reply.into_body().into_reader())));
+            }
+            let text = reply
+                .body_mut()
+                .read_to_string()
+                .map_err(|e| format!("the model's answer was cut off: {e}"))?;
+            if !reply.status().is_success() {
+                let status = reply.status().as_u16();
+                if status == 400 && !no_effort && text.contains("reasoning_effort") {
+                    no_effort = true;
+                    continue;
+                }
+                return Err(why_refused(status, &text));
+            }
+            let v: Value =
+                serde_json::from_str(&text).map_err(|e| format!("the model server did not send JSON: {e}"))?;
+            let first = &v["choices"][0];
+            return match &first["message"] {
+                Value::Null => Err("the model server sent no message".into()),
+                m => Ok(Reply::whole(m.clone(), &first["finish_reason"])),
+            };
         }
     })
 }
@@ -457,6 +491,62 @@ mod tests {
             "x",
         ] {
             assert!(check_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_model_that_must_not_reason_is_asked_again_without() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", server.local_addr().unwrap());
+        let seen = std::thread::spawn(move || {
+            let refused = r#"{"error":{"message":"tools conflict with the default 'reasoning_effort'"}}"#;
+            let fine = r#"{"choices":[{"message":{"content":"hi"}}]}"#;
+            let mut efforts = vec![];
+            for (status, body) in [("400 Bad Request", refused), ("200 OK", fine), ("200 OK", fine)] {
+                let mut s = server.accept().unwrap().0;
+                let (mut got, mut piece) = (vec![], [0; 4096]);
+                let text = loop {
+                    let n = s.read(&mut piece).unwrap();
+                    got.extend_from_slice(&piece[..n]);
+                    let text = String::from_utf8_lossy(&got).into_owned();
+                    if text.contains("\r\n\r\n") && text.ends_with('}') && text.contains("\"tools\"") {
+                        break text;
+                    }
+                };
+                efforts.push(text.contains(r#""reasoning_effort":"none""#));
+                write!(s, "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+            efforts
+        });
+        let model = Model {
+            url,
+            name: "x".into(),
+            key: None,
+            think: false,
+            thousandths: false,
+        };
+        let mut ask = chat(&model).unwrap();
+        for _ in 0..2 {
+            assert_eq!(ask(&json!([])).unwrap().message().unwrap()["content"], "hi");
+        }
+        // It remembers, so only the first request is refused.
+        assert_eq!(seen.join().unwrap(), [false, true, true]);
+    }
+
+    #[test]
+    fn only_models_that_chat_are_offered() {
+        for yes in ["gpt-6-luna", "gemini-4-flash", "deepseek-flash", "qwen3:8b", "olive-7b"] {
+            assert!(can_chat(yes), "{yes}");
+        }
+        for no in [
+            "gpt-live-1.2",
+            "gpt-image-2",
+            "gpt-4o-mini-tts",
+            "text-embedding-3-small",
+            "dall-e-3",
+        ] {
+            assert!(!can_chat(no), "{no}");
         }
     }
 
