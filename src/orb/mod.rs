@@ -637,7 +637,8 @@ impl Orb {
     }
 
     fn flip_hands_free(&mut self) {
-        self.flipped = true;
+        // Whatever a press did before this is no longer for a drag to take back.
+        (self.flipped, self.flipped_to) = (true, None);
         let state = if self.working() { State::Thinking } else { State::Idle };
         if self.hands_free.take().is_some() {
             self.voice.cancel();
