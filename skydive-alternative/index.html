@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Open source alternative to OpenAI Skydive for Windows | SpaceLaunch</title>
+<meta name="description" content="SpaceLaunch and OpenAI Skydive side by side: price, weekly limits, privacy, local models and Windows support. Free, open source, and clear about where Skydive is better.">
+<link rel="icon" href="/spacelaunch/icon-96.png"><link rel="canonical" href="https://ritvikdayal.github.io/spacelaunch/skydive-alternative/">
+<meta property="og:type" content="article"><meta property="og:title" content="Open source alternative to OpenAI Skydive for Windows"><meta property="og:description" content="SpaceLaunch and OpenAI Skydive side by side: price, weekly limits, privacy, local models and Windows support. Free, open source, and clear about where Skydive is better."><meta property="og:url" content="https://ritvikdayal.github.io/spacelaunch/skydive-alternative/"><meta property="og:image" content="https://ritvikdayal.github.io/spacelaunch/card-2.png"><meta property="og:image:alt" content="A glass orb in front of an app window with a flowchart it has just made"><meta name="twitter:card" content="summary_large_image">
+<style>
+:root{color-scheme:dark;--bg:#0d1d47;--ink:#f4f7ff;--soft:#c2cfee;--line:#3a4f8c;--blue:#b9ccff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 1.0625rem/1.6 "Mona Sans Variable",system-ui,sans-serif}
+header,main,footer{width:min(46rem,100%);margin:auto;padding-inline:1.5rem}
+header{display:flex;justify-content:space-between;gap:1rem;padding-block:1.6rem}
+header a{font-weight:560;text-decoration:none}
+a{color:inherit;text-underline-offset:.2em}a:hover{color:var(--blue)}a:focus-visible{outline:2px solid var(--blue);outline-offset:4px;border-radius:3px}
+h1{margin:3.5rem 0 .6rem;font-size:clamp(2.3rem,7vw,3.6rem);line-height:1.05;letter-spacing:-.03em;font-weight:600;font-stretch:112%;text-wrap:balance}
+.lead{margin:0 0 3.5rem;color:var(--soft);max-width:34rem}
+ul{margin:0;padding:0;list-style:none}ul li{margin:.7rem 0;max-width:38rem}b{font-weight:620}
+footer{padding-block:2rem 3rem;color:var(--soft);font-size:.95rem}
+h2{margin:3.5rem 0 1rem;font-size:1.65rem;line-height:1.3;letter-spacing:-.02em;font-weight:600}h3{margin:1.8rem 0 .3rem;font-size:1.15rem;font-weight:620}p{margin:.5rem 0;max-width:38rem}
+.lead{margin-bottom:1.6rem;font-size:1.2rem}ul{list-style:disc;padding-left:1.2rem}
+.main{display:inline-block;margin:.4rem 1.2rem .4rem 0;padding:.8rem 1.4rem;border-radius:.9rem;background:#fff;color:#0b1736;font-weight:600;text-decoration:none}.main:hover{color:#0b1736;background:#dfe8ff}
+.cmd code{display:block;font-size:.95rem;user-select:all}.cmd button{font:inherit;font-weight:600;color:inherit;background:none;border:0;border-bottom:2px solid var(--line);padding:.2rem 0;cursor:pointer}.cmd button:hover{border-color:var(--ink)}table{table-layout:fixed;width:100%;border-collapse:collapse;font-size:1rem;line-height:1.5}th,td{text-align:left;vertical-align:top;padding:.8rem 1rem .8rem 0;border-top:1px solid var(--line)}thead td{width:22%}thead th,thead td{border:0}th{font-weight:620}tbody th{width:22%}td{width:39%}
+@media(max-width:40rem){.cmd{display:none}thead{position:absolute;clip-path:inset(50%)}tr{display:block;padding:.9rem 0;border-top:1px solid var(--line)}tbody th,td{display:block;width:auto;border:0;padding:.15rem 0}td::before{content:attr(data-of) ": ";font-weight:620}}
+</style>
+  <script type="module" crossorigin src="/spacelaunch/assets/modulepreload-polyfill-BnyTyFZV.js"></script>
+  <link rel="stylesheet" crossorigin href="/spacelaunch/assets/wdth-CKw4Jm5H.css">
+</head>
+<body>
+<header><a href="../">SpaceLaunch</a><a href="https://github.com/RitvikDayal/spacelaunch/releases/latest/download/spacelaunch-setup-x64.exe">Download for Windows</a></header>
+<main>
+<h1>An open source alternative to OpenAI Skydive for Windows</h1>
+<p class="lead">SpaceLaunch lets an AI click and type in an app on your Windows PC, as Skydive does. It is free and open source, you choose the AI, and it only sees the app you share.</p>
+<p><a class="main" href="https://github.com/RitvikDayal/spacelaunch/releases/latest/download/spacelaunch-setup-x64.exe">Download for Windows</a><a href="https://github.com/RitvikDayal/spacelaunch">See the code on GitHub</a></p>
+<p class="cmd">Or in PowerShell: <code>irm https://ritvikdayal.github.io/spacelaunch/install.ps1 | iex</code> <button type="button" onclick="navigator.clipboard.writeText('irm https://ritvikdayal.github.io/spacelaunch/install.ps1 | iex').then(()=>this.textContent='Copied',()=>this.textContent='Select it and press Ctrl + C')" aria-live="polite">Copy</button></p>
+<p>The installer is not signed, so Windows may warn you. We make SpaceLaunch, so read this with that in mind. Checked on <time datetime="2026-12-25">25 December 2026</time>.</p>
+
+<h2>SpaceLaunch and Skydive side by side</h2>
+<table><thead><tr><td></td><th scope="col">SpaceLaunch</th><th scope="col">OpenAI Skydive</th></tr></thead><tbody>
+<tr><th scope="row">Price</th><td data-of="SpaceLaunch">Free, MIT licence. You pay only for the AI you choose, and nothing for a model on your own computer.</td><td data-of="Skydive">Part of ChatGPT Pro (from $100 a month) and Business Premium. Plus and Business Standard can try it free, up to 60 minutes a week, until 2 January 2027. <a href="#s2">[2]</a> <a href="#s3">[3]</a></td></tr>
+<tr><th scope="row">Time limit</th><td data-of="SpaceLaunch">None of its own. The limits of your AI still count.</td><td data-of="Skydive">About 5 hours a week on Pro 100, 10 on Pro 200 and 25 on Pro 500. <a href="#s2">[2]</a></td></tr>
+<tr><th scope="row">What it sees</th><td data-of="SpaceLaunch">Pictures of the windows of the app you approve.</td><td data-of="Skydive">“A live video feed of the entire desktop.” <a href="#s1">[1]</a></td></tr>
+<tr><th scope="row">Which AI</th><td data-of="SpaceLaunch">Claude Code, a ChatGPT plan through Codex, a service by key, or a local model.</td><td data-of="Skydive">OpenAI’s own. We found no way to use another.</td></tr>
+<tr><th scope="row">Windows</th><td data-of="SpaceLaunch">Windows 11.</td><td data-of="Skydive">Yes, since 18 December 2026.</td></tr>
+<tr><th scope="row">Mac</th><td data-of="SpaceLaunch">No.</td><td data-of="Skydive">Yes.</td></tr>
+<tr><th scope="row">Linux</th><td data-of="SpaceLaunch">Experimental, X11 only.</td><td data-of="Skydive">We found no version.</td></tr>
+<tr><th scope="row">Before a risky step</th><td data-of="SpaceLaunch">Waits for your yes, by default.</td><td data-of="Skydive">Pauses for a few seconds before some actions, such as sending a message. <a href="#s1">[1]</a></td></tr>
+<tr><th scope="row">Microphone</th><td data-of="SpaceLaunch">Open while you hold a key. Hands-free is a setting, off by default.</td><td data-of="Skydive">Listens in the background, and that counts towards your time. <a href="#s2">[2]</a></td></tr>
+<tr><th scope="row">Learning a task</th><td data-of="SpaceLaunch">Say “and remember how to do this”. The steps go into a text file you can edit.</td><td data-of="Skydive">Custom instructions. We found no saved tasks. <a href="#s2">[2]</a></td></tr>
+<tr><th scope="row">Source code</th><td data-of="SpaceLaunch">Open, in Rust.</td><td data-of="Skydive">Closed.</td></tr>
+</tbody></table>
+
+<h2>When Skydive is the better choice</h2>
+<ul>
+<li>You use a Mac.</li>
+<li>You want one task to run across several apps.</li>
+<li>You already pay for ChatGPT Pro, and its weekly hours are enough for you.</li>
+<li>You want something smooth that is ready in one click.</li>
+</ul>
+
+<h2>When SpaceLaunch is the better choice</h2>
+<ul>
+<li>You are on Windows 11 and do not want another subscription.</li>
+<li>You want to use Claude, or a model on your own computer.</li>
+<li>You do not want an AI to see your whole screen.</li>
+<li>You want to read or change the code.</li>
+</ul>
+<p>On a Mac, look at <a href="https://github.com/walidboulanouar/freefall">Freefall</a>, an open source project. SpaceLaunch is built with parts of it.</p>
+
+<h2>Questions</h2>
+<h3>Is there a free, open source alternative to Skydive for Windows?</h3><p>Yes. SpaceLaunch is one, and it runs on Windows 11. The program is free. If you use a hosted AI, that AI still costs what it normally costs.</p>
+<h3>Can I use it with my ChatGPT plan?</h3><p>Yes, through Codex, which you sign in to yourself. So far we have only tried this by filling in a form. Claude Code is what we have tested most.</p>
+<h3>Does it work with a local model?</h3><p>Yes, with a model that can use tools, through llama.cpp, Ollama or LM Studio. We tested Gemma 4 26B with llama.cpp: it finished 4 of 5 tasks. We have not tested Ollama or LM Studio yet.</p>
+<h3>What leaves my computer?</h3><p>With a hosted AI, your request and pictures of the app you shared go to that AI. With a local model they stay on your computer. Your voice becomes text on your computer, unless you choose an online service. SpaceLaunch has no account and no telemetry.</p>
+<h3>Can it run without any AI?</h3><p>Some things, yes: “scroll down”, “open YouTube”, and tasks you taught it in one app with its buttons, menus, fields and keys. Drawing, and tasks across two apps, still need the AI.</p>
+<h3>Is it as good as Skydive?</h3><p>Not at everything. Skydive is smoother, follows a live picture, works across your whole desktop and is a signed app from OpenAI. SpaceLaunch works in one app at a time.</p>
+
+<h2>Sources</h2>
+<ul>
+<li id="s1">[1] <a href="https://openai.com/index/meet-skydive/">OpenAI: Meet Skydive</a></li>
+<li id="s2">[2] <a href="https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac">OpenAI Help Center: using Skydive</a></li>
+<li id="s3">[3] <a href="https://www.computerworld.com/article/4261810/chatgpts-new-skydive-computer-control-agent-raises-cost-and-privacy-concerns.html">Computerworld, for the $100 price</a></li>
+</ul>
+</main>
+<footer><a href="../">Home</a>, <a href="../changelog/">what is new</a>. Skydive and ChatGPT are names of OpenAI. SpaceLaunch is not affiliated with OpenAI, Anthropic or any AI named here.</footer>
+</body></html>
