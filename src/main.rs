@@ -80,7 +80,14 @@ fn main() {
             };
             or_fail(platform::init());
             let (input, output) = (std::io::stdin().lock(), std::io::stdout().lock());
-            return or_fail(agent::talk(input, output, images, &model, session));
+            return or_fail(agent::talk(
+                input,
+                output,
+                images,
+                &model,
+                &settings.instructions,
+                session,
+            ));
         }
         ["run", ref rest @ ..] => {
             let (mut images, mut name, mut task) = (true, None, None);

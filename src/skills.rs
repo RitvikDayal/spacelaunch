@@ -13,9 +13,14 @@ const LONGEST_FILE: u64 = 1024 * 1024;
 const FOUND: usize = 5;
 
 /// How to use a computer at all; also a skill other AI apps can load.
-pub fn computer_use() -> &'static str {
+/// `instructions` are the user's own, for every request.
+pub fn computer_use(instructions: &str) -> String {
     const FILE: &str = include_str!("../skills/computer-use/SKILL.md");
-    FILE.splitn(3, "---").nth(2).unwrap_or(FILE).trim()
+    let guide = FILE.splitn(3, "---").nth(2).unwrap_or(FILE).trim();
+    match instructions.trim() {
+        "" => guide.into(),
+        own => format!("{guide}\n\n## What the user always wants\n\n{own}"),
+    }
 }
 
 #[derive(Default)]
@@ -399,6 +404,7 @@ mod tests {
 
     #[test]
     fn the_guide_has_no_front_matter() {
-        assert!(computer_use().starts_with("You are SpaceLaunch"));
+        assert!(computer_use(" ").starts_with("You are SpaceLaunch") && !computer_use(" ").contains("always wants"));
+        assert!(computer_use("Call me Sam.").ends_with("always wants\n\nCall me Sam."));
     }
 }

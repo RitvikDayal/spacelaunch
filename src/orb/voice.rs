@@ -49,31 +49,67 @@ const LONGEST_PART: usize = 25;
 /// Below this there is no speech.
 const SILENCE: f32 = 0.004;
 
-/// NVIDIA's Parakeet TDT 0.6B v2 (CC BY 4.0), made smaller by the sherpa-onnx project.
-const FROM: &str = "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/84b478d541cdbf0c296a7ab5f1e20a6f8f998114/";
-const FOLDER: &str = "parakeet-tdt-0.6b-v2";
-const FILES: [(&str, u64, &str); 4] = [
-    (
-        "encoder.int8.onnx",
-        652_282_309,
-        "92a10bd9c23936ea0566c29f963bc57c2a5df4261b6a8921c39abea66557ca8b",
-    ),
-    (
-        "decoder.int8.onnx",
-        7_257_753,
-        "4d097bae3bac5c96018d5293ba39f1b657296102b142affda40378f38b020f41",
-    ),
-    (
-        "joiner.int8.onnx",
-        1_739_080,
-        "77a29f3e5ac7d37074e0af465391b80f314015d5b97f0f90c6c7767f1d56f428",
-    ),
-    (
-        "tokens.txt",
-        9_384,
-        "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d",
-    ),
-];
+/// NVIDIA's Parakeet TDT 0.6B (CC BY 4.0), made smaller by the sherpa-onnx project.
+pub struct Speech {
+    from: &'static str,
+    folder: &'static str,
+    /// Encoder, decoder, joiner and words: name, size and SHA-256.
+    files: [(&'static str, u64, &'static str); 4],
+}
+/// v2: English only, and better at it.
+pub static ENGLISH: Speech = Speech {
+    from: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/84b478d541cdbf0c296a7ab5f1e20a6f8f998114/",
+    folder: "parakeet-tdt-0.6b-v2",
+    files: [
+        (
+            "encoder.int8.onnx",
+            652_282_309,
+            "92a10bd9c23936ea0566c29f963bc57c2a5df4261b6a8921c39abea66557ca8b",
+        ),
+        (
+            "decoder.int8.onnx",
+            7_257_753,
+            "4d097bae3bac5c96018d5293ba39f1b657296102b142affda40378f38b020f41",
+        ),
+        (
+            "joiner.int8.onnx",
+            1_739_080,
+            "77a29f3e5ac7d37074e0af465391b80f314015d5b97f0f90c6c7767f1d56f428",
+        ),
+        (
+            "tokens.txt",
+            9_384,
+            "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d",
+        ),
+    ],
+};
+/// v3: 25 European languages; it hears which one.
+pub static EUROPEAN: Speech = Speech {
+    from: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/47ae16ffe8296c615b38407145d645adf5f9e8c0/",
+    folder: "parakeet-tdt-0.6b-v3",
+    files: [
+        (
+            "encoder.int8.onnx",
+            653_312_901,
+            "269c3819b33395c9a85b68afa6378d76cb52ccb2f38cb9e657285c23e0a1ebe8",
+        ),
+        (
+            "decoder.int8.onnx",
+            11_845_274,
+            "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5",
+        ),
+        (
+            "joiner.int8.onnx",
+            6_355_277,
+            "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98",
+        ),
+        (
+            "tokens.txt",
+            93_939,
+            "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+        ),
+    ],
+};
 /// The model of version 0.2, which this one replaces.
 const OLD_FILES: [&str; 3] = [
     "base.en-encoder.int8.onnx",
@@ -91,10 +127,16 @@ enum Hold {
 }
 
 impl Voice {
-    /// `online`: a speech service to use instead of the model on this computer.
+    /// `online`: a speech service to use instead of `local`, the model on this computer.
     /// `parts`: hand over all that was said at a pause, not only commands.
     /// `wake` is called whenever there is something new in `heard`.
-    pub fn start(online: Option<Model>, mic: Option<String>, parts: bool, wake: impl Fn() + Send + 'static) -> Voice {
+    pub fn start(
+        online: Option<Model>,
+        local: &'static Speech,
+        mic: Option<String>,
+        parts: bool,
+        wake: impl Fn() + Send + 'static,
+    ) -> Voice {
         let (hold, holds) = channel();
         let (tx, heard) = channel();
         let level = Arc::new(AtomicU32::new(0));
@@ -108,7 +150,15 @@ impl Voice {
                             let _ = tx.send((take, h));
                             wake();
                         };
-                        match request(&holds, online.as_ref(), mic.as_deref(), parts, &mut model, &loud, &say) {
+                        match request(
+                            &holds,
+                            online.as_ref().ok_or(local),
+                            mic.as_deref(),
+                            parts,
+                            &mut model,
+                            &loud,
+                            &say,
+                        ) {
                             Ok(Some(text)) => say(Heard::Text(text)),
                             Ok(None) => {}
                             Err(e) => say(Heard::Failed(e)),
@@ -142,25 +192,28 @@ impl Voice {
 }
 
 /// One request: from the press to the text, or None when it was cancelled.
+/// `by`: the speech service, or the model on this computer.
 fn request(
     holds: &Receiver<Hold>,
-    online: Option<&Model>,
+    by: Result<&Model, &Speech>,
     mic: Option<&str>,
     parts: bool,
     model: &mut Option<OfflineRecognizer>,
     level: &Arc<AtomicU32>,
     say: &impl Fn(Heard),
 ) -> Result<Option<String>, String> {
-    if online.is_none() && !have_model()? {
-        fetch_model(say)?;
+    if let Err(local) = by
+        && !have_model(local)?
+    {
+        fetch_model(local, say)?;
         return Err("The speech model is ready. Hold and speak.".into());
     }
     let (device, name) = microphone(mic)?;
     // While the user speaks, a service would have to be paid for every pause.
     let mut now = |samples: &[f32], rate, long| {
-        let text = match online {
-            Some(_) => return false,
-            None => read(model, samples, rate).unwrap_or_default(),
+        let text = match by {
+            Ok(_) => return false,
+            Err(local) => read(local, model, samples, rate).unwrap_or_default(),
         };
         // One word is more often a breath or a "so" than a request.
         let whole = parts && long && text.split_whitespace().nth(1).is_some();
@@ -184,9 +237,9 @@ fn request(
             "I heard nothing from {name}. Is it the right microphone? \"mic\" in the settings picks another."
         ));
     }
-    let text = match online {
-        Some(m) => ask_service(m, &samples, rate)?,
-        None => read(model, &samples, rate)?,
+    let text = match by {
+        Ok(service) => ask_service(service, &samples, rate)?,
+        Err(local) => read(local, model, &samples, rate)?,
     };
     match text.trim() {
         "" if done == 0 => Err("I did not catch that.".into()),
@@ -362,7 +415,7 @@ impl Open<'_> {
     }
 }
 
-fn model_dir() -> Result<PathBuf, String> {
+fn model_dir(speech: &Speech) -> Result<PathBuf, String> {
     let base = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
     } else {
@@ -373,23 +426,23 @@ fn model_dir() -> Result<PathBuf, String> {
     Ok(base
         .ok_or("no folder for the speech model")?
         .join("spacelaunch")
-        .join(FOLDER))
+        .join(speech.folder))
 }
 
 /// Files get their name only once their content is checked, so the size is enough here.
-fn have_model() -> Result<bool, String> {
-    let dir = model_dir()?;
+fn have_model(speech: &Speech) -> Result<bool, String> {
+    let dir = model_dir(speech)?;
     let whole = |(name, size, _): &(&str, u64, &str)| dir.join(name).metadata().is_ok_and(|m| m.len() == *size);
-    Ok(FILES.iter().all(whole))
+    Ok(speech.files.iter().all(whole))
 }
 
-fn fetch_model(say: &impl Fn(Heard)) -> Result<(), String> {
-    let dir = model_dir()?;
+fn fetch_model(speech: &Speech, say: &impl Fn(Heard)) -> Result<(), String> {
+    let dir = model_dir(speech)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let total: u64 = FILES.iter().map(|f| f.1).sum();
+    let total: u64 = speech.files.iter().map(|f| f.1).sum();
     let mut got = 0;
-    for (name, size, hash) in FILES {
-        fetch(&dir, name, size, hash, |n| {
+    for (name, size, hash) in speech.files {
+        fetch(&dir, speech.from, name, size, hash, |n| {
             let before = got * 100 / total;
             got += n;
             if got * 100 / total != before {
@@ -404,8 +457,8 @@ fn fetch_model(say: &impl Fn(Heard)) -> Result<(), String> {
     Ok(())
 }
 
-fn fetch(dir: &Path, name: &str, size: u64, hash: &str, mut more: impl FnMut(u64)) -> Result<(), String> {
-    let mut from = ureq::get(format!("{FROM}{name}"))
+fn fetch(dir: &Path, from: &str, name: &str, size: u64, hash: &str, mut more: impl FnMut(u64)) -> Result<(), String> {
+    let mut from = ureq::get(format!("{from}{name}"))
         .config()
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(Duration::from_secs(60)))
@@ -437,10 +490,15 @@ fn fetch(dir: &Path, name: &str, size: u64, hash: &str, mut more: impl FnMut(u64
     std::fs::rename(&part, dir.join(name)).map_err(|e| e.to_string())
 }
 
-fn read(model: &mut Option<OfflineRecognizer>, samples: &[f32], rate: usize) -> Result<String, String> {
+fn read(
+    speech: &Speech,
+    model: &mut Option<OfflineRecognizer>,
+    samples: &[f32],
+    rate: usize,
+) -> Result<String, String> {
     if model.is_none() {
-        let dir = model_dir()?;
-        let file = |i: usize| Some(dir.join(FILES[i].0).to_string_lossy().into_owned());
+        let dir = model_dir(speech)?;
+        let file = |i: usize| Some(dir.join(speech.files[i].0).to_string_lossy().into_owned());
         let mut c = OfflineRecognizerConfig::default();
         c.model_config.transducer.encoder = file(0);
         c.model_config.transducer.decoder = file(1);
@@ -573,12 +631,17 @@ mod tests {
     }
 
     /// Needs the model and a folder of recordings (16-bit mono):
-    /// SPACELAUNCH_WAVS=folder, run with --ignored --nocapture.
+    /// SPACELAUNCH_WAVS=folder (and SPACELAUNCH_EUROPEAN=1 for that model), run with --ignored --nocapture.
     #[test]
     #[ignore]
     fn reads_recordings() {
-        if !have_model().unwrap() {
-            fetch_model(&|_| ()).unwrap();
+        let local = if std::env::var_os("SPACELAUNCH_EUROPEAN").is_some() {
+            &EUROPEAN
+        } else {
+            &ENGLISH
+        };
+        if !have_model(local).unwrap() {
+            fetch_model(local, &|_| ()).unwrap();
         }
         let mut m = None;
         for file in std::fs::read_dir(std::env::var("SPACELAUNCH_WAVS").unwrap()).unwrap() {
@@ -593,7 +656,7 @@ mod tests {
                 tape.lock().unwrap().extend_from_slice(more);
                 let at = tape.lock().unwrap().len() as f32 / rate as f32;
                 c.find(&tape, rate, &mut |s, rate, _| {
-                    let text = read(&mut m, s, rate).unwrap();
+                    let text = read(local, &mut m, s, rate).unwrap();
                     let clear = instant::is_clear(&text);
                     if clear {
                         println!("  at {at:.2} s: {text}");
@@ -602,7 +665,7 @@ mod tests {
                 });
             }
             let t = Instant::now();
-            let text = read(&mut m, &s[c.done..], rate).unwrap();
+            let text = read(local, &mut m, &s[c.done..], rate).unwrap();
             println!(
                 "{}\t{}\t{text}",
                 file.file_name().unwrap().display(),
