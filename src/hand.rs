@@ -1066,6 +1066,9 @@ impl Hand {
         let (Line::Type { text } | Line::TypeElement { text, .. }) = line else {
             return true;
         };
+        if self.front && platform::is_front(&self.app) && platform::is_unreadable() {
+            return true;
+        }
         let filled = matches!(line, Line::TypeElement { replace: true, .. });
         (0..5).any(|_| {
             std::thread::sleep(SETTLE);
@@ -1106,7 +1109,12 @@ impl Hand {
 
     fn run(&mut self, raw: &str, line: &Line, cmd: &Command) -> Result<(), String> {
         match line {
-            Line::Press { .. } if cfg!(windows) && has_modifier(cmd) => self.shortcut(raw, line, cmd),
+            Line::Press { .. } if cfg!(windows) && has_modifier(cmd) => self.keys(raw, line, cmd),
+            // Many apps miss keys that reach them in the background. While the
+            // user is in another app, the keyboard stays theirs.
+            Line::Press { .. } | Line::Type { .. } if self.front && platform::is_front(&self.app) => {
+                self.keys(raw, line, cmd)
+            }
             Line::Drag { x1, y1, x2, y2 } => {
                 let before = self.wire.0.borrow().jpeg.clone();
                 self.send(raw, line, cmd)?;
@@ -1121,8 +1129,8 @@ impl Hand {
         }
     }
 
-    /// Windows only gives a combination of keys to the app in front.
-    fn shortcut(&mut self, raw: &str, line: &Line, cmd: &Command) -> Result<(), String> {
+    /// The real keyboard, which Windows gives only to the app in front.
+    fn keys(&mut self, raw: &str, line: &Line, cmd: &Command) -> Result<(), String> {
         if !self.front {
             return Err(
                 "the settings keep this app out of the front, where shortcuts work; use its buttons or menus".into(),

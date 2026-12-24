@@ -12,6 +12,7 @@ use crate::config;
 use crate::hand::{BROWSERS, MAX_LINES, needs_no_look, typed};
 use crate::instant;
 use crate::link::write_private;
+use crate::sites;
 use crate::skills::{Memory, is_about};
 
 /// Steps that worked once; the oldest go first.
@@ -203,11 +204,14 @@ impl Practice {
     }
 }
 
-/// What to file it under. In a browser that is the site, known once it has a file:
-/// its steps would be wrong on any other.
+/// What to file it under. In a browser that is the site, when it is known or has a
+/// file: its steps would be wrong on any other.
 fn name(memory: &Memory, app: &str, title: &str) -> Option<String> {
     let known = memory.apps().into_iter().find(|n| is_about(n, app, title));
-    known.or_else(|| (!BROWSERS.contains(&app.to_lowercase().as_str())).then(|| app.to_lowercase()))
+    known.or_else(|| match BROWSERS.contains(&app.to_lowercase().as_str()) {
+        true => sites::shown(title).map(String::from),
+        false => Some(app.to_lowercase()),
+    })
 }
 
 #[cfg(test)]
@@ -297,6 +301,10 @@ mod tests {
         d.did("other", steps(&["press \"Mute\""]));
         assert!(!p.done(&memory, d));
         assert_eq!(name(&memory, "msedge", "Some page"), None);
+        assert_eq!(
+            name(&memory, "msedge", "A - YouTube - Edge").as_deref(),
+            Some("youtube")
+        );
         assert_eq!(name(&memory, "msedge", "Tides - Player").as_deref(), Some("player"));
     }
 }

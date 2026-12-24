@@ -15,4 +15,5 @@ mod reply;
 mod responses;
 pub mod risk;
 pub mod settings;
+pub mod sites;
 pub mod skills;

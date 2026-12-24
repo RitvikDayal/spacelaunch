@@ -49,10 +49,14 @@ Hold the orb or **Ctrl+Space**, say what you want, and let go. A short click ope
 | "scroll down a bit", "again", "go back", "click Settings", "open Calculator" | At once, without an AI (Windows only so far) |
 | "undo that", right after it typed or drew something | At once, without an AI |
 | "dictate thanks, see you tomorrow" | Types those words where your cursor is, without an AI |
+| "open YouTube", "search Amazon for a desk lamp", "google how to tie a tie", "go to example.com", "open the downloads folder" | At once: it opens the address, in the browser you are in |
+| "next tab", "mute", "new slide", "go to cell C7", "open file notes.txt" | At once, by a skill that came with it |
 | Something it learned before, such as "search for tides" | At once, when the saved steps are only lines to send |
 | Anything else | By your AI: `claude` unless the settings name another |
 
-**It learns, whichever AI does the work.** SpaceLaunch keeps the steps that worked for a request, with what you said as a blank: "search for tides" becomes "search for ...". The next time, the AI gets them as a hint. When the same steps have worked twice, they are saved in a small text file per app that you can read and change, and from then on the task runs without an AI. If it stops working, the AI takes over, and its new way replaces the old one once it has worked twice. On a website this starts once there is a file for that site; the AI can write the first one. Requests with "this" or "again", places on the screen, and text the AI made up are not kept. When it is stuck it asks you how you do it, and remembers the answer.
+**Skills that come with it** are in [`skills/apps`](skills/apps): browsers, YouTube, Netflix, Prime Video, Gmail, Google Docs, File Explorer, Notepad, Word, Excel, PowerPoint, VS Code, Slack, Discord, Teams, Zoom, Spotify, VLC and Obsidian, and about 50 websites it can open or search by name ([`src/sites.rs`](src/sites.rs)). They use shortcuts, names and addresses, never places on the screen, so the size of the window does not matter. They need Windows so far. Does your app do it another way? Tell it once: "no, press Library first". The AI saves your way in your own skills folder, and yours is used before the one that came with it.
+
+**It learns, whichever AI does the work.** SpaceLaunch keeps the steps that worked for a request, with what you said as a blank: "search for tides" becomes "search for ...". The next time, the AI gets them as a hint. When the same steps have worked twice, they are saved in a small text file per app that you can read and change, and from then on the task runs without an AI. If it stops working, the AI takes over, and its new way replaces the old one once it has worked twice. On a website it does not know by name, this starts once there is a file for that site; the AI can write the first one. Requests with "this" or "again", places on the screen, and text the AI made up are not kept. When it is stuck it asks you how you do it, and remembers the answer.
 
 **Your voice** is turned into text on this computer by NVIDIA's [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) model (CC BY 4.0), English only. The first time, it downloads about 660 MB and checks it. It takes about 800 MB of memory while you talk, and lets go of it after five minutes. The microphone is open only while you hold. With `speech` in the settings, the audio goes to the service you name instead.
 
@@ -216,7 +220,8 @@ Of the services in Settings only OpenAI was used with a real key. Not tested: Ol
 | `src/orb/` | The orb: drawing, microphone, speech, and the AI behind it |
 | `src/instant.rs` | Requests that need no AI |
 | `src/practice.rs` | Turns steps that worked twice into a task |
-| `src/skills.rs` | What it learned about each app; the AI's guide is `skills/computer-use/` |
+| `src/skills.rs` | What it learned about each app and what came with it (`skills/apps/`); the AI's guide is `skills/computer-use/` |
+| `src/sites.rs` | Websites and folders it opens and searches by name |
 | `src/platform/` | What differs per system |
 | `vendor/freefall/` | Screen capture, input and control lists, from [Freefall](https://github.com/walidboulanouar/freefall) (MIT) with fixes from its open pull requests, credited in [its README](vendor/freefall/README.md) |
 

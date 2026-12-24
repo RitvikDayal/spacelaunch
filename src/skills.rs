@@ -4,6 +4,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::hand::BROWSERS;
+use crate::sites;
+
 const LONGEST_RECALL: usize = 8000;
 const LONGEST_STEPS: usize = 2000;
 const LONGEST_FILE: u64 = 1024 * 1024;
@@ -19,6 +22,48 @@ pub fn computer_use() -> &'static str {
 pub struct Memory {
     pub skills: Option<PathBuf>,
     pub notes: Option<PathBuf>,
+}
+
+/// Stands before the notes on each app.
+pub const ABOUT: &str = "\nWhat you learned before about ";
+
+/// Marks notes that came with the program.
+pub const READY: &str = " (came with SpaceLaunch):";
+
+/// Skills that come with it: the names their apps go by, and the notes. For a
+/// website the name is the one in `sites`.
+#[rustfmt::skip]
+const COME_WITH: &[(&[&str], &str)] = &[
+    (&["youtube"], include_str!("../skills/apps/youtube.md")),
+    (&["gmail"], include_str!("../skills/apps/gmail.md")),
+    (&["netflix"], include_str!("../skills/apps/netflix.md")),
+    (&["prime video"], include_str!("../skills/apps/prime-video.md")),
+    (&["google docs"], include_str!("../skills/apps/google-docs.md")),
+    (&["firefox", "zen"], include_str!("../skills/apps/firefox.md")),
+    (&["chrome", "msedge", "brave", "vivaldi", "opera"], include_str!("../skills/apps/chrome.md")),
+    (&BROWSERS, include_str!("../skills/apps/browser.md")),
+    (&["explorer"], include_str!("../skills/apps/file-explorer.md")),
+    (&["notepad"], include_str!("../skills/apps/notepad.md")),
+    (&["winword"], include_str!("../skills/apps/word.md")),
+    (&["excel"], include_str!("../skills/apps/excel.md")),
+    (&["powerpnt"], include_str!("../skills/apps/powerpoint.md")),
+    (&["code", "cursor"], include_str!("../skills/apps/vs-code.md")),
+    (&["slack"], include_str!("../skills/apps/slack.md")),
+    (&["discord"], include_str!("../skills/apps/discord.md")),
+    (&["ms-teams"], include_str!("../skills/apps/teams.md")),
+    (&["zoom"], include_str!("../skills/apps/zoom.md")),
+    (&["spotify"], include_str!("../skills/apps/spotify.md")),
+    (&["vlc"], include_str!("../skills/apps/vlc.md")),
+    (&["obsidian"], include_str!("../skills/apps/obsidian.md")),
+];
+
+fn ready(app: &str, title: &str) -> String {
+    let app = app.to_lowercase();
+    let site = BROWSERS.contains(&app.as_str()).then(|| sites::shown(title)).flatten();
+    let fits = |names: &[&str]| names.iter().any(|n| *n == app || Some(*n) == site);
+    let of = COME_WITH.iter().filter(|(names, _)| fits(names));
+    of.map(|(names, text)| format!("{ABOUT}{}{READY}\n{}\n", names[0], text.trim()))
+        .collect()
 }
 
 /// "Prime Video" -> "prime-video".
@@ -45,20 +90,23 @@ pub fn is_about(name: &str, app: &str, title: &str) -> bool {
 impl Memory {
     /// What was learned about an app.
     pub fn recall(&self, app: &str, title: &str) -> String {
-        let Some(entries) = self.skills.as_ref().and_then(|d| fs::read_dir(d).ok()) else {
-            return String::new();
-        };
+        let entries = self.skills.as_ref().and_then(|d| fs::read_dir(d).ok());
+        let mut files: Vec<PathBuf> = entries.into_iter().flatten().flatten().map(|e| e.path()).collect();
+        // A site before its browser: it knows better what "search" means there.
+        files.sort_by_key(|p| p.file_stem().is_some_and(|n| slug(&n.to_string_lossy()) == slug(app)));
         let mut out = String::new();
-        for path in entries.flatten().map(|e| e.path()) {
+        for path in files {
             let is_note = path.extension().is_some_and(|e| e == "md");
             let name = path.file_stem().and_then(|n| n.to_str()).unwrap_or_default();
             if is_note
                 && is_about(name, app, title)
                 && let Some(text) = read(&path)
             {
-                out += &format!("\nWhat you learned before about {name}:\n{}\n", body(&text));
+                out += &format!("{ABOUT}{name}:\n{}\n", body(&text));
             }
         }
+        // The user's own come first and win.
+        out += &ready(app, title);
         // It comes with every request about the app, and has to stay quick to read.
         let Some((end, _)) = out.char_indices().nth(LONGEST_RECALL) else {
             return out;
@@ -264,7 +312,7 @@ mod tests {
         );
         // Every web app is the browser, so the title of the window counts too.
         assert!(m.recall("msedge", "Prime Video - Home").contains("magnifier"));
-        assert_eq!(m.recall("msedge", "Primed videos"), "");
+        assert!(!m.recall("msedge", "Primed videos").contains("magnifier"));
         fs::write(&path, "x".repeat(50_000)).unwrap();
         assert_eq!(m.recall("Prime Video", "").chars().count(), LONGEST_RECALL);
         fs::write(&path, format!("## a\n\npress \"A\"\n\n## b\n\n{}", "x".repeat(50_000))).unwrap();
@@ -304,6 +352,48 @@ mod tests {
         assert_eq!(
             (date(0), date(19_782), date(20_810)),
             ("1970-01-01".into(), "2024-02-29".into(), "2026-12-23".into())
+        );
+    }
+
+    /// Linux has no shortcuts yet, so most of these need an AI there.
+    #[cfg(windows)]
+    #[test]
+    fn every_ready_skill_runs_without_an_ai() {
+        for (names, text) in COME_WITH {
+            let mut seen = std::collections::HashSet::new();
+            for section in text.split("\n## ").skip(1) {
+                let (heading, steps) = section.split_once('\n').unwrap();
+                assert!(heading.chars().count() <= 100, "{names:?}: {heading}");
+                for h in heading.split(" / ") {
+                    let said = h.split('<').next().unwrap().to_string() + if h.contains('<') { "Tides" } else { "" };
+                    assert!(seen.insert(said.clone()), "{names:?}: {h} is there twice");
+                    let lines = crate::instant::lines_for(&said, heading, steps);
+                    let lines = lines.unwrap_or_else(|| panic!("{names:?}: {said}"));
+                    assert!(
+                        !h.contains('<') || lines.iter().any(|l| l.contains("\"Tides\"")),
+                        "{lines:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_site_comes_before_its_browser_and_the_user_before_both() {
+        let d = folder("ready");
+        let m = Memory {
+            skills: Some(d),
+            notes: None,
+        };
+        let at = |t: &str, what: &str| t.find(what).unwrap_or_else(|| panic!("{what} in {t}"));
+        let t = m.recall("zen", "Tides - YouTube — Zen Browser");
+        assert!(at(&t, "about youtube") < at(&t, "about firefox"));
+        assert!(!m.recall("notepad", "youtube").contains("about youtube"));
+        m.learn("YouTube", "mute", "press \"Mute (m)\"").unwrap();
+        let t = m.recall("zen", "Tides - YouTube — Zen Browser");
+        assert_eq!(
+            crate::instant::plan("mute", &t),
+            Some(crate::instant::Plan::Lines(vec!["press \"Mute (m)\"".into()]))
         );
     }
 

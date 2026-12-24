@@ -89,6 +89,16 @@ pub fn launch(_: &str) -> Result<(), String> {
     installed().map(|_| ())
 }
 
+/// Open an address in the user's browser.
+pub fn visit(address: &str, _: Option<&str>) -> Result<(), String> {
+    let done = std::process::Command::new("xdg-open").arg(address).status();
+    match done {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("xdg-open: {s}")),
+        Err(e) => Err(format!("xdg-open: {e}")),
+    }
+}
+
 /// shortcut: Windows only; without it the AI asks which app is meant.
 pub fn app_of(_: isize) -> Option<String> {
     None
@@ -98,6 +108,12 @@ pub fn title(_: &str) -> Option<String> {
 }
 
 pub fn show(_: &str) {}
+pub fn is_front(_: &str) -> bool {
+    false
+}
+pub fn is_unreadable() -> bool {
+    false
+}
 
 pub fn let_others_show() {}
 
