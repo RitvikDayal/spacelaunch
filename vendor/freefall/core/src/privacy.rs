@@ -799,6 +799,18 @@ mod tests {
     }
 
     #[test]
+    fn the_menu_bar_is_listed_though_it_is_outside_the_window() {
+        let tree = [
+            node("menubar", "File", APP, [40, -120, 80, 60]),
+            node("button", "Off", APP, [40, -120, 80, 60]),
+            node("menubar", "Theirs", OTHER, [40, -120, 80, 60]),
+        ];
+        let (table, _) = element_table(&tree, APP, [400, 300]);
+        let names: Vec<_> = table.iter().filter_map(|e| e.title.as_deref()).collect();
+        assert_eq!(names, ["File"]);
+    }
+
+    #[test]
     fn dialog_text_is_capped_and_an_empty_inner_dialog_keeps_the_outer_one() {
         let mut outer = node("window", "Erase disk?", APP, [0, 0, 400, 300]);
         outer.dialog = true;
