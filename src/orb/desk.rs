@@ -16,9 +16,9 @@ mod os {
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, HWND_TOP, IsWindow,
-        SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow,
-        SetWindowPos, SystemParametersInfoW,
+        FindWindowW, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, HWND_TOP, IsIconic, IsWindow,
+        SPI_GETCLIENTAREAANIMATION, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SetForegroundWindow, SetWindowPos, ShowWindow, SystemParametersInfoW,
     };
     use windows::core::{HSTRING, w};
 
