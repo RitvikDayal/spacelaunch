@@ -1371,6 +1371,10 @@ impl Orb {
             if twice {
                 self.speaker.hush();
             }
+            if twice {
+                // A mouse button that is still down starts nothing any more.
+                self.pressed = None;
+            }
             if twice && (self.working() || self.talk.on || self.talk.reading || !self.questions.is_empty()) {
                 self.stop();
             } else if twice && self.hands_free.is_some() {
@@ -1477,7 +1481,9 @@ impl Orb {
                     self.give_back();
                 }
                 if self.flipped_to.take() == Some(self.hands_free) && t.elapsed() < Duration::from_secs(1) {
+                    let typing = self.typing.take();
                     self.flip_hands_free();
+                    self.typing = typing;
                 }
                 self.grab(ui.ctx());
             }
