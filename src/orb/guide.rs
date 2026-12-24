@@ -18,7 +18,7 @@ use crate::config;
 use crate::link::State;
 
 /// Large enough for the orb with the tallest page below it.
-pub const SIZE: Vec2 = vec2(560.0, 680.0);
+pub const SIZE: Vec2 = vec2(560.0, 705.0);
 const WIDTH: f32 = 520.0;
 const INK: Color32 = Color32::from_rgb(0xea, 0xf2, 0xff);
 const SOFT: Color32 = Color32::from_rgb(0xa9, 0xbd, 0xdb);
@@ -80,11 +80,19 @@ pub struct Guide {
     startup: Option<bool>,
 }
 
+/// The row that is chosen at first, so that going on changes nothing.
+fn first_choice(chosen: Option<&str>, found: Option<&str>) -> usize {
+    match chosen {
+        Some(config::NO_AI) => 3,
+        Some(c) if found != Some(c) => 1,
+        _ if found.is_some() => 0,
+        _ => 1,
+    }
+}
+
 impl Guide {
     /// `speech`: the model on this computer, unless a service is used.
     pub fn new(speech: Option<&'static voice::Speech>) -> Guide {
-        let found = APPS.iter().find(|(p, _)| config::find_program(p).is_some());
-        let found = found.map(|a| a.1);
         let local = Arc::new(OnceLock::new());
         let tell = local.clone();
         std::thread::spawn(move || {
@@ -97,6 +105,10 @@ impl Guide {
         });
         let now = config::raw().unwrap_or_default();
         let is_new = now.as_object().is_none_or(|n| n.is_empty());
+        let chosen = now["default"].as_str();
+        let mut here = APPS.iter().filter(|(p, _)| config::find_program(p).is_some());
+        let first = here.clone().next();
+        let found = here.find(|a| chosen == Some(a.1.1)).or(first).map(|a| a.1);
         Guide {
             step: Welcome,
             since: Instant::now(),
@@ -106,7 +118,7 @@ impl Guide {
             looked: Instant::now(),
             got: speech.map_or_else(|| Arc::new(100.into()), voice::prepare),
             size: speech.map(voice::Speech::megabytes),
-            ai: if found.is_some() { 0 } else { 1 },
+            ai: first_choice(chosen, found.map(|f| f.1)),
             found,
             local,
             mode: MODES.iter().position(|m| now["mode"] == *m).unwrap_or(0),
@@ -136,7 +148,7 @@ impl Guide {
 
     pub fn orb_size(&self) -> f32 {
         if matches!(self.step, Welcome | Ready) {
-            58.0
+            54.0
         } else {
             36.0
         }
@@ -190,9 +202,11 @@ impl Guide {
     /// Keep what was chosen on this page.
     pub fn save(&self) -> Result<(), String> {
         match self.step {
-            Thinking => match self.found.filter(|f| self.ai == 0 && f.1 != "claude") {
-                Some((_, name, _)) => config::change(|v| v["default"] = json!(name)),
-                None => Ok(()),
+            Thinking => match (self.ai, self.found) {
+                (0, Some((_, name, _))) => config::change(|v| v["default"] = json!(name)),
+                (3, _) => config::change(|v| v["default"] = json!(config::NO_AI)),
+                // Chosen in the settings window, which opens next.
+                _ => Ok(()),
             },
             Permission => config::change(|v| v["mode"] = json!(MODES[self.mode])),
             _ => Ok(()),
@@ -435,6 +449,19 @@ fn choices(ui: &mut Ui, rows: &[(&str, &str, &str)], now: &mut usize, accent: Co
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn going_on_keeps_the_ai_that_was_chosen_before() {
+        for (chosen, found, row) in [
+            (None, Some("claude"), 0),
+            (None, None, 1),
+            (Some("codex"), Some("codex"), 0),
+            (Some("deepseek"), Some("claude"), 1),
+            (Some("none"), Some("claude"), 3),
+        ] {
+            assert_eq!(first_choice(chosen, found), row, "{chosen:?} {found:?}");
+        }
+    }
 
     fn guide() -> Guide {
         Guide {
