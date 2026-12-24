@@ -192,7 +192,9 @@ mod os {
     /// The program that opens the orb without a console; not in every copy.
     fn starter() -> Option<String> {
         let path = std::env::current_exe().ok()?.with_file_name("spacelaunch-orb.exe");
-        path.is_file().then(|| format!("\"{}\"", path.display()))
+        // What a copy from the Store writes to the registry, only that copy sees.
+        let from_store = path.components().any(|c| c.as_os_str() == "WindowsApps");
+        (path.is_file() && !from_store).then(|| format!("\"{}\"", path.display()))
     }
 
     /// Whether it opens when the user signs in. None when this copy cannot.
