@@ -270,7 +270,8 @@ fn window(title: &str, size: Vec2) -> ViewportBuilder {
 }
 
 pub fn run(config: &Config) -> Result<(), String> {
-    if link::is_open() {
+    // The second check finds a version before 0.4.1.
+    if !desk::is_first(TITLE) || link::is_open() {
         return Err("the orb is already open".into());
     }
     desk::drop_console();
