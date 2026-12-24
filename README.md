@@ -84,7 +84,7 @@ spacelaunch run --url http://127.0.0.1:8080/v1 --model any "..."                
 SPACELAUNCH_API_KEY=... spacelaunch run --url https://api.deepseek.com --model deepseek-flash "..."
 ```
 
-The model gets SpaceLaunch's tools and nothing else: no shell, no files. It must support tool calls. Add `--text` if it cannot read images. Plain `http` is only accepted for this computer.
+The model gets SpaceLaunch's tools and nothing else: no shell, no files. It must support tool calls. Add `--text` if it cannot read images. In the settings, `"thousandths": true` is for models that give places from 0 to 999 instead of in pixels (Gemma 4 and Holo4 do), and `"think": true` lets a local model think first, which is slower. Plain `http` is only accepted for this computer.
 
 ## Pick an AI by name
 
@@ -172,7 +172,7 @@ On one Windows 11 laptop with two monitors, unless it says otherwise.
 |---|---|
 | Claude Code on a Max plan, one task each in Calculator, a web form in Edge, File Explorer, Settings and Notepad | 5 of 5 done, 6 to 15 seconds each, checked in the app itself |
 | The orb on a video site in Edge | A learned search about 2 to 4 seconds, a scroll 1 to 2 |
-| llama.cpp with local models | They do some of the same 5 tasks and fail others; not ready for daily use |
+| llama.cpp with local models | Gemma 4 26B did 4 of the same 5 tasks right, 3 times out of 3, and Notepad 2 out of 2 on the build before. Others did worse. Only tried on these tasks |
 | Speech | A computer voice was understood; tests with people are still to come |
 | Asking first | A "Send order" button asked; a no blocks; Esc twice stops (0.1) |
 | 600 screenshots, then 30 shares | About 60 MB throughout, no growth (0.1) |
