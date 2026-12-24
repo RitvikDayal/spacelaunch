@@ -4,6 +4,10 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**Fixed**
+- DeepSeek: a request could end with "The reasoning_content in the thinking mode must be passed back", although the work was done.
+- An AI that could not save what it learned kept trying while you waited. It tries twice at most now.
+
 ## 0.5.1 (2026-12-24)
 
 Teach SpaceLaunch a task once, and the next time it runs without an AI.
