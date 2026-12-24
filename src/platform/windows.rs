@@ -6,6 +6,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use freefall_client_core::privacy::{TargetBinding, is_password_manager};
+use freefall_windows::keys::EXTRA_INFO;
 use freefall_windows::win::{self, monitor::Monitor, probe};
 use freefall_windows::winlist;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, WPARAM};
@@ -18,18 +19,20 @@ use windows::Win32::UI::Controls::{
     POINTER_TYPE_INFO,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
+    INPUT, INPUT_0, INPUT_MOUSE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput,
 };
 use windows::Win32::UI::Input::Pointer::{
     InjectSyntheticPointerInput, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_UP,
     POINTER_FLAG_UPDATE, POINTER_FLAGS, POINTER_INFO, POINTER_PEN_INFO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, FindWindowW, GWL_EXSTYLE, GetForegroundWindow, GetSystemMetrics,
+    ASFW_ANY, AllowSetForegroundWindow, FindWindowW, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
     GetWindowLongPtrW, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IDOK, IsIconic, MB_DEFBUTTON2,
     MB_ICONQUESTION, MB_OKCANCEL, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW, PEN_MASK_PRESSURE, PT_PEN, PostMessageW,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
-    SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_EX_TOPMOST, WindowFromPoint,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_EX_TOPMOST,
+    WindowFromPoint,
 };
 use windows::core::{HSTRING, w};
 
@@ -201,7 +204,7 @@ pub fn open(app: &str) -> Result<Opened, String> {
         backends,
         target,
         monitor: Box::new(move || monitor.drain()),
-        pen: Box::new(move |strokes, go_on| draw(target, strokes, go_on)),
+        pen: Box::new(move |strokes, real, go_on| draw(target, strokes, real, go_on)),
     })
 }
 
@@ -257,6 +260,129 @@ impl Drop for SyntheticPen {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Touch {
+    Down,
+    Move,
+    Up,
+}
+
+/// What draws.
+trait Tip {
+    fn go(&mut self, at: (i64, i64), touch: Touch) -> Result<(), String>;
+}
+
+impl Tip for SyntheticPen {
+    fn go(&mut self, at: (i64, i64), touch: Touch) -> Result<(), String> {
+        let touching = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+        self.report(
+            at,
+            match touch {
+                Touch::Down => touching | POINTER_FLAG_DOWN,
+                Touch::Move => touching | POINTER_FLAG_UPDATE,
+                Touch::Up => POINTER_FLAG_INRANGE | POINTER_FLAG_UP,
+            },
+        )
+    }
+}
+
+/// The user's own mouse, for apps that take nothing else. It is theirs again
+/// the moment they touch it.
+struct RealMouse {
+    at: Option<(i64, i64)>,
+    down: bool,
+    /// What the user had pressed by then.
+    touched: u64,
+}
+
+impl RealMouse {
+    fn take() -> Result<RealMouse, String> {
+        Ok(RealMouse {
+            at: None,
+            down: false,
+            touched: win::monitor::user_input_count(),
+        })
+    }
+
+    fn is_ours(&self) -> bool {
+        let (Some(at), Ok(now)) = (self.at, pointer()) else {
+            return self.at.is_none();
+        };
+        is_near(now, at) && win::monitor::user_input_count() == self.touched
+    }
+
+    fn send(&mut self, at: (i64, i64), button: MOUSE_EVENT_FLAGS) -> Result<(), String> {
+        // SAFETY: plain questions.
+        let [left, top, width, height] = [
+            SM_XVIRTUALSCREEN,
+            SM_YVIRTUALSCREEN,
+            SM_CXVIRTUALSCREEN,
+            SM_CYVIRTUALSCREEN,
+        ]
+        .map(|m| unsafe { GetSystemMetrics(m) } as i64);
+        // The middle of the pixel, in 65536ths of all monitors together.
+        let part = |v: i64, from: i64, size: i64| (((v - from) * 2 + 1) * 32768 / size.max(1)) as i32;
+        let event = |flags| INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: part(at.0, left, width),
+                    dy: part(at.1, top, height),
+                    dwFlags: flags | MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                    dwExtraInfo: EXTRA_INFO,
+                    ..Default::default()
+                },
+            },
+        };
+        // SAFETY: one input of the size we name.
+        match unsafe { SendInput(&[event(button)], size_of::<INPUT>() as i32) } {
+            1 => Ok(()),
+            _ => Err("Windows did not let the mouse move".into()),
+        }
+    }
+}
+
+impl Tip for RealMouse {
+    fn go(&mut self, at: (i64, i64), touch: Touch) -> Result<(), String> {
+        if !self.is_ours() {
+            return Err("the user took the mouse back; ask before you go on".into());
+        }
+        self.send(
+            at,
+            match touch {
+                Touch::Down => MOUSEEVENTF_LEFTDOWN,
+                Touch::Move => MOUSE_EVENT_FLAGS(0),
+                Touch::Up => MOUSEEVENTF_LEFTUP,
+            },
+        )?;
+        self.at = Some(at);
+        self.down = touch != Touch::Up;
+        // It has to be there before the next look at where it is.
+        std::thread::sleep(PEN_PAUSE);
+        Ok(())
+    }
+}
+
+impl Drop for RealMouse {
+    fn drop(&mut self) {
+        if let (true, Some(at)) = (self.down, pointer().ok().or(self.at)) {
+            let _ = self.send(at, MOUSEEVENTF_LEFTUP);
+        }
+    }
+}
+
+/// Further off, the user must have moved the mouse.
+fn is_near(a: (i64, i64), b: (i64, i64)) -> bool {
+    (a.0 - b.0).abs().max((a.1 - b.1).abs()) <= 4
+}
+
+fn pointer() -> Result<(i64, i64), String> {
+    let mut p = POINT::default();
+    // SAFETY: `p` outlives the call.
+    unsafe { GetCursorPos(&mut p) }.map_err(|e| format!("no mouse: {e}"))?;
+    Ok((p.x as i64, p.y as i64))
+}
+
 /// Keeps a window above the others until it is dropped.
 struct Above(HWND);
 
@@ -297,6 +423,7 @@ impl Drop for Above {
 fn draw(
     target: TargetBinding,
     strokes: &[Stroke],
+    real: bool,
     go_on: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<(), String> {
     let windows = probe::windows();
@@ -315,14 +442,21 @@ fn draw(
         }
         pid == target.pid
     };
-    let mut pen = SyntheticPen::new()?;
-    let touching = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
-    for stroke in strokes {
+    let home = pointer().ok();
+    let mut pen: Box<dyn Tip> = match real {
+        true => Box::new(RealMouse::take()?),
+        false => Box::new(SyntheticPen::new()?),
+    };
+    for (i, stroke) in strokes.iter().enumerate() {
         go_on()?;
         if !stroke.iter().all(on_app) {
             return Err("another window is in front of the place to draw on".into());
         }
-        pen.report(stroke[0], touching | POINTER_FLAG_DOWN)?;
+        pen.go(stroke[0], Touch::Down)?;
+        if i == 0 {
+            // Word takes this long to start a shape, and would miss what comes before.
+            std::thread::sleep(Duration::from_millis(300));
+        }
         for pair in stroke.windows(2) {
             let ((x, y), (to_x, to_y)) = (pair[0], pair[1]);
             let (dx, dy) = ((to_x - x) as f64, (to_y - y) as f64);
@@ -331,12 +465,25 @@ fn draw(
                 let part = i as f64 / steps;
                 std::thread::sleep(PEN_PAUSE);
                 let at = (x + (dx * part).round() as i64, y + (dy * part).round() as i64);
-                pen.report(at, touching | POINTER_FLAG_UPDATE)?;
+                pen.go(at, Touch::Move)?;
             }
             go_on()?;
         }
-        pen.report(stroke[stroke.len() - 1], POINTER_FLAG_INRANGE | POINTER_FLAG_UP)?;
+        pen.go(stroke[stroke.len() - 1], Touch::Up)?;
         std::thread::sleep(PEN_PAUSE);
+    }
+    drop(pen);
+    // The pointer follows a pen too, a moment later. Unless the user has it by
+    // then, it goes back; left there, it would look like something drawn.
+    if let (Some(home), Some(end)) = (home, strokes.last().and_then(|s| s.last())) {
+        let until = Instant::now() + Duration::from_secs(1);
+        while !pointer().is_ok_and(|now| is_near(now, *end)) && Instant::now() < until {
+            std::thread::sleep(PEN_PAUSE);
+        }
+        if pointer().is_ok_and(|now| is_near(now, *end)) {
+            // SAFETY: a plain call.
+            let _ = unsafe { SetCursorPos(home.0 as i32, home.1 as i32) };
+        }
     }
     Ok(())
 }

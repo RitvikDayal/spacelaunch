@@ -36,6 +36,8 @@ pub struct News {
     pub text: String,
     /// Where on the screen it works, in pixels.
     pub at: Option<[f32; 2]>,
+    /// Lines that worked, in the app `text` names.
+    pub did: Vec<String>,
     /// Set for a question: where the answer goes.
     pub reply: Option<Sender<bool>>,
 }
@@ -65,6 +67,14 @@ pub fn tell(state: State, text: &str, at: Option<[f32; 2]>) {
     let _ = send(json!({ "state": name, "text": text, "at": at }));
 }
 
+/// These lines worked in this app; the orb learns from them.
+pub fn did(app: &str, lines: &[String]) {
+    // Lines that do not fit have to count as something it cannot learn.
+    let fits = lines.iter().map(String::len).sum::<usize>() < MAX_MESSAGE as usize / 4;
+    let lines = if fits { json!(lines) } else { json!(["too long"]) };
+    let _ = send(json!({ "state": "thinking", "text": app, "did": lines }));
+}
+
 /// Ask on the orb, or in a system dialog when no orb is open.
 pub fn ask(question: &str) -> bool {
     let Some((s, proof)) = send(json!({ "state": "asking", "text": question })) else {
@@ -80,7 +90,7 @@ fn secret() -> Result<String, String> {
     Ok(b.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn write_private(path: &PathBuf, text: &str) -> std::io::Result<()> {
+pub fn write_private(path: &PathBuf, text: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -142,6 +152,7 @@ fn hear(mut s: TcpStream, key: &str, proof: &str, news: impl Fn(News)) -> Option
     news(News {
         state,
         text: message["text"].as_str().unwrap_or_default().into(),
+        did: serde_json::from_value(message["did"].clone()).unwrap_or_default(),
         at: part(0).zip(part(1)).map(|(x, y)| [x, y]),
         reply: (state == State::Asking).then_some(reply),
     });

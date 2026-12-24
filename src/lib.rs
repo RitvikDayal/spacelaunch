@@ -10,6 +10,7 @@ pub mod link;
 pub mod mcp;
 pub mod orb;
 pub mod platform;
+pub mod practice;
 mod reply;
 mod responses;
 pub mod risk;

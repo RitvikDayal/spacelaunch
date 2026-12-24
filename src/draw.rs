@@ -2,9 +2,10 @@
 
 /// A stroke, point by point.
 pub type Stroke = Vec<(i64, i64)>;
-/// Draws strokes given in screen pixels. It calls the second argument between
+/// Draws strokes given in screen pixels, with the user's own mouse when the
+/// second argument is true. It calls the third between
 /// points and ends at once, with the pen lifted, when that is an error.
-pub type Pen = Box<dyn FnMut(&[Stroke], &mut dyn FnMut() -> Result<(), String>) -> Result<(), String>>;
+pub type Pen = Box<dyn FnMut(&[Stroke], bool, &mut dyn FnMut() -> Result<(), String>) -> Result<(), String>>;
 
 const MAX_STROKES: usize = 60;
 const MAX_POINTS: usize = 1500;

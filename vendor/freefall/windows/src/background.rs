@@ -64,6 +64,9 @@ const MODIFIER_NAMES: [&str; 12] = [
     "fn",
 ];
 
+const WM_MOUSEMOVE: u32 = 0x0200;
+const DRAG_STEPS: u32 = 10;
+
 /// The messages for planned events. Mouse events need a point first (every
 /// planned click starts with a move); modifier keys are refused.
 pub fn messages(events: &[PlannedEvent]) -> Result<Vec<Msg>, String> {
@@ -72,7 +75,22 @@ pub fn messages(events: &[PlannedEvent]) -> Result<Vec<Msg>, String> {
     let mut buttons = 0usize;
     for e in events {
         match e {
-            PlannedEvent::MouseMove { x, y } => at = Some((*x, *y)),
+            PlannedEvent::MouseMove { x, y } => {
+                // Without moves in between, a drag is only a click.
+                if let Some((x0, y0)) = at.filter(|_| buttons != 0) {
+                    for step in 1..=DRAG_STEPS {
+                        let part = f64::from(step) / f64::from(DRAG_STEPS);
+                        out.push(Msg::Sleep { ms: 8 });
+                        out.push(Msg::Mouse {
+                            msg: WM_MOUSEMOVE,
+                            x: x0 + (x - x0) * part,
+                            y: y0 + (y - y0) * part,
+                            wparam: buttons,
+                        });
+                    }
+                }
+                at = Some((*x, *y));
+            }
             PlannedEvent::MouseDown { button } | PlannedEvent::MouseUp { button } => {
                 let (x, y) = at.ok_or("bad_command: no point for the click")?;
                 let (down, up, mk) = button_msgs(*button);
@@ -198,6 +216,29 @@ mod tests {
             messages(&[PlannedEvent::MouseDown { button: Button::Left }]).is_err(),
             "no point"
         );
+    }
+
+    #[test]
+    fn a_drag_moves_between_down_and_up() {
+        let ev = [
+            PlannedEvent::MouseMove { x: 10.0, y: 10.0 },
+            PlannedEvent::MouseDown { button: Button::Left },
+            PlannedEvent::MouseMove { x: 60.0, y: 110.0 },
+            PlannedEvent::MouseUp { button: Button::Left },
+        ];
+        let m = messages(&ev).unwrap();
+        let moves: Vec<_> = m
+            .iter()
+            .filter(|m| matches!(m, Msg::Mouse { msg: WM_MOUSEMOVE, .. }))
+            .collect();
+        assert_eq!(moves.len(), DRAG_STEPS as usize);
+        let last = Msg::Mouse {
+            msg: WM_MOUSEMOVE,
+            x: 60.0,
+            y: 110.0,
+            wparam: MK_LBUTTON,
+        };
+        assert_eq!(**moves.last().unwrap(), last);
     }
 
     #[test]

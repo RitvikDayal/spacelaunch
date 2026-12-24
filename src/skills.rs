@@ -69,6 +69,22 @@ impl Memory {
         out
     }
 
+    /// The names of the apps with a file.
+    pub fn apps(&self) -> Vec<String> {
+        let files = self
+            .skills
+            .iter()
+            .filter_map(|d| fs::read_dir(d).ok())
+            .flatten()
+            .flatten();
+        let notes = files
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "md"));
+        notes
+            .filter_map(|p| Some(p.file_stem()?.to_str()?.to_string()))
+            .collect()
+    }
+
     /// Whether there are already steps for this task.
     pub fn knows(&self, app: &str, task: &str) -> bool {
         let file = self.skills.as_ref().map(|d| d.join(format!("{}.md", slug(app))));

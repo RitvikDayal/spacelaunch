@@ -36,12 +36,14 @@ const APPEARS: Duration = Duration::from_secs(3);
 const READY: Duration = Duration::from_secs(6);
 /// Their windows always hold a page; without one it is still loading.
 /// shortcut: apps built on a browser are not known here, so theirs can still look empty.
-const BROWSERS: [&str; 6] = ["msedge", "chrome", "firefox", "brave", "vivaldi", "opera"];
+pub const BROWSERS: [&str; 7] = ["zen", "msedge", "chrome", "firefox", "brave", "vivaldi", "opera"];
 const LOADING: &str = "\nThe page has not loaded yet, so its controls are missing here. That does not mean it is empty: `act` with `wait 3000`, then look at what comes back.\n";
 /// To reach a control further down; a page can grow while it scrolls.
 const MAX_SCROLLS: usize = 5;
 const SETTLE: Duration = Duration::from_millis(150);
 /// How long an app may take to show strokes.
+/// How long to wait for the user to let go of Ctrl and the like.
+const LET_GO: Duration = Duration::from_secs(5);
 const DRAWN: Duration = Duration::from_secs(2);
 /// How many lines that worked are kept.
 const WORKED: usize = 50;
@@ -207,6 +209,12 @@ impl View {
             found.retain(|e| !risk::takes_text(e));
         }
         found
+    }
+    /// Its name, when no other control has it.
+    fn only_name(&self, e: &AxElement) -> Option<String> {
+        let name = risk::names(e).first()?.trim().to_string();
+        let found = self.called(&name, risk::takes_text(e));
+        (found.len() == 1 && found[0].n == e.n && !name.contains(['"', '\\', '\n'])).then_some(name)
     }
     /// Controls that a scroll down would bring.
     fn below(&self) -> impl Iterator<Item = &AxElement> {
@@ -445,6 +453,18 @@ pub fn needs_no_look(raw: &str) -> bool {
     read(raw, Shown::Nothing, false, None).is_ok()
 }
 
+/// The text a line types.
+pub fn typed(raw: &str) -> Option<String> {
+    match by_name(raw) {
+        Some((_, Do::Fill(text) | Do::Type(text))) => Some(text),
+        Some(_) => None,
+        None => match lines::parse(raw.trim()) {
+            Ok(Line::Type { text, .. }) => Some(text),
+            _ => None,
+        },
+    }
+}
+
 /// A line without the words it typed, which differ each time.
 fn outcome(raw: &str) -> String {
     match by_name(raw) {
@@ -468,6 +488,8 @@ pub struct Hand {
     client: Client<Wire>,
     pen: Pen,
     wire: Wire,
+    /// It may come to the front and use the real keyboard and mouse where nothing else works.
+    pub front: bool,
     ask: Ask,
     consent: Consent,
     rules: Rules,
@@ -486,6 +508,8 @@ pub struct Hand {
     count: u64,
     /// The last lines that worked, as `outcome` writes them.
     worked: VecDeque<String>,
+    /// Every line that worked since this was last taken, by name where there is one.
+    pub did: Vec<String>,
 }
 
 impl Hand {
@@ -508,6 +532,7 @@ impl Hand {
             client,
             pen: opened.pen,
             wire,
+            front: true,
             ask,
             consent,
             rules: Rules::new(Platform::host()),
@@ -519,6 +544,7 @@ impl Hand {
             just_filled: false,
             count: 0,
             worked: VecDeque::new(),
+            did: vec![],
         })
     }
 
@@ -659,13 +685,22 @@ impl Hand {
     /// The controls on the last screen whose name means only one of them.
     fn names(&self) -> HashMap<u32, String> {
         let Some(view) = &self.seen else { return HashMap::new() };
-        let named = view.elements.iter().filter_map(|e| {
-            let name = risk::names(e).first()?.trim().to_string();
-            let found = view.called(&name, risk::takes_text(e));
-            let only = found.len() == 1 && found[0].n == e.n && !name.contains(['"', '\\', '\n']);
-            only.then_some((e.n?, name))
-        });
+        let named = view.elements.iter().filter_map(|e| Some((e.n?, view.only_name(e)?)));
         named.collect()
+    }
+
+    /// A line with a #N or a place as one that still fits on another screen.
+    fn in_names(&self, line: &Line) -> Option<String> {
+        let view = self.seen.as_ref()?;
+        let name = |n: u32| view.only_name(view.elements.iter().find(|e| e.n == Some(n))?);
+        Some(match line {
+            Line::PressElement { n } => format!("press \"{}\"", name(*n)?),
+            Line::TypeElement { n, text, replace } => {
+                let verb = if *replace { "fill" } else { "type" };
+                format!("{verb} \"{}\" {}", name(*n)?, json!(text))
+            }
+            _ => return None,
+        })
     }
 
     /// Wait until the app has listed its controls. Browsers do so only a moment
@@ -718,6 +753,7 @@ impl Hand {
             let step = match step {
                 Step::Draw(strokes) => match self.draw(&strokes) {
                     Ok(()) => {
+                        self.did.push(r);
                         out += &format!("ok: drew {} strokes\n", strokes.len());
                         continue;
                     }
@@ -745,6 +781,7 @@ impl Hand {
                 other => in_pixels(other).unwrap_or_else(|| r.clone()),
             };
             let before = self.showing(&line);
+            let by_name = self.in_names(&line).unwrap_or_else(|| r.clone());
             let allowed = self.permit(&line, &cmd);
             let may = allowed.is_ok();
             match allowed.and_then(|()| self.run(&sent, &line, &cmd)) {
@@ -754,6 +791,7 @@ impl Hand {
                         self.worked.pop_front();
                     }
                     self.worked.push_back(outcome(&r));
+                    self.did.push(by_name);
                 }
                 Ok(()) => {
                     out += &format!(
@@ -900,20 +938,17 @@ impl Hand {
             let control = now
                 .at(x, y)
                 .into_iter()
-                .find(|e| !matches!(e.role.as_str(), "document" | "text" | "image"));
+                .find(|e| !matches!(e.role.as_str(), "document" | "text" | "image") && !risk::takes_text(e));
             if let Some(e) = control {
                 return Err(format!("{x} {y} is on {}, not on the canvas", risk::describe(e)));
             }
         }
-        let region = now.meta.region.ok_or("the place of the app is not known")?;
-        let place = |&(x, y): &(i64, i64)| {
-            let part = |v: i64, of: i64, from: f64, size: f64| (from + (v as f64 + 0.5) * size / of as f64) as i64;
-            (
-                part(x, width, region[0], region[2]),
-                part(y, height, region[1], region[3]),
-            )
-        };
-        Ok(strokes.iter().map(|s| s.iter().map(place).collect()).collect())
+        on_screen(&now, strokes)
+    }
+
+    fn may_drag(&mut self, from: (i64, i64), to: (i64, i64)) -> Result<Vec<Stroke>, String> {
+        let now = self.view()?;
+        on_screen(&now, &[vec![from, to]])
     }
 
     fn draw(&mut self, strokes: &[Stroke]) -> Result<(), String> {
@@ -934,6 +969,25 @@ impl Hand {
         link::tell(State::Acting, "Drawing", None);
         self.count += 1;
         let before = self.wire.0.borrow().jpeg.clone();
+        self.stroke(&places, false)?;
+        if self.has_changed(&before, strokes)? {
+            return Ok(());
+        }
+        if self.front {
+            // Some apps, such as Word, take no pen from a program.
+            self.stroke(&places, true)?;
+            if self.has_changed(&before, strokes)? {
+                return Ok(());
+            }
+        }
+        Err("the pen moved, but nothing changed in the app; choose a pen or brush first".into())
+    }
+
+    /// Draw with a pen of our own, or with the user's `real` mouse.
+    fn stroke(&mut self, places: &[Stroke], real: bool) -> Result<(), String> {
+        if real {
+            platform::show(&self.app);
+        }
         let client = &mut self.client;
         let mut go_on = || {
             client.poll_user()?;
@@ -942,18 +996,22 @@ impl Hand {
                 false => Ok(()),
             }
         };
-        let drawn = (self.pen)(&places, &mut go_on);
+        let drawn = (self.pen)(places, real, &mut go_on);
         self.check_stop()?;
-        drawn?;
-        let until = Instant::now() + DRAWN;
-        while Instant::now() < until {
+        drawn
+    }
+
+    /// Whether the picture is another one there, and stays so: what only follows
+    /// the pen is gone a moment later.
+    fn has_changed(&mut self, before: &[u8], strokes: &[Stroke]) -> Result<bool, String> {
+        let (until, mut seen) = (Instant::now() + DRAWN, 0);
+        while Instant::now() < until && seen < 4 {
             std::thread::sleep(SETTLE);
             self.view()?;
-            if self.wire.0.borrow().jpeg != before {
-                return Ok(());
-            }
+            let is_other = differs(before, &self.wire.0.borrow().jpeg, strokes);
+            seen = if is_other { seen + 1 } else { 0 };
         }
-        Err("the pen moved, but nothing changed in the app; choose a pen or brush first".into())
+        Ok(seen >= 4)
     }
 
     /// A search button often refuses while its field is already open.
@@ -1039,6 +1097,47 @@ impl Hand {
     }
 
     fn run(&mut self, raw: &str, line: &Line, cmd: &Command) -> Result<(), String> {
+        match line {
+            Line::Press { .. } if cfg!(windows) && has_modifier(cmd) => self.shortcut(raw, line, cmd),
+            Line::Drag { x1, y1, x2, y2 } => {
+                let before = self.wire.0.borrow().jpeg.clone();
+                self.send(raw, line, cmd)?;
+                if !self.front || self.has_changed(&before, &[vec![(*x1, *y1), (*x2, *y2)]])? {
+                    return Ok(());
+                }
+                // This app takes drags only from the real mouse.
+                let places = self.may_drag((*x1, *y1), (*x2, *y2))?;
+                self.stroke(&places, true)
+            }
+            _ => self.send(raw, line, cmd),
+        }
+    }
+
+    /// Windows only gives a combination of keys to the app in front.
+    fn shortcut(&mut self, raw: &str, line: &Line, cmd: &Command) -> Result<(), String> {
+        if !self.front {
+            return Err(
+                "the settings keep this app out of the front, where shortcuts work; use its buttons or menus".into(),
+            );
+        }
+        platform::show(&self.app);
+        // The user may still hold the key they talk with.
+        let until = Instant::now() + LET_GO;
+        loop {
+            (self.client.cfg.mode, self.client.cfg.drive_consent) = (Mode::Drive, true);
+            let done = self.send(raw, line, cmd);
+            (self.client.cfg.mode, self.client.cfg.drive_consent) = (Mode::Background, false);
+            match done {
+                Err(e) if e.contains("release Shift, Ctrl") && Instant::now() < until => std::thread::sleep(SETTLE),
+                Err(e) if e.contains("release Shift, Ctrl") => {
+                    return Err("the user holds Shift, Ctrl, Alt or Win, so a shortcut would be another one".into());
+                }
+                done => return done,
+            }
+        }
+    }
+
+    fn send(&mut self, raw: &str, line: &Line, cmd: &Command) -> Result<(), String> {
         if self.just_filled && matches!(line, Line::Press { .. }) {
             self.has_keyboard()?;
         }
@@ -1247,6 +1346,70 @@ impl Hand {
     }
 }
 
+/// Whether two pictures differ around these strokes. Elsewhere a text cursor
+/// blinks or a video plays. A picture that cannot be read counts as changed.
+fn differs(before: &[u8], after: &[u8], strokes: &[Stroke]) -> bool {
+    const AROUND: i64 = 12;
+    const PIXELS: usize = 8;
+    const BY: u8 = 40;
+    if before == after {
+        return false;
+    }
+    let read = |jpeg: &[u8]| {
+        let mut d = zune_jpeg::JpegDecoder::new(jpeg);
+        let pixels = d.decode().ok()?;
+        Some((pixels, d.dimensions()?))
+    };
+    let (Some((old, size)), Some((new, now))) = (read(before), read(after)) else {
+        return true;
+    };
+    let (width, height) = size;
+    if size != now || old.len() != width * height * 3 {
+        return true;
+    }
+    let points = || strokes.iter().flatten();
+    let span = |at: fn(&(i64, i64)) -> i64, end: usize| {
+        let (from, to) = (points().map(at).min().unwrap_or(0), points().map(at).max().unwrap_or(0));
+        let inside = |v: i64| v.clamp(0, end as i64) as usize;
+        inside(from - AROUND)..inside(to + AROUND)
+    };
+    let (across, down) = (span(|p| p.0, width), span(|p| p.1, height));
+    let is_other = |i: usize| (i * 3..i * 3 + 3).any(|c| old[c].abs_diff(new[c]) > BY);
+    let places = down.flat_map(|y| across.clone().map(move |x| y * width + x));
+    places.filter(|i| is_other(*i)).nth(PIXELS).is_some()
+}
+
+/// Places on the picture of the app as pixels of the screen.
+fn on_screen(now: &View, strokes: &[Stroke]) -> Result<Vec<Stroke>, String> {
+    let (width, height) = (now.meta.width as i64, now.meta.height as i64);
+    let region = now.meta.region.ok_or("the place of the app is not known")?;
+    let place = |&(x, y): &(i64, i64)| {
+        let part = |v: i64, of: i64, from: f64, size: f64| (from + (v as f64 + 0.5) * size / of as f64) as i64;
+        (
+            part(x, width, region[0], region[2]),
+            part(y, height, region[1], region[3]),
+        )
+    };
+    Ok(strokes.iter().map(|s| s.iter().map(place).collect()).collect())
+}
+
+/// Whether this key is one of them, on either side of the keyboard.
+fn holds(keys: &[String], key: &str) -> bool {
+    keys.iter().any(|k| k == key || k.strip_prefix("right") == Some(key))
+}
+
+fn has_modifier(cmd: &Command) -> bool {
+    cmd.keys.iter().flatten().any(|k| is_modifier(k))
+}
+
+/// Combinations that Windows or another app takes, whatever is in front.
+fn leaves_app(keys: &[String]) -> bool {
+    let has = |k: &str| holds(keys, k);
+    let (win, alt, ctrl) = (has("cmd"), has("option"), has("control"));
+    win || alt && (has("tab") || has("escape") || has("space"))
+        || ctrl && (has("escape") || alt && has("forwarddelete"))
+}
+
 /// The display under the middle of the app's topmost window, else the first.
 fn display_of(capture: &dyn Capture, target: TargetBinding) -> Option<u32> {
     let displays = capture.displays();
@@ -1326,7 +1489,10 @@ fn gate_command(line: &Line) -> Result<Command, String> {
         Line::Press { keys } => {
             let keys: Option<Vec<String>> = keys.iter().map(|k| normalize_key(k, cfg!(windows))).collect();
             let keys = keys.ok_or("unknown key")?;
-            if keys.iter().any(|k| is_modifier(k)) {
+            if leaves_app(&keys) {
+                return Err("shortcuts that work outside the app are not available".into());
+            }
+            if !cfg!(windows) && keys.iter().any(|k| is_modifier(k)) {
                 return Err(
                     "shortcuts with Ctrl, Alt, Shift or Win are not available; use the app's own controls".into(),
                 );
@@ -1369,6 +1535,33 @@ fn explain(code: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn only_a_change_around_the_stroke_counts() {
+        use freefall_windows::{frame::Bgra, win};
+        win::init().unwrap();
+        let encoder = win::jpeg::Jpeg::new().unwrap();
+        let picture = |dark: Option<(usize, usize)>| {
+            let (width, height) = (200, 100);
+            let mut data = vec![255; width * height * 4];
+            for (x, y) in dark.iter().flat_map(|(x, y)| (0..20).map(move |i| (x + i, y + i % 4))) {
+                data[(y * width + x) * 4..][..3].fill(0);
+            }
+            encoder
+                .encode(&Bgra {
+                    width: width as u32,
+                    height: height as u32,
+                    data,
+                })
+                .unwrap()
+        };
+        let stroke = [vec![(20, 20), (60, 30)]];
+        let (blank, near, far) = (picture(None), picture(Some((30, 20))), picture(Some((150, 80))));
+        assert!(differs(&blank, &near, &stroke));
+        assert!(!differs(&blank, &far, &stroke) && !differs(&blank, &blank, &stroke));
+        assert!(differs(&blank, b"no picture", &stroke));
+    }
 
     #[test]
     fn a_real_new_line_in_a_text_is_read() {
