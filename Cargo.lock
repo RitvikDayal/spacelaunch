@@ -3340,6 +3340,7 @@ dependencies = [
  "sherpa-onnx",
  "ureq 3.6.0",
  "windows",
+ "zune-jpeg",
 ]
 
 [[package]]

@@ -31,7 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IDOK, IsIconic, MB_DEFBUTTON2,
     MB_ICONQUESTION, MB_OKCANCEL, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW, PEN_MASK_PRESSURE, PT_PEN, PostMessageW,
     SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_EX_TOPMOST,
+    SWP_NOMOVE, SWP_NOSIZE, SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_EX_TOPMOST,
     WindowFromPoint,
 };
 use windows::core::{HSTRING, w};
@@ -287,10 +287,8 @@ impl Tip for SyntheticPen {
 }
 
 /// The user's own mouse, for apps that take nothing else. It is theirs again
-/// the moment they touch it; dropping this puts the pointer back.
+/// the moment they touch it.
 struct RealMouse {
-    /// Where it was before.
-    home: (i64, i64),
     at: Option<(i64, i64)>,
     down: bool,
     /// What the user had pressed by then.
@@ -298,12 +296,8 @@ struct RealMouse {
 }
 
 impl RealMouse {
-    /// Pixels it may be off before the user must have moved it.
-    const SLACK: i64 = 4;
-
     fn take() -> Result<RealMouse, String> {
         Ok(RealMouse {
-            home: pointer()?,
             at: None,
             down: false,
             touched: win::monitor::user_input_count(),
@@ -314,8 +308,7 @@ impl RealMouse {
         let (Some(at), Ok(now)) = (self.at, pointer()) else {
             return self.at.is_none();
         };
-        let near = (now.0 - at.0).abs().max((now.1 - at.1).abs()) <= RealMouse::SLACK;
-        near && win::monitor::user_input_count() == self.touched
+        is_near(now, at) && win::monitor::user_input_count() == self.touched
     }
 
     fn send(&mut self, at: (i64, i64), button: MOUSE_EVENT_FLAGS) -> Result<(), String> {
@@ -372,15 +365,15 @@ impl Tip for RealMouse {
 
 impl Drop for RealMouse {
     fn drop(&mut self) {
-        let ours = self.is_ours();
-        if self.down {
-            let here = pointer().unwrap_or(self.home);
-            let _ = self.send(here, MOUSEEVENTF_LEFTUP);
-        }
-        if ours {
-            let _ = self.send(self.home, MOUSE_EVENT_FLAGS(0));
+        if let (true, Some(at)) = (self.down, pointer().ok().or(self.at)) {
+            let _ = self.send(at, MOUSEEVENTF_LEFTUP);
         }
     }
+}
+
+/// Further off, the user must have moved the mouse.
+fn is_near(a: (i64, i64), b: (i64, i64)) -> bool {
+    (a.0 - b.0).abs().max((a.1 - b.1).abs()) <= 4
 }
 
 fn pointer() -> Result<(i64, i64), String> {
@@ -449,16 +442,21 @@ fn draw(
         }
         pid == target.pid
     };
+    let home = pointer().ok();
     let mut pen: Box<dyn Tip> = match real {
         true => Box::new(RealMouse::take()?),
         false => Box::new(SyntheticPen::new()?),
     };
-    for stroke in strokes {
+    for (i, stroke) in strokes.iter().enumerate() {
         go_on()?;
         if !stroke.iter().all(on_app) {
             return Err("another window is in front of the place to draw on".into());
         }
         pen.go(stroke[0], Touch::Down)?;
+        if i == 0 {
+            // Word takes this long to start a shape, and would miss what comes before.
+            std::thread::sleep(Duration::from_millis(300));
+        }
         for pair in stroke.windows(2) {
             let ((x, y), (to_x, to_y)) = (pair[0], pair[1]);
             let (dx, dy) = ((to_x - x) as f64, (to_y - y) as f64);
@@ -473,6 +471,19 @@ fn draw(
         }
         pen.go(stroke[stroke.len() - 1], Touch::Up)?;
         std::thread::sleep(PEN_PAUSE);
+    }
+    drop(pen);
+    // The pointer follows a pen too, a moment later. Unless the user has it by
+    // then, it goes back; left there, it would look like something drawn.
+    if let (Some(home), Some(end)) = (home, strokes.last().and_then(|s| s.last())) {
+        let until = Instant::now() + Duration::from_secs(1);
+        while !pointer().is_ok_and(|now| is_near(now, *end)) && Instant::now() < until {
+            std::thread::sleep(PEN_PAUSE);
+        }
+        if pointer().is_ok_and(|now| is_near(now, *end)) {
+            // SAFETY: a plain call.
+            let _ = unsafe { SetCursorPos(home.0 as i32, home.1 as i32) };
+        }
     }
     Ok(())
 }

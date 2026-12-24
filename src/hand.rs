@@ -938,7 +938,7 @@ impl Hand {
             let control = now
                 .at(x, y)
                 .into_iter()
-                .find(|e| !matches!(e.role.as_str(), "document" | "text" | "image"));
+                .find(|e| !matches!(e.role.as_str(), "document" | "text" | "image") && !risk::takes_text(e));
             if let Some(e) = control {
                 return Err(format!("{x} {y} is on {}, not on the canvas", risk::describe(e)));
             }
@@ -970,13 +970,13 @@ impl Hand {
         self.count += 1;
         let before = self.wire.0.borrow().jpeg.clone();
         self.stroke(&places, false)?;
-        if self.has_changed(&before)? {
+        if self.has_changed(&before, strokes)? {
             return Ok(());
         }
         if self.front {
             // Some apps, such as Word, take no pen from a program.
             self.stroke(&places, true)?;
-            if self.has_changed(&before)? {
+            if self.has_changed(&before, strokes)? {
                 return Ok(());
             }
         }
@@ -1001,16 +1001,17 @@ impl Hand {
         drawn
     }
 
-    fn has_changed(&mut self, before: &[u8]) -> Result<bool, String> {
-        let until = Instant::now() + DRAWN;
-        while Instant::now() < until {
+    /// Whether the picture is another one there, and stays so: what only follows
+    /// the pen is gone a moment later.
+    fn has_changed(&mut self, before: &[u8], strokes: &[Stroke]) -> Result<bool, String> {
+        let (until, mut seen) = (Instant::now() + DRAWN, 0);
+        while Instant::now() < until && seen < 4 {
             std::thread::sleep(SETTLE);
             self.view()?;
-            if self.wire.0.borrow().jpeg != *before {
-                return Ok(true);
-            }
+            let is_other = differs(before, &self.wire.0.borrow().jpeg, strokes);
+            seen = if is_other { seen + 1 } else { 0 };
         }
-        Ok(false)
+        Ok(seen >= 4)
     }
 
     /// A search button often refuses while its field is already open.
@@ -1101,7 +1102,7 @@ impl Hand {
             Line::Drag { x1, y1, x2, y2 } => {
                 let before = self.wire.0.borrow().jpeg.clone();
                 self.send(raw, line, cmd)?;
-                if !self.front || self.has_changed(&before)? {
+                if !self.front || self.has_changed(&before, &[vec![(*x1, *y1), (*x2, *y2)]])? {
                     return Ok(());
                 }
                 // This app takes drags only from the real mouse.
@@ -1345,6 +1346,39 @@ impl Hand {
     }
 }
 
+/// Whether two pictures differ around these strokes. Elsewhere a text cursor
+/// blinks or a video plays. A picture that cannot be read counts as changed.
+fn differs(before: &[u8], after: &[u8], strokes: &[Stroke]) -> bool {
+    const AROUND: i64 = 12;
+    const PIXELS: usize = 8;
+    const BY: u8 = 40;
+    if before == after {
+        return false;
+    }
+    let read = |jpeg: &[u8]| {
+        let mut d = zune_jpeg::JpegDecoder::new(jpeg);
+        let pixels = d.decode().ok()?;
+        Some((pixels, d.dimensions()?))
+    };
+    let (Some((old, size)), Some((new, now))) = (read(before), read(after)) else {
+        return true;
+    };
+    let (width, height) = size;
+    if size != now || old.len() != width * height * 3 {
+        return true;
+    }
+    let points = || strokes.iter().flatten();
+    let span = |at: fn(&(i64, i64)) -> i64, end: usize| {
+        let (from, to) = (points().map(at).min().unwrap_or(0), points().map(at).max().unwrap_or(0));
+        let inside = |v: i64| v.clamp(0, end as i64) as usize;
+        inside(from - AROUND)..inside(to + AROUND)
+    };
+    let (across, down) = (span(|p| p.0, width), span(|p| p.1, height));
+    let is_other = |i: usize| (i * 3..i * 3 + 3).any(|c| old[c].abs_diff(new[c]) > BY);
+    let places = down.flat_map(|y| across.clone().map(move |x| y * width + x));
+    places.filter(|i| is_other(*i)).nth(PIXELS).is_some()
+}
+
 /// Places on the picture of the app as pixels of the screen.
 fn on_screen(now: &View, strokes: &[Stroke]) -> Result<Vec<Stroke>, String> {
     let (width, height) = (now.meta.width as i64, now.meta.height as i64);
@@ -1501,6 +1535,33 @@ fn explain(code: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn only_a_change_around_the_stroke_counts() {
+        use freefall_windows::{frame::Bgra, win};
+        win::init().unwrap();
+        let encoder = win::jpeg::Jpeg::new().unwrap();
+        let picture = |dark: Option<(usize, usize)>| {
+            let (width, height) = (200, 100);
+            let mut data = vec![255; width * height * 4];
+            for (x, y) in dark.iter().flat_map(|(x, y)| (0..20).map(move |i| (x + i, y + i % 4))) {
+                data[(y * width + x) * 4..][..3].fill(0);
+            }
+            encoder
+                .encode(&Bgra {
+                    width: width as u32,
+                    height: height as u32,
+                    data,
+                })
+                .unwrap()
+        };
+        let stroke = [vec![(20, 20), (60, 30)]];
+        let (blank, near, far) = (picture(None), picture(Some((30, 20))), picture(Some((150, 80))));
+        assert!(differs(&blank, &near, &stroke));
+        assert!(!differs(&blank, &far, &stroke) && !differs(&blank, &blank, &stroke));
+        assert!(differs(&blank, b"no picture", &stroke));
+    }
 
     #[test]
     fn a_real_new_line_in_a_text_is_read() {

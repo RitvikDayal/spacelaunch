@@ -50,7 +50,7 @@ Hold the orb or **Ctrl+Space**, say what you want, and let go. A short click ope
 | Something it learned before, such as "search for tides" | At once, when the saved steps are only lines to send |
 | Anything else | By your AI: `claude` unless the settings name another |
 
-**It learns.** The first time a kind of task works in an app, the steps are saved as a small text file you can read and change. When it is stuck it asks you how you do it, and remembers the answer.
+**It learns, whichever AI does the work.** SpaceLaunch keeps the steps that worked for a request, with what you said as a blank: "search for tides" becomes "search for ...". The next time, the AI gets them as a hint. When the same steps have worked twice, they are saved in a small text file per app that you can read and change, and from then on the task runs without an AI. If it stops working, the AI takes over, and its new way replaces the old one once it has worked twice. On a website this starts once there is a file for that site; the AI can write the first one. Requests with "this" or "again", places on the screen, and text the AI made up are not kept. When it is stuck it asks you how you do it, and remembers the answer.
 
 **Your voice** is turned into text on this computer by NVIDIA's [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) model (CC BY 4.0), English only. The first time, it downloads about 660 MB and checks it. It takes about 800 MB of memory while you talk, and lets go of it after five minutes. The microphone is open only while you hold. With `speech` in the settings, the audio goes to the service you name instead.
 
@@ -141,7 +141,7 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
 - `default`: the AI the orb uses, and the one started when you name none.
 - `hotkey`: held to talk. `mic`: part of a microphone's name; without it, the system's default.
 - `speech`: an online speech service. Leave it out to keep your voice on this computer.
-- `skills`: the folder for what it learned; without it, a `skills` folder beside the settings.
+- `skills`: the folder for what it learned; without it, a `skills` folder beside the settings. What has worked only once is in `practice.json` beside the settings.
 - `notes`: a folder of your own notes the AI may search, for example an Obsidian vault. Without it, it has none.
 - `always_ask`: controls whose name contains one of these always need your yes.
 - `never_apps`: apps that can never be shared, by the name `apps` lists.
@@ -164,7 +164,7 @@ In the default mode:
 - You approve each app in a system dialog before the AI sees it. Only that app's windows are captured. No answer in 40 seconds is a no, and a no holds for two minutes.
 - It asks again before a control that may send, delete, pay, sign in or close, before one it cannot read, and before Enter or a drag.
 - Password fields are never read or typed into. Password managers are not listed. Dangerous shell text is refused, also when typed in pieces.
-- Your pointer is left alone, with one exception on Windows: when an app takes a drag or a drawing only from the real mouse, SpaceLaunch uses yours for that moment. It stops as soon as you move or press anything, and puts the pointer back when done. On Windows an app comes to the front when the AI starts to use it; set `"front": false` to leave it where it is and never use your mouse; shortcuts then do not work. In the app you are using, filling a field also puts the cursor there. Esc twice stops everything until you share the app again.
+- Your pointer is left alone, with one exception on Windows: when an app takes a drag or a drawing only from the real mouse, SpaceLaunch uses yours for that moment. It stops as soon as you move or press anything, and puts the pointer back when done. Drawing with the pen moves the pointer too, and puts it back. On Windows an app comes to the front when the AI starts to use it; set `"front": false` to leave it where it is and never use your mouse; shortcuts then do not work. In the app you are using, filling a field also puts the cursor there. Esc twice stops everything until you share the app again.
 - It refuses to press a control that moved, changed or now belongs to another question.
 - After typing or scrolling it checks that something changed, and says so when nothing did.
 - A model that gets no picture cannot click by coordinates, only by name. After four failed tries in a row it asks you.
@@ -213,6 +213,7 @@ Of the services in Settings only OpenAI was used with a real key. Not tested: Ol
 | `src/risk.rs` | Decides what needs your yes |
 | `src/orb/` | The orb: drawing, microphone, speech, and the AI behind it |
 | `src/instant.rs` | Requests that need no AI |
+| `src/practice.rs` | Turns steps that worked twice into a task |
 | `src/skills.rs` | What it learned about each app; the AI's guide is `skills/computer-use/` |
 | `src/platform/` | What differs per system |
 | `vendor/freefall/` | Screen capture, input and control lists, from [Freefall](https://github.com/walidboulanouar/freefall) (MIT) with fixes from its open pull requests, credited in [its README](vendor/freefall/README.md) |

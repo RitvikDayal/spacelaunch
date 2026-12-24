@@ -26,6 +26,7 @@ serde_json = "=1.0.157"
 sha2 = "=0.10.9"
 sherpa-onnx = "=2.0.4"
 ureq = "=3.6.0"
+zune-jpeg = { version = "=0.4.21", default-features = false, features = ["std"] }
 
 [target.'cfg(windows)'.dependencies]
 freefall-windows = { path = "vendor/freefall/windows" }
