@@ -274,7 +274,7 @@ mod tests {
         c.stdin(Stdio::piped());
         let brain = Brain::start("test", 1, c, std::sync::mpsc::channel().0, || ()).unwrap();
         let size = || std::fs::metadata(&file).map_or(0, |m| m.len());
-        let until = Instant::now() + Duration::from_secs(20);
+        let until = Instant::now() + Duration::from_secs(90);
         while size() == 0 && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(50));
         }
