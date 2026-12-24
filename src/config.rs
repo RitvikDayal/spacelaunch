@@ -445,6 +445,44 @@ impl Config {
     }
 }
 
+/// An app opened from Finder gets a PATH without the folders where AI apps
+/// are installed. Call this before any other thread runs.
+#[cfg(target_os = "macos")]
+pub fn find_more_programs() {
+    let home = std::env::home_dir().unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map_or(Vec::new(), |p| std::env::split_paths(&p).collect());
+    let mut more: Vec<PathBuf> = [
+        ".local/bin",
+        ".claude/local",
+        ".npm-global/bin",
+        ".bun/bin",
+        ".opencode/bin",
+        ".volta/bin",
+    ]
+    .map(|d| home.join(d))
+    .into();
+    more.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    // The newest Node that nvm installed.
+    let nodes = std::fs::read_dir(home.join(".nvm/versions/node"))
+        .into_iter()
+        .flatten()
+        .flatten();
+    let version = |p: &PathBuf| -> Vec<u32> {
+        let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        name.trim_start_matches('v')
+            .split('.')
+            .filter_map(|n| n.parse().ok())
+            .collect()
+    };
+    more.extend(nodes.map(|n| n.path()).max_by_key(version).map(|n| n.join("bin")));
+    more.retain(|d| d.is_dir() && !dirs.contains(d));
+    dirs.extend(more);
+    if let Ok(all) = std::env::join_paths(dirs) {
+        // SAFETY: the program has no other thread yet.
+        unsafe { std::env::set_var("PATH", all) };
+    }
+}
+
 /// The program on PATH, with the endings Windows needs. Never the current
 /// folder, where a downloaded project could plant one.
 pub fn find_program(name: &str) -> Option<PathBuf> {
@@ -489,7 +527,7 @@ pub fn open_window(request: &str) -> Result<(), String> {
         c.current_dir(home);
     }
     in_a_terminal(c)
-        .spawn()
+        .and_then(|mut c| c.spawn())
         .map(|_| ())
         .map_err(|e| format!("No terminal: {e}"))
 }
@@ -531,23 +569,60 @@ pub fn assistant(name: &str, agent: &Agent, instructions: &str) -> Result<Option
 }
 
 #[cfg(windows)]
-fn in_a_terminal(mut c: Command) -> Command {
+fn in_a_terminal(mut c: Command) -> std::io::Result<Command> {
     const CREATE_NEW_CONSOLE: u32 = 0x10;
     // Stopping the AI that asked for this window must not close it.
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
     let flags = CREATE_NEW_CONSOLE | CREATE_BREAKAWAY_FROM_JOB;
     std::os::windows::process::CommandExt::creation_flags(&mut c, flags);
-    c
+    Ok(c)
 }
 
-#[cfg(not(windows))]
-fn in_a_terminal(c: Command) -> Command {
+/// Terminal opens files, not commands, so the command goes into a file that
+/// removes itself.
+#[cfg(target_os = "macos")]
+fn in_a_terminal(c: Command) -> std::io::Result<Command> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut text = "#!/bin/sh\nrm -f \"$0\"\n".to_string();
+    if let Some(d) = c.get_current_dir() {
+        text += &format!("cd {}\n", quoted(&d.to_string_lossy()));
+    }
+    if let Some(p) = std::env::var_os("SPACELAUNCH_CONFIG") {
+        text += &format!("export SPACELAUNCH_CONFIG={}\n", quoted(&p.to_string_lossy()));
+    }
+    let words = std::iter::once(c.get_program()).chain(c.get_args());
+    let words: Vec<String> = words.map(|w| quoted(&w.to_string_lossy())).collect();
+    text += &format!("exec {}\n", words.join(" "));
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    let file = std::env::temp_dir().join(format!("spacelaunch-{}.command", now.as_nanos()));
+    // Only the user may read or change it, and it must not be there yet.
+    let mut to = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .open(&file)?;
+    std::io::Write::write_all(&mut to, text.as_bytes())?;
+    let mut t = Command::new("/usr/bin/open");
+    t.args(["-a", "Terminal"]).arg(file);
+    Ok(t)
+}
+
+/// One word for the shell, whatever is in it.
+#[cfg(target_os = "macos")]
+fn quoted(word: &str) -> String {
+    format!("'{}'", word.replace('\'', r"'\''"))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn in_a_terminal(c: Command) -> std::io::Result<Command> {
     let mut t = Command::new("x-terminal-emulator");
     t.arg("-e").arg(c.get_program()).args(c.get_args());
     if let Some(d) = c.get_current_dir() {
         t.current_dir(d);
     }
-    t
+    Ok(t)
 }
 
 /// Start the AI's own app here, with the request as its first message.
@@ -576,6 +651,18 @@ pub fn open(run: &[String], request: &str) -> Result<ExitStatus, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_request_stays_one_word_for_the_shell() {
+        let said = "it's $(touch /tmp/x) `x` \"y\"; exit";
+        let out = Command::new("sh")
+            .arg("-c")
+            .arg(format!("printf %s {}", quoted(said)))
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), said);
+    }
 
     #[test]
     fn an_ai_does_not_hear_its_own_name() {

@@ -1,0 +1,279 @@
+//! Keys, clicks and scrolls. In the background they go to the app alone, and
+//! the user's pointer stays where it is.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use freefall_client_core::backend::Input;
+use freefall_client_core::lines::Button;
+use freefall_client_core::plan::{Held, PlannedEvent, SCROLL_PX_PER_LINE};
+use freefall_client_core::privacy::TargetBinding;
+use freefall_client_core::protocol::Mode;
+use freefall_client_core::safety::EVENT_TAG;
+use freefall_lines::keys::{flags_for, key_code, normalize_key};
+use objc2_core_foundation::{CFRetained, CGPoint};
+use objc2_core_graphics::{
+    CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, CGScrollEventUnit,
+};
+
+use super::{monitor, sys};
+
+/// Between two letters: some apps drop keys that come faster.
+const TYPE_GAP: Duration = Duration::from_millis(3);
+const EVENT_GAP: Duration = Duration::from_millis(8);
+/// The steps of a drag, without which many apps see only a click.
+const DRAG_STEPS: i32 = 10;
+/// What macOS itself adds to arrows and function keys.
+const OF_THE_KEY: u64 = 0x0020_0000 | 0x0080_0000;
+
+/// Where events go.
+#[derive(Clone, Copy)]
+pub enum To {
+    App(u32),
+    /// As if from the user's own mouse and keyboard.
+    System,
+}
+
+pub fn send(event: Option<CFRetained<CGEvent>>, to: To) -> Result<(), String> {
+    let event = event.ok_or("macOS made no event")?;
+    CGEvent::set_integer_value_field(Some(&event), CGEventField::EventSourceUserData, EVENT_TAG);
+    match to {
+        To::App(pid) => CGEvent::post_to_pid(pid as i32, Some(&event)),
+        To::System => CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event)),
+    }
+    Ok(())
+}
+
+/// The window of this app at a place, the topmost one.
+fn window_at(pid: u32, x: f64, y: f64) -> Option<u32> {
+    let own = |w: &sys::Window| w.pid == pid && sys::holds(w.rect, x, y);
+    sys::on_screen().into_iter().find(own).map(|w| w.id)
+}
+
+pub fn mouse(kind: CGEventType, (x, y): (f64, f64), button: CGMouseButton, clicks: i64, to: To) -> Result<(), String> {
+    let e = CGEvent::new_mouse_event(None, kind, CGPoint::new(x, y), button);
+    CGEvent::set_flags(e.as_deref(), CGEventFlags(0));
+    CGEvent::set_integer_value_field(e.as_deref(), CGEventField::MouseEventClickState, clicks);
+    if let To::App(pid) = to {
+        // Without the window the app does not know which of its own is meant.
+        let id = i64::from(window_at(pid, x, y).ok_or("off_target_window")?);
+        for f in [
+            CGEventField::MouseEventWindowUnderMousePointer,
+            CGEventField::MouseEventWindowUnderMousePointerThatCanHandleThisEvent,
+        ] {
+            CGEvent::set_integer_value_field(e.as_deref(), f, id);
+        }
+    }
+    send(e, to)
+}
+
+fn kinds(b: Button) -> (CGMouseButton, CGEventType, CGEventType, CGEventType) {
+    use CGEventType as T;
+    match b {
+        Button::Left => (
+            CGMouseButton::Left,
+            T::LeftMouseDown,
+            T::LeftMouseUp,
+            T::LeftMouseDragged,
+        ),
+        Button::Right => (
+            CGMouseButton::Right,
+            T::RightMouseDown,
+            T::RightMouseUp,
+            T::RightMouseDragged,
+        ),
+        Button::Middle => (
+            CGMouseButton::Center,
+            T::OtherMouseDown,
+            T::OtherMouseUp,
+            T::OtherMouseDragged,
+        ),
+    }
+}
+
+/// The code and the flags of a key while others are held.
+/// shortcut: codes are places on a US keyboard, so letters in shortcuts are off on layouts such as AZERTY; ask UCKeyTranslate when someone has one.
+fn key_event(key: &str, held: &[String]) -> Result<(u16, u64), String> {
+    // "enter" and the like have a name of their own here.
+    let name = normalize_key(key, false).unwrap_or_else(|| key.to_string());
+    let code = key_code(&name).ok_or_else(|| format!("bad_command: unknown key {key:?}"))?;
+    let shift = if key == "+" { flags_for(["shift"]) } else { 0 };
+    Ok((code, flags_for(held.iter().map(String::as_str)) | shift))
+}
+
+pub struct MacInput {
+    pub scale: Rc<Cell<f64>>,
+    held: Held,
+    at: (f64, f64),
+    button: Option<Button>,
+}
+
+impl MacInput {
+    pub fn new(scale: Rc<Cell<f64>>) -> MacInput {
+        MacInput {
+            scale,
+            held: Held::default(),
+            at: (0.0, 0.0),
+            button: None,
+        }
+    }
+
+    fn key(&self, key: &str, down: bool, to: To) -> Result<(), String> {
+        let (code, flags) = key_event(key, self.held.keys())?;
+        let e = CGEvent::new_keyboard_event(None, code, down);
+        let own = CGEvent::flags(e.as_deref()).0 & OF_THE_KEY;
+        CGEvent::set_flags(e.as_deref(), CGEventFlags(own | flags));
+        send(e, to)
+    }
+
+    fn text(&self, text: &str, to: To) -> Result<(), String> {
+        let before = monitor::user_input_count();
+        for c in text.chars() {
+            if matches!(to, To::System) && monitor::user_input_count() != before {
+                return Err("the user typed or clicked, so the rest was not typed".into());
+            }
+            let as_key = match c {
+                '\n' | '\r' => Some("return"),
+                '\t' => Some("tab"),
+                _ => None,
+            };
+            if let Some(k) = as_key {
+                self.key(k, true, to)?;
+                self.key(k, false, to)?;
+            } else {
+                let mut units = [0u16; 2];
+                let units = c.encode_utf16(&mut units);
+                for down in [true, false] {
+                    let e = CGEvent::new_keyboard_event(None, 0, down);
+                    CGEvent::set_flags(e.as_deref(), CGEventFlags(0));
+                    // SAFETY: the length is that of the letters, which are copied.
+                    unsafe { CGEvent::keyboard_set_unicode_string(e.as_deref(), units.len() as _, units.as_ptr()) };
+                    send(e, to)?;
+                }
+            }
+            std::thread::sleep(TYPE_GAP);
+        }
+        Ok(())
+    }
+
+    fn one(&mut self, event: &PlannedEvent, clicks: &mut i64, to: To) -> Result<(), String> {
+        match event {
+            PlannedEvent::MouseMove { x, y } => {
+                let Some((b, _, _, dragged)) = self.button.map(kinds) else {
+                    mouse(CGEventType::MouseMoved, (*x, *y), CGMouseButton::Left, 0, to)?;
+                    self.at = (*x, *y);
+                    *clicks = 0;
+                    return Ok(());
+                };
+                let from = self.at;
+                for i in 1..=DRAG_STEPS {
+                    let part = f64::from(i) / f64::from(DRAG_STEPS);
+                    let at = (from.0 + (x - from.0) * part, from.1 + (y - from.1) * part);
+                    mouse(dragged, at, b, 1, to)?;
+                    self.at = at;
+                    std::thread::sleep(EVENT_GAP);
+                }
+            }
+            PlannedEvent::MouseDown { button } => {
+                *clicks += 1;
+                let (b, down, ..) = kinds(*button);
+                mouse(down, self.at, b, *clicks, to)?;
+                self.button = Some(*button);
+            }
+            PlannedEvent::MouseUp { button } => {
+                let (b, _, up, _) = kinds(*button);
+                self.button = None;
+                mouse(up, self.at, b, (*clicks).max(1), to)?;
+            }
+            PlannedEvent::Scroll { dx, dy } => {
+                let points = |lines: i64| ((lines * SCROLL_PX_PER_LINE) as f64 / self.scale.get()).round() as i32;
+                let (x, y) = (points(*dx), points(*dy));
+                let e = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 2, y, x, 0);
+                CGEvent::set_location(e.as_deref(), CGPoint::new(self.at.0, self.at.1));
+                CGEvent::set_flags(e.as_deref(), CGEventFlags(0));
+                send(e, to)?;
+            }
+            PlannedEvent::KeyDown { key } => {
+                // A modifier is part of its own event.
+                self.held.apply(event);
+                self.key(key, true, to)?;
+                return Ok(());
+            }
+            PlannedEvent::KeyUp { key } => {
+                self.held.apply(event);
+                self.key(key, false, to)?;
+            }
+            PlannedEvent::Unicode { text } => self.text(text, to)?,
+            PlannedEvent::Sleep { ms } => std::thread::sleep(Duration::from_millis(*ms)),
+        }
+        self.held.apply(event);
+        Ok(())
+    }
+
+    fn release(&mut self, events: Vec<PlannedEvent>) -> Result<Vec<String>, String> {
+        let names = self.held.names();
+        let mut clicks = 1;
+        // Only `System` leaves anything held between two lines.
+        let done = events.iter().try_for_each(|e| self.one(e, &mut clicks, To::System));
+        self.held.clear();
+        self.button = None;
+        done.map(|()| names)
+    }
+}
+
+impl Input for MacInput {
+    fn name(&self) -> &'static str {
+        "cgevent"
+    }
+
+    fn post(
+        &mut self,
+        events: &[PlannedEvent],
+        mode: Mode,
+        target: Option<TargetBinding>,
+    ) -> Result<&'static str, String> {
+        let to = match mode {
+            Mode::Background => To::App(target.ok_or("no_target_app")?.pid),
+            Mode::Drive => To::System,
+            Mode::DryRun | Mode::Guide => return Err("bad_command: nothing is posted in this mode".into()),
+        };
+        if let (To::System, Some(t)) = (to, target)
+            && sys::front() != Some(t.pid)
+        {
+            return Err("key_behind".into());
+        }
+        let mut clicks = 0;
+        for e in events {
+            self.one(e, &mut clicks, to)?;
+            std::thread::sleep(EVENT_GAP);
+        }
+        Ok("cgevent")
+    }
+
+    fn held(&self) -> Vec<String> {
+        self.held.names()
+    }
+
+    fn release_all(&mut self) -> Result<Vec<String>, String> {
+        self.release(self.held.release_events())
+    }
+
+    fn let_go(&mut self) -> Result<Vec<String>, String> {
+        self.release(self.held.let_go_events())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shortcut_carries_the_keys_that_are_held() {
+        let held = ["cmd".to_string(), "shift".into()];
+        assert_eq!(key_event("z", &held), Ok((6, 0x0012_0000)));
+        assert_eq!(key_event("+", &[]), Ok((24, 0x0002_0000)), "a plus is a shifted =");
+        assert_eq!(key_event("enter", &[]), key_event("return", &[]));
+        assert!(key_event("nope", &[]).is_err());
+    }
+}

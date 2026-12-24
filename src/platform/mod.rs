@@ -10,7 +10,10 @@ mod os;
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
 mod os;
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+#[path = "macos/mod.rs"]
+mod os;
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 #[path = "unsupported.rs"]
 mod os;
 #[cfg(windows)]
@@ -20,6 +23,21 @@ pub use os::{
     Family, NAME, STOP_HINT, app_of, apps, ask, find, init, installed, is_front, is_unreadable, launch,
     let_others_show, names, open, raise, show, title, visit,
 };
+
+#[cfg(target_os = "macos")]
+pub use os::access;
+#[cfg(target_os = "macos")]
+pub(crate) use os::{front_window, owner, pointer, raise_window, to_front};
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use os::jpeg;
+
+/// Whether an id from `installed` is a page of the system's settings, not an app.
+pub fn is_page(id: &str) -> bool {
+    ["ms-settings:", "x-apple.systempreferences:"]
+        .iter()
+        .any(|p| id.starts_with(p))
+}
 
 /// No answer is a no. Codex drops a tool call after 60 seconds, and a late
 /// yes must not act after that.

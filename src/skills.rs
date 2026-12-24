@@ -45,29 +45,114 @@ const COME_WITH: &[(&[&str], &str)] = &[
     (&["prime video"], include_str!("../skills/apps/prime-video.md")),
     (&["google docs"], include_str!("../skills/apps/google-docs.md")),
     (&["firefox", "zen"], include_str!("../skills/apps/firefox.md")),
-    (&["chrome", "msedge", "brave", "vivaldi", "opera"], include_str!("../skills/apps/chrome.md")),
+    (&["chrome", "msedge", "brave", "vivaldi", "opera", "google chrome", "microsoft edge", "brave browser", "arc"], include_str!("../skills/apps/chrome.md")),
+    (&["safari"], include_str!("../skills/apps/safari.md")),
     (&BROWSERS, include_str!("../skills/apps/browser.md")),
     (&["explorer"], include_str!("../skills/apps/file-explorer.md")),
+    (&["finder"], include_str!("../skills/apps/finder.md")),
+    (&["textedit"], include_str!("../skills/apps/textedit.md")),
     (&["notepad"], include_str!("../skills/apps/notepad.md")),
-    (&["winword"], include_str!("../skills/apps/word.md")),
-    (&["excel"], include_str!("../skills/apps/excel.md")),
-    (&["powerpnt"], include_str!("../skills/apps/powerpoint.md")),
-    (&["code", "cursor"], include_str!("../skills/apps/vs-code.md")),
+    (&["winword", "microsoft word"], include_str!("../skills/apps/word.md")),
+    (&["excel", "microsoft excel"], include_str!("../skills/apps/excel.md")),
+    (&["powerpnt", "microsoft powerpoint"], include_str!("../skills/apps/powerpoint.md")),
+    (&["code", "cursor", "visual studio code"], include_str!("../skills/apps/vs-code.md")),
     (&["slack"], include_str!("../skills/apps/slack.md")),
     (&["discord"], include_str!("../skills/apps/discord.md")),
-    (&["ms-teams"], include_str!("../skills/apps/teams.md")),
-    (&["zoom"], include_str!("../skills/apps/zoom.md")),
+    (&["ms-teams", "microsoft teams"], include_str!("../skills/apps/teams.md")),
+    (&["zoom", "zoom.us"], include_str!("../skills/apps/zoom.md")),
     (&["spotify"], include_str!("../skills/apps/spotify.md")),
     (&["vlc"], include_str!("../skills/apps/vlc.md")),
     (&["obsidian"], include_str!("../skills/apps/obsidian.md")),
 ];
+
+/// Shortcuts that are not the same on a Mac with Cmd for Ctrl: of which app, on
+/// Windows, on a Mac. Empty: there is none, so the task is left out.
+#[rustfmt::skip]
+const ON_A_MAC: &[(&str, &str, &str)] = &[
+    ("firefox", "ctrl+h", "cmd+shift+h"),
+    ("firefox", "ctrl+shift+y", "cmd+j"),
+    ("chrome", "ctrl+j", "cmd+shift+j"),
+    ("zen", "ctrl+tab", "ctrl+tab"),
+    ("zen", "ctrl+shift+tab", "ctrl+shift+tab"),
+    ("zen", "alt+left", "cmd+["),
+    ("zen", "alt+right", "cmd+]"),
+    ("zen", "ctrl+h", "cmd+y"),
+    ("zen", "f11", "ctrl+cmd+f"),
+    ("zen", "ctrl+home", "cmd+up"),
+    ("zen", "ctrl+end", "cmd+down"),
+    ("excel", "ctrl+pagedown", "alt+right"),
+    ("excel", "ctrl+pageup", "alt+left"),
+    ("excel", "alt+=", "cmd+shift+t"),
+    ("excel", "ctrl+shift+l", "cmd+shift+f"),
+    ("excel", "ctrl+t", "ctrl+t"),
+    ("excel", "ctrl+space", ""), // the system takes it
+    ("excel", "ctrl+home", "ctrl+home"),
+    ("excel", "ctrl+end", "ctrl+end"),
+    ("powerpnt", "ctrl+m", "cmd+shift+n"),
+    ("powerpnt", "f5", "cmd+shift+enter"),
+    ("powerpnt", "shift+f5", "cmd+enter"),
+    ("code", "ctrl+`", "ctrl+`"),
+    ("code", "ctrl+shift+g", "ctrl+shift+g"),
+    ("code", "ctrl+g", "ctrl+g"),
+    ("code", "ctrl+pagedown", "cmd+alt+right"),
+    ("code", "ctrl+pageup", "cmd+alt+left"),
+    ("code", "ctrl+y", "cmd+shift+z"),
+    ("slack", "alt+left", "cmd+["),
+    ("zoom", "alt+a", "cmd+shift+a"),
+    ("zoom", "alt+v", "cmd+shift+v"),
+    ("zoom", "alt+h", "cmd+shift+h"),
+    ("zoom", "alt+u", "cmd+u"),
+    ("vlc", "f", "cmd+f"),
+    ("vlc", "m", "cmd+alt+down"),
+    ("vlc", "n", "cmd+right"),
+    ("vlc", "p", "cmd+left"),
+    ("vlc", "]", "cmd+="),
+    ("vlc", "[", "cmd+-"),
+    ("vlc", "v", ""),
+    ("vlc", "alt+right", "cmd+alt+right"),
+    ("vlc", "alt+left", "cmd+alt+left"),
+];
+
+/// The notes on an app with the shortcuts it has on a Mac.
+fn on_a_mac(app: &str, text: &str) -> String {
+    let combo = |c: &str| match ON_A_MAC.iter().find(|(a, from, _)| *a == app && *from == c) {
+        Some((_, _, to)) => to.to_string(),
+        None => c.replace("ctrl+", "cmd+"),
+    };
+    let section = |s: &str| -> Option<String> {
+        let mut out = String::new();
+        let mut rest = s;
+        while let Some(i) = rest.find("press ") {
+            let (before, after) = rest.split_at(i + "press ".len());
+            let end = after.find([' ', '\n', '`']).unwrap_or(after.len());
+            // The key ` of a shortcut, not the end of a quoted line.
+            let end = if after[..end].ends_with('+') { end + 1 } else { end };
+            let to = combo(&after[..end]);
+            if to.is_empty() {
+                return None;
+            }
+            out += before;
+            out += &to;
+            rest = &after[end..];
+        }
+        Some(out + rest)
+    };
+    text.split("\n## ")
+        .filter_map(section)
+        .collect::<Vec<_>>()
+        .join("\n## ")
+}
 
 fn ready(app: &str, title: &str) -> String {
     let app = app.to_lowercase();
     let site = BROWSERS.contains(&app.as_str()).then(|| sites::shown(title)).flatten();
     let fits = |names: &[&str]| names.iter().any(|n| *n == app || Some(*n) == site);
     let of = COME_WITH.iter().filter(|(names, _)| fits(names));
-    of.map(|(names, text)| format!("{ABOUT}{}{READY}\n{}\n", names[0], text.trim()))
+    let notes = |names: &[&str], text: &str| match cfg!(target_os = "macos") {
+        true => on_a_mac(names[0], text),
+        false => text.to_string(),
+    };
+    of.map(|(names, text)| format!("{ABOUT}{}{READY}\n{}\n", names[0], notes(names, text).trim()))
         .collect()
 }
 
@@ -384,10 +469,17 @@ mod tests {
     }
 
     /// Linux has no shortcuts yet, so most of these need an AI there.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn every_ready_skill_runs_without_an_ai() {
         for (names, text) in COME_WITH {
+            if !cfg!(windows) && ["explorer", "notepad"].contains(&names[0]) {
+                continue; // only Windows has these
+            }
+            let text = match cfg!(windows) {
+                true => text.to_string(),
+                false => on_a_mac(names[0], text),
+            };
             let mut seen = std::collections::HashSet::new();
             for section in text.split("\n## ").skip(1) {
                 let (heading, steps) = section.split_once('\n').unwrap();
@@ -403,6 +495,28 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn shortcuts_are_those_of_a_mac() {
+        let of = |app: &str| {
+            let (names, text) = COME_WITH.iter().find(|(n, _)| n[0] == app).unwrap();
+            on_a_mac(names[0], text)
+        };
+        let code = of("code");
+        assert!(code.contains("`press cmd+shift+p`, `type`"), "{code}");
+        assert!(
+            code.contains("press ctrl+`\n") && code.contains("press cmd+alt+right\n"),
+            "{code}"
+        );
+        assert!(!of("excel").contains("select column") && of("excel").contains("select row"));
+        for (app, from, _) in ON_A_MAC {
+            let (_, text) = COME_WITH.iter().find(|(n, _)| n[0] == *app).unwrap();
+            assert!(
+                text.contains(&format!("press {from}\n")) || text.trim_end().ends_with(from),
+                "{app} {from}"
+            );
         }
     }
 
