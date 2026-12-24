@@ -105,7 +105,9 @@ spacelaunch "use deepseek to write the reply in Slack"
 
 A name counts after *use, using, ask, with, via, let, have* or *tell*. Without one, the default is used.
 
-Known names: `claude`, `chatgpt` or `codex`, `gemini`, `grok`, `cursor` (these start that AI's own app, which must be installed and signed in) and `deepseek` (needs a key). Once you save a key for ChatGPT, Gemini or Grok, that name uses the key instead of the app.
+Known names: `claude`, `chatgpt` or `codex`, `gemini`, `grok`, `cursor`, `copilot`, `opencode` (these start that AI's own app, which must be installed and signed in) and `deepseek` (needs a key). Once you save a key for ChatGPT, Gemini or Grok, that name uses the key instead of the app.
+
+**A plan you already pay for, behind the orb.** Besides Claude Code, the orb can use any AI app that speaks the [Agent Client Protocol](https://agentclientprotocol.com). For a ChatGPT plan, run `npm install -g @agentclientprotocol/codex-acp`, sign in once with `codex login`, and say "use codex to ...". The app gets SpaceLaunch's tools only: SpaceLaunch refuses it any other tool, and closes it if it runs a command or changes a file by itself. An app that does so without a word cannot be caught. For another app, give its command: `"agents": { "mine": { "run": ["mine"], "acp": ["mine", "acp"] } }`.
 
 With a key saved in Settings, these names work too: `openrouter` (hundreds of models with one key), `anthropic` (Claude by API), `mistral`, `kimi`, `glm`, `qwen`, `minimax`, `groq`, `cerebras`, `together` and `fireworks`. `ollama`, `llama` and `lmstudio` use models on this computer. Any other server that speaks OpenAI's chat completions with tools can be added in the settings file.
 
@@ -213,7 +215,7 @@ On one Windows 11 laptop with two monitors, unless it says otherwise.
 | 600 screenshots, then 30 shares | About 60 MB throughout, no growth (0.1) |
 | Linux X11 (Debian 12 container) | The orb opens and takes typed text; typing and pressing arrive in a GTK app (0.1) |
 
-Of the services in Settings only OpenAI was used with a real key. Not tested: Ollama, LM Studio, the other services, Codex, Cursor, online speech, Wayland, and most everyday apps. Reports are welcome.
+Of the services in Settings only OpenAI was used with a real key. Behind the orb, a ChatGPT plan through Codex filled in a form, and OpenCode answered; Gemini, Grok, Cursor and Copilot were not tried. Not tested: Ollama, LM Studio, the other services, online speech, Wayland, and most everyday apps. Reports are welcome.
 
 ## Code
 

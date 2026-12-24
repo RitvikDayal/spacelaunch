@@ -77,7 +77,7 @@ const fn ai(title: &'static str, name: &'static str, how: How) -> Ai {
 const CHATGPT: usize = 1;
 /// These always circle the orb, the others once they are ready.
 const ALWAYS_SHOWN: usize = 8;
-const AIS: [Ai; 20] = [
+const AIS: [Ai; 23] = [
     ai("Claude", "claude", How::App("claude")),
     ai("ChatGPT", "chatgpt", How::Key(OPENAI, "OPENAI_API_KEY")),
     ai(
@@ -152,6 +152,9 @@ const AIS: [Ai; 20] = [
         "fireworks",
         How::Key("https://api.fireworks.ai/inference/v1", "FIREWORKS_API_KEY"),
     ),
+    ai("Codex", "codex", How::App("codex-acp")),
+    ai("Copilot", "copilot", How::App("copilot")),
+    ai("OpenCode", "opencode", How::App("opencode")),
 ];
 
 #[derive(Default)]
@@ -184,6 +187,7 @@ struct Window {
     ask: String,
     never: String,
     hotkey: String,
+    instructions: String,
     mics: Vec<String>,
     tx: Sender<Models>,
     rx: Receiver<Models>,
@@ -331,6 +335,7 @@ impl Window {
             ask: list(&settings["always_ask"]),
             never: list(&settings["never_apps"]),
             hotkey: settings["hotkey"].as_str().unwrap_or("Ctrl+Space").into(),
+            instructions: settings["instructions"].as_str().unwrap_or_default().into(),
             mics: orb::microphones(),
             settings,
             tx,
@@ -568,11 +573,10 @@ impl Window {
         self.liquid.draw(&around, ui.ctx().viewport_rect(), &self.mood, pose);
         let at = r.interact_pointer_pos().filter(|_| r.clicked());
         let mut hit = None;
-        for (i, (ai, row)) in AIS.iter().zip(&self.rows).enumerate() {
-            if i >= ALWAYS_SHOWN && !row.ready && i != self.picked {
-                continue;
-            }
-            let q = on_ring(i, i as f32 * 2.4 + turn * (1.0 - 0.2 * (i % 3) as f32));
+        let shown = |(i, (_, row)): &(usize, (&Ai, &Row))| *i < ALWAYS_SHOWN || row.ready || *i == self.picked;
+        let shown = AIS.iter().zip(&self.rows).enumerate().filter(shown);
+        for (place, (i, (ai, row))) in shown.enumerate() {
+            let q = on_ring(place, place as f32 * 2.4 + turn * (1.0 - 0.2 * (place % 3) as f32));
             let (size, edge) = if i == self.picked { (8.5, INK) } else { (6.0, SOFT) };
             p.circle(q, size, if row.ready { ON } else { PANE }, Stroke::new(1.5_f32, edge));
             let font = FontId::proportional(13.0);
@@ -660,7 +664,8 @@ impl Window {
             How::App(p) => {
                 let uses = match p {
                     "claude" => "Claude Code on this computer, with your own Claude subscription.",
-                    _ => "Its own app and subscription. It opens in a terminal window.",
+                    "codex-acp" => "Your ChatGPT plan, through OpenAI's Codex on this computer.",
+                    _ => "Its own app on this computer, signed in the way you left it.",
                 };
                 line(ui, LABEL, "Uses", |ui| ui.label(uses));
                 ""
@@ -774,6 +779,17 @@ impl Window {
             let service = json!({ "url": OPENAI, "model": m, "key_env": "OPENAI_API_KEY" });
             self.set("speech", if m.is_empty() { Value::Null } else { service });
         }
+        if now.is_empty() {
+            let all = [("english", "English"), ("european", "25 European languages")];
+            let now = self.settings["languages"].as_str().unwrap_or("english").to_string();
+            if let Some(l) = line(ui, WIDE_LABEL, "Languages", |ui| choose(ui, "languages", &now, &all)) {
+                self.set("languages", json!(l));
+            }
+            let how = "It hears which one you speak. The first time, it downloads 670 MB.";
+            if now == "european" {
+                line(ui, WIDE_LABEL, "", |ui| soft(ui, how));
+            }
+        }
         if online.is_empty() {
             let how = "To use OpenAI's, save a ChatGPT key on the AIs page first.";
             line(ui, WIDE_LABEL, "", |ui| soft(ui, how));
@@ -825,6 +841,15 @@ impl Window {
     fn memory(&mut self, ui: &mut Ui) {
         let how = "What it learned about your apps, whichever AI did it. When the same steps have worked twice, it does the task without an AI.";
         head(ui, "Memory", how);
+        soft(ui, "Every AI should always know or do this:");
+        let hint = "Call me Sam. Use Outlook for mail.";
+        let text = TextEdit::multiline(&mut self.instructions).desired_rows(3);
+        let text = text.hint_text(faint(hint)).margin(Margin::symmetric(10, 7));
+        if ui.add(text.desired_width(f32::INFINITY)).lost_focus() {
+            let own = self.instructions.trim();
+            self.set("instructions", if own.is_empty() { Value::Null } else { json!(own) });
+        }
+        ui.add_space(12.0);
         let Some(dir) = config::load().ok().and_then(|c| c.memory().skills) else {
             return;
         };

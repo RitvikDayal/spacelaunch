@@ -20,7 +20,7 @@ use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
 use crate::agent::Model;
-use crate::config::{self, Agent, Config};
+use crate::config::{self, Config};
 use crate::hand::Consent;
 use crate::instant::{self, PEEK, Plan};
 use crate::keys;
@@ -492,7 +492,7 @@ impl Orb {
         if self.brain.as_ref().is_some_and(|b| b.name == name) {
             return Ok(true);
         }
-        let Some(program) = config::assistant(name, &agent, &settings.instructions)? else {
+        let Some((program, steers)) = config::assistant(name, &agent, &settings.instructions)? else {
             return Ok(false);
         };
         self.brain = None;
@@ -500,7 +500,7 @@ impl Orb {
         let ctx = self.ctx.clone();
         let wake = move || ctx.request_repaint();
         let mut brain = Brain::start(name, self.brains, program, self.answers.0.clone(), wake)?;
-        brain.steers = matches!(agent, Agent::App(_));
+        brain.steers = steers;
         self.brain = Some(brain);
         Ok(true)
     }
