@@ -5,6 +5,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
 
@@ -45,6 +46,9 @@ pub struct News {
 const MAX_MESSAGE: u64 = 16 * 1024;
 const QUICK: Duration = Duration::from_millis(300);
 
+/// Set by tests that use a pretend app, which the user's orb must not show.
+pub static MUTE: AtomicBool = AtomicBool::new(false);
+
 fn file() -> Option<PathBuf> {
     Some(config::path()?.with_file_name("orb"))
 }
@@ -52,6 +56,9 @@ fn file() -> Option<PathBuf> {
 /// Connect to the orb and send one message; gives the connection and the
 /// word its answer must start with.
 fn send(message: Value) -> Option<(TcpStream, String)> {
+    if cfg!(test) || MUTE.load(Relaxed) {
+        return None;
+    }
     let text = std::fs::read_to_string(file()?).ok()?;
     let mut parts = text.split_whitespace();
     let (port, key, proof) = (parts.next()?.parse::<u16>().ok()?, parts.next()?, parts.next()?);

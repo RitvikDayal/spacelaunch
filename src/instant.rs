@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::agent::said_in;
 use crate::hand::{MAX_LINES, SAID_NO, STOPPED, Shown, needs_no_look};
+use crate::link;
 use crate::mcp::{Session, is_installed, open_exactly};
 use crate::platform;
 
@@ -31,6 +32,11 @@ pub enum Plan {
     Press(Vec<String>),
     Open(String),
     Lines(Vec<String>),
+    /// These words, where the cursor is.
+    Type(String),
+    /// Take back this text, or one stroke when it is empty. Only the orb knows
+    /// what it was, and sends it in place of what was learned.
+    Undo(String),
 }
 
 fn re(s: &str) -> Regex {
@@ -51,6 +57,14 @@ static PRESS: LazyLock<Regex> = LazyLock::new(|| re(r"^(click|press|tap)(?: on)?
 static POINTING: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:it|this|that|these|those|here|there|ones?)\b"));
 static OPEN: LazyLock<Regex> =
     LazyLock::new(|| re(r"^(?:open|launch|start|go to|take me to|show me)(?: the)? (.+?)(?: app| page)?$"));
+static UNDO: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:undo(?: (?:that|this|it))?|take (?:that|it) back)$"));
+static DICTATE: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:please[\s,]+)?dictate[\s,:.]+(\S.*)$"));
+static YES: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^(?:(?:yes|yeah|yep|yup|sure|okay|ok|allow|allow it|do it|do that|go ahead|send it)(?:[\s,.!]+(?:please\W*)?|$))+$",
+    )
+});
+static NO: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:no|nope|don't|do not|cancel|stop|never)\b"));
 /// The same button is called differently from app to app.
 static BUTTONS: LazyLock<[(Regex, &[&str]); 4]> = LazyLock::new(|| {
     [
@@ -83,6 +97,16 @@ pub fn is_clear(said: &str) -> bool {
     matches!(plan(said, ""), Some(Plan::Scroll(_) | Plan::Open(_)))
 }
 
+/// The answer to a question, when these words are clearly one.
+pub fn yes_or_no(said: &str) -> Option<bool> {
+    let said = said.trim();
+    if NO.is_match(said) {
+        return Some(false);
+    }
+    // A yes with anything more, such as "yes, but later", is not one.
+    YES.is_match(said).then_some(true)
+}
+
 /// The request without what is only politeness.
 pub fn plain(request: &str) -> String {
     let said = request.trim().trim_end_matches(['.', '!']).trim();
@@ -93,7 +117,14 @@ pub fn plain(request: &str) -> String {
 
 /// What to do without asking an AI; None when it takes one.
 pub fn plan(request: &str, learned: &str) -> Option<Plan> {
+    // The words to type stay as they were said.
+    if let Some(c) = DICTATE.captures(request.trim()) {
+        return Some(Plan::Type(c[1].into()));
+    }
     let said = plain(request);
+    if UNDO.is_match(&said) {
+        return Some(Plan::Undo(learned.into()));
+    }
     if let Some(c) = SCROLL.captures(&said) {
         let times = c.get(5).map(|n| {
             let n = n.as_str().to_lowercase();
@@ -250,6 +281,11 @@ impl Runner {
                 return open_exactly(&mut self.session, &name);
             }
             Plan::Lines(lines) => return self.act(app, &lines, "Done.".into()),
+            Plan::Type(words) => return self.act(app, &[format!("type {}", json!(words))], "Typed it.".into()),
+            Plan::Undo(typed) => {
+                let done = self.session.attach(app)?.undo(&typed);
+                return self.outcome(done, "Took that back.".into());
+            }
         };
         let done = self.session.attach(app)?.scroll(pages);
         self.scrolled = Some((pages, Instant::now()));
@@ -290,7 +326,12 @@ impl Runner {
 
     fn act(&mut self, app: &str, lines: &[String], answer: String) -> Result<String, String> {
         // Only names are used, so nothing depends on an older screen.
-        let done = self.session.attach(app)?.act(lines, Shown::Nothing);
+        let hand = self.session.attach(app)?;
+        let done = hand.act(lines, Shown::Nothing);
+        let did = std::mem::take(&mut hand.did);
+        if !did.is_empty() {
+            link::did(app, &did);
+        }
         self.outcome(done, answer)
     }
 
@@ -348,6 +389,27 @@ pub fn serve(input: impl BufRead, mut output: impl Write, session: Session) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_plain_yes_is_a_yes() {
+        for yes in ["Yes.", "yeah, go ahead", "Okay", "Yes, please.", "allow it"] {
+            assert_eq!(yes_or_no(yes), Some(true), "{yes}");
+        }
+        for no in ["No.", "no, wait", "Don't do it", "cancel", "Stop!"] {
+            assert_eq!(yes_or_no(no), Some(false), "{no}");
+        }
+        for neither in [
+            "",
+            "please",
+            "yes but later",
+            "yesterday",
+            "nothing",
+            "okay so what is it",
+            "send it to Anna",
+        ] {
+            assert_eq!(yes_or_no(neither), None, "{neither}");
+        }
+    }
 
     const LEARNED: &str = "\nWhat you learned before about prime-video:\n# Prime Video\n\nWritten by SpaceLaunch.\n\n\
         ## search for a title\n\npress \"Search Prime Video\"\nfill \"Search\" \"<title>\"\npress Return\nwait 1500\n\n\
@@ -456,6 +518,15 @@ mod tests {
         let other = LEARNED.replace("press Return", "press \"Go\"");
         let two = format!("{LEARNED}{other}");
         assert_eq!(plan("search for Panchayat", &two), None, "which way is meant?");
+        assert_eq!(plan("Please undo that.", ""), Some(Plan::Undo(String::new())));
+        assert_eq!(plan("undo the last two changes", ""), None);
+        let typed = |s: &str| Some(Plan::Type(s.into()));
+        assert_eq!(
+            plan("Dictate: Thanks, please open it.", ""),
+            typed("Thanks, please open it.")
+        );
+        assert_eq!(plan("dictate", ""), None);
+        assert!(!is_clear("Dictate. Scroll down."));
         let same = format!("{LEARNED}{LEARNED}");
         assert!(plan("search for Panchayat", &same).is_some(), "both say the same");
     }
