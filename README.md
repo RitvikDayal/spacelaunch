@@ -107,6 +107,8 @@ A name counts after *use, using, ask, with, via, let, have* or *tell*. Without o
 
 Known names: `claude`, `chatgpt` or `codex`, `gemini`, `grok`, `cursor`, `copilot`, `opencode` (these start that AI's own app, which must be installed and signed in) and `deepseek` (needs a key). Once you save a key for ChatGPT, Gemini or Grok, that name uses the key instead of the app.
 
+**More than one request.** Ask again while the orb is working: Claude Code takes it in at once, and with other AIs it waits its turn, up to five. A waiting request is about the app you were in when you said it. Esc twice drops them all, and so does one that fails, because the next can depend on it.
+
 **A plan you already pay for, behind the orb.** Besides Claude Code, the orb can use any AI app that speaks the [Agent Client Protocol](https://agentclientprotocol.com). For a ChatGPT plan, run `npm install -g @agentclientprotocol/codex-acp`, sign in once with `codex login`, and say "use codex to ...". The app gets SpaceLaunch's tools only: SpaceLaunch refuses it any other tool, and closes it if it runs a command or changes a file by itself. An app that does so without a word cannot be caught. For another app, give its command: `"agents": { "mine": { "run": ["mine"], "acp": ["mine", "acp"] } }`.
 
 With a key saved in Settings, these names work too: `openrouter` (hundreds of models with one key), `anthropic` (Claude by API), `mistral`, `kimi`, `glm`, `qwen`, `minimax`, `groq`, `cerebras`, `together` and `fireworks`. `ollama`, `llama` and `lmstudio` use models on this computer. Any other server that speaks OpenAI's chat completions with tools can be added in the settings file.
