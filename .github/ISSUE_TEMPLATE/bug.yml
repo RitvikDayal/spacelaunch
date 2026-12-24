@@ -1,9 +1,10 @@
 name: Bug
 description: Something did not work
+labels: [bug]
 body:
   - type: input
     id: system
-    attributes: { label: System and SpaceLaunch version, placeholder: "Windows 11, 0.1.0" }
+    attributes: { label: System and SpaceLaunch version, placeholder: "Windows 11, 0.4.0" }
     validations: { required: true }
   - type: input
     id: apps
