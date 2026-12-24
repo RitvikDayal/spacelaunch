@@ -17,6 +17,9 @@ use windows::Win32::UI::Controls::{
     CreateSyntheticPointerDevice, DestroySyntheticPointerDevice, HSYNTHETICPOINTERDEVICE, POINTER_FEEDBACK_NONE,
     POINTER_TYPE_INFO,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
+};
 use windows::Win32::UI::Input::Pointer::{
     InjectSyntheticPointerInput, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_UP,
     POINTER_FLAG_UPDATE, POINTER_FLAGS, POINTER_INFO, POINTER_PEN_INFO,
@@ -144,7 +147,22 @@ pub fn show(app: &str) {
     });
     let Some(h) = window else { return };
     // SAFETY: plain calls with a window handle.
-    if unsafe { GetForegroundWindow() != h && !SetForegroundWindow(h).as_bool() } {
+    let front = || unsafe { GetForegroundWindow() == h || SetForegroundWindow(h).as_bool() };
+    if !front() {
+        // Windows only lets the program with the last input do this. A mouse move by nothing is one.
+        let nudge = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dwFlags: MOUSEEVENTF_MOVE,
+                    ..Default::default()
+                },
+            },
+        };
+        // SAFETY: one input of the size we name.
+        unsafe { SendInput(&[nudge], size_of::<INPUT>() as i32) };
+    }
+    if !front() {
         // Windows did not let us give it the keyboard; it can still be seen.
         drop(Above::new(h));
     }

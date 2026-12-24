@@ -3,7 +3,7 @@
 //! the same process and decides what needs the user's yes.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -25,13 +25,15 @@ use crate::risk;
 
 /// Freefall keeps eight element tables; one per line must not push out the
 /// one the AI is reading.
-pub const MAX_LINES: usize = 6;
+pub const MAX_LINES: usize = 20;
 const LINE_TIMEOUT: Duration = Duration::from_secs(10);
 /// No new line starts after this, so a call ends before clients give up on it.
 /// Clients wait 60 s: this, one question (40 s) and one line (10 s) fit.
 const BATCH: Duration = Duration::from_secs(8);
 /// How long a named control may take to show up.
 const APPEARS: Duration = Duration::from_secs(3);
+/// How long a page may take to list its controls.
+const READY: Duration = Duration::from_secs(3);
 /// To reach a control further down; a page can grow while it scrolls.
 const MAX_SCROLLS: usize = 5;
 const SETTLE: Duration = Duration::from_millis(150);
@@ -408,9 +410,15 @@ fn read_all(
     raw: impl Iterator<Item = String>,
     shown: Shown,
     size: Option<(u32, u32)>,
+    names: HashMap<u32, String>,
 ) -> impl Iterator<Item = Result<(String, Step), String>> {
     let mut after_name = false;
     raw.enumerate().map(move |(i, r)| {
+        // Models write a new line in a text as it is, not as \\n.
+        let mut r = r.trim().replace("\r\n", "\n").replace('\n', "\\n");
+        if after_name && let Some(named) = with_name(&r, &names) {
+            r = named;
+        }
         if i >= MAX_LINES {
             return Err(format!("{r:?}: at most {MAX_LINES} lines in one call"));
         }
@@ -418,6 +426,14 @@ fn read_all(
         after_name |= matches!(step, Step::Named(..));
         Ok((r, step))
     })
+}
+
+/// `press #6` as `press "City"`, which still fits when the screen has changed.
+fn with_name(raw: &str, names: &HashMap<u32, String>) -> Option<String> {
+    let (verb, rest) = raw.split_once(" #")?;
+    let digits = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+    let name = names.get(&rest[..digits].parse().ok()?)?;
+    matches!(verb, "press" | "fill" | "type" | "double").then(|| format!("{verb} \"{name}\"{}", &rest[digits..]))
 }
 
 /// Whether this line works on any screen, so it can run without a look first.
@@ -621,7 +637,7 @@ impl Hand {
             return Err(format!("send 1 to {MAX_LINES} lines"));
         }
         // Every line is read before any runs, so a bad one leaves nothing half done.
-        let steps: Result<Vec<_>, _> = read_all(raw.iter().cloned(), shown, self.size()).collect();
+        let steps: Result<Vec<_>, _> = read_all(raw.iter().cloned(), shown, self.size(), self.names()).collect();
         let steps = steps.map_err(|e| format!("{e}. Nothing was run"))?;
         self.run_all(steps.into_iter().map(Ok), BATCH)
     }
@@ -629,7 +645,34 @@ impl Hand {
     /// The same for lines that are still being written: each runs once it is there.
     pub fn act_as_written(&mut self, raw: &mut dyn Iterator<Item = String>, shown: Shown) -> Result<String, String> {
         // Nobody waits for this call to end but the model that writes it.
-        self.run_all(read_all(raw, shown, self.size()), Duration::MAX)
+        self.run_all(read_all(raw, shown, self.size(), self.names()), Duration::MAX)
+    }
+
+    /// The controls on the last screen whose name means only one of them.
+    fn names(&self) -> HashMap<u32, String> {
+        let Some(view) = &self.seen else { return HashMap::new() };
+        let named = view.elements.iter().filter_map(|e| {
+            let name = risk::names(e).first()?.trim().to_string();
+            let found = view.called(&name, risk::takes_text(e));
+            let only = found.len() == 1 && found[0].n == e.n && !name.contains(['"', '\\', '\n']);
+            only.then_some((e.n?, name))
+        });
+        named.collect()
+    }
+
+    /// Wait until the app has listed its controls. Browsers do so only a moment
+    /// after they are first asked, and until then a page looks empty.
+    pub fn wait_ready(&mut self) {
+        let (until, mut last) = (Instant::now() + READY, 0);
+        while Instant::now() < until {
+            std::thread::sleep(SETTLE);
+            let Ok(view) = self.view() else { continue };
+            let now = view.elements.len();
+            if now == last && !has_empty_page(&view.elements) {
+                return;
+            }
+            last = now;
+        }
     }
 
     fn size(&self) -> Option<(u32, u32)> {
@@ -1226,6 +1269,18 @@ fn landed(text: &str, before: &[String], now: &[String]) -> bool {
             || now.iter().any(new_end))
 }
 
+/// Whether there is a page with nothing in it. A document with a value is a text editor.
+fn has_empty_page(elements: &[AxElement]) -> bool {
+    let is_page = |e: &&AxElement| e.role == "document" && e.value.is_none();
+    elements.iter().find(is_page).is_some_and(|page| {
+        let inside = |e: &AxElement| {
+            let (x, y) = (e.x + e.w / 2, e.y + e.h / 2);
+            x > page.x && y > page.y && x < page.x + page.w && y < page.y + page.h
+        };
+        !elements.iter().any(|e| !is_page(&e) && inside(e))
+    })
+}
+
 /// A question longer than the screen would push its buttons off it.
 fn shorten(what: &str) -> String {
     const MAX: usize = 600;
@@ -1303,7 +1358,30 @@ fn explain(code: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::landed;
+    use super::*;
+
+    #[test]
+    fn a_real_new_line_in_a_text_is_read() {
+        for raw in ["fill \"List\" \"milk\neggs\"", "fill \"List\" \"milk\\neggs\"\n"] {
+            let mut read = read_all([raw.to_string()].into_iter(), Shown::Nothing, None, HashMap::new());
+            let Some(Ok((_, Step::Named(name, Do::Fill(text))))) = read.next() else {
+                panic!("{raw}")
+            };
+            assert_eq!((name.as_str(), text.as_str()), ("List", "milk\neggs"));
+        }
+    }
+
+    #[test]
+    fn an_editor_is_not_an_empty_page() {
+        let el = |role: &str, value: Option<&str>, x, w| -> AxElement {
+            serde_json::from_value(json!({ "role": role, "value": value, "x": x, "y": 0, "w": w, "h": 100 })).unwrap()
+        };
+        let (page, button) = (el("document", None, 0, 100), el("button", None, 10, 20));
+        assert!(has_empty_page(&[page.clone(), el("button", None, 200, 20)]));
+        assert!(!has_empty_page(&[page, button.clone()]));
+        assert!(!has_empty_page(&[el("document", Some(""), 0, 100)]));
+        assert!(!has_empty_page(&[button]));
+    }
 
     #[test]
     fn knows_when_text_landed() {

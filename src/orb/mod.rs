@@ -26,7 +26,7 @@ use crate::instant::{self, PEEK, Plan};
 use crate::keys;
 use crate::link::{self, News, State};
 use crate::platform::{self, ASK_SECONDS};
-use brain::{Answer, Brain};
+use brain::{Answer, Brain, Said};
 use paint::{Liquid, Mood, NOWHERE, Pose};
 use voice::{Heard, Voice};
 
@@ -652,7 +652,17 @@ impl Orb {
         while let Ok(n) = self.news.try_recv() {
             self.hear(n);
         }
-        while let Ok((id, answer, taken)) = self.answers.1.try_recv() {
+        while let Ok((id, said)) = self.answers.1.try_recv() {
+            let (answer, taken) = match said {
+                Said::Last(answer, taken) => (answer, taken),
+                Said::Early(a) => {
+                    if !self.early.live && self.brain.as_ref().is_some_and(|b| b.id == id) {
+                        self.show(State::Done, shorten(&a));
+                        self.answer = a;
+                    }
+                    continue;
+                }
+            };
             if self.quick.as_ref().is_some_and(|q| q.id == id) {
                 self.quick_answered(answer);
                 continue;
@@ -796,6 +806,8 @@ impl Orb {
             State::Stopped => self.goal = None,
             // It thinks again right after each line: leave that line, or the stop, on show.
             _ if matches!(self.state, State::Acting | State::Stopped) || self.talk.on => return,
+            // The answer is there; it only saves what it learned.
+            State::Thinking if self.state == State::Done && n.text.is_empty() => return,
             _ => {}
         }
         self.show(n.state, n.text);

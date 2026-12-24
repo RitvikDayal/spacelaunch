@@ -389,8 +389,7 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
             let new = share(s, args)?;
             let hand = s.hand.as_mut().ok_or(NOT_ATTACHED)?;
             if new {
-                // Browsers list a page's controls only a moment after the first look.
-                std::thread::sleep(Duration::from_millis(700));
+                hand.wait_ready();
             }
             let mut look = hand.look()?;
             if new {

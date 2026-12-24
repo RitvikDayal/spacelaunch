@@ -30,8 +30,15 @@ pub struct Brain {
     used: Instant,
 }
 
-/// An answer, or why there is none, from which brain, and how many messages it had taken in.
-pub type Answer = (u64, Result<String, String>, u32);
+/// What a brain says, and which one.
+pub type Answer = (u64, Said);
+
+pub enum Said {
+    /// The answer, while it still saves what it learned.
+    Early(String),
+    /// The answer or why there is none, and how many messages it had taken in.
+    Last(Result<String, String>, u32),
+}
 
 impl Brain {
     /// `program` reads a user message per line and prints a result per
@@ -69,11 +76,14 @@ impl Brain {
             String::from_utf8_lossy(&kept).into_owned()
         });
         std::thread::spawn(move || {
-            let mut taken = 0;
+            let (mut taken, mut before) = (0, String::new());
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 taken += u32::from(is_taken(&line));
                 if let Some(answer) = result(&line) {
-                    let _ = answers.send((id, answer, taken));
+                    let _ = answers.send((id, Said::Last(answer, taken)));
+                    wake();
+                } else if let Some(answer) = early(&line, &mut before) {
+                    let _ = answers.send((id, Said::Early(answer)));
                     wake();
                 }
             }
@@ -82,7 +92,8 @@ impl Brain {
                 .lines()
                 .rfind(|l| !l.trim().is_empty())
                 .unwrap_or("The AI closed.");
-            let _ = answers.send((id, Err(last.trim_start_matches("spacelaunch: ").into()), u32::MAX));
+            let why = last.trim_start_matches("spacelaunch: ").to_string();
+            let _ = answers.send((id, Said::Last(Err(why), u32::MAX)));
             wake();
         });
         Ok(Brain {
@@ -133,6 +144,27 @@ fn is_taken(line: &str) -> bool {
         && serde_json::from_str::<Value>(line).is_ok_and(|m| m["type"] == "user" && m["isReplay"] == true)
 }
 
+/// What the AI said right before it saves what it learned: nothing else is left
+/// to do then. `before` keeps its words from one line to the next.
+fn early(line: &str, before: &mut String) -> Option<String> {
+    if !line.starts_with(r#"{"type":"assistant""#) {
+        return None;
+    }
+    let m: Value = serde_json::from_str(line).ok()?;
+    let mut answer = None;
+    for part in m["message"]["content"].as_array()? {
+        match (part["type"].as_str()?, part["name"].as_str()) {
+            ("text", _) => *before = part["text"].as_str()?.trim().into(),
+            ("tool_use", Some(tool)) => {
+                let said = std::mem::take(before);
+                answer = (tool.ends_with("learn") && !said.is_empty()).then_some(said);
+            }
+            _ => {}
+        }
+    }
+    answer
+}
+
 /// The answer in one line of output, when it holds one.
 fn result(line: &str) -> Option<Result<String, String>> {
     let m: Value = serde_json::from_str(line).ok()?;
@@ -167,6 +199,27 @@ pub fn message(request: &str, front: Option<&str>, learned: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_answer_comes_before_what_was_learned_is_saved() {
+        let say = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"It is 408. "}]}}"#;
+        let tool =
+            |t: &str| format!(r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"{t}"}}]}}}}"#);
+        let mut before = String::new();
+        assert_eq!(early(say, &mut before), None);
+        assert_eq!(
+            early(&tool("mcp__spacelaunch__learn"), &mut before).as_deref(),
+            Some("It is 408.")
+        );
+        assert_eq!(early(&tool("mcp__spacelaunch__learn"), &mut before), None, "said once");
+        early(say, &mut before);
+        assert_eq!(
+            early(&tool("mcp__spacelaunch__act"), &mut before),
+            None,
+            "it goes on working"
+        );
+        assert_eq!(early(&tool("mcp__spacelaunch__learn"), &mut before), None);
+    }
 
     #[test]
     fn knows_a_message_that_was_taken_in() {

@@ -488,10 +488,6 @@ fn several_steps_by_name_run_in_one_call() {
     assert!(out.contains("the user said no"), "{out}");
     let out = act(&mut r, &[r#"press "Nowhere""#]).unwrap();
     assert!(out.contains("no control called"), "{out}");
-    // A number from the old screen could now be another control.
-    let bold = n(&mut r, "Bold");
-    let e = act(&mut r, &[r#"press "Bold""#, &format!("press {bold}")]).unwrap_err();
-    assert!(e.contains("Nothing was run"), "{e}");
     r.fake.tree.borrow_mut()[0]
         .children
         .push(node("button", "Bold", [600, 200, 80, 30]));
@@ -628,9 +624,9 @@ fn a_bad_line_stops_the_ones_written_after_it() {
     let out = r.hand.act_as_written(&mut lines, Shown::Picture).unwrap();
     assert!(out.starts_with("ok: press \"Bold\"\nFAILED: \"nonsense\""), "{out}");
     assert_eq!((asked_for, r.fake.acted.borrow().len()), (2, 1));
-    let mut seven = std::iter::repeat_n("wait 1".to_string(), 7);
-    let out = r.hand.act_as_written(&mut seven, Shown::Picture).unwrap();
-    assert!(out.matches("ok:").count() == 6 && out.contains("at most 6"), "{out}");
+    let mut many = std::iter::repeat_n("wait 1".to_string(), 21);
+    let out = r.hand.act_as_written(&mut many, Shown::Picture).unwrap();
+    assert!(out.matches("ok:").count() == 20 && out.contains("at most 20"), "{out}");
 }
 
 #[test]
@@ -840,4 +836,21 @@ fn strokes_stay_on_the_canvas_and_ask() {
     let mut r = rig_mode(true, |_| (), Consent::DryRun);
     assert!(act(&mut r, &[on]).unwrap().contains("would draw 2"));
     assert!(r.drawn.borrow().is_empty());
+}
+
+#[test]
+fn a_number_after_a_name_means_the_control_it_had() {
+    let mut r = rig(false);
+    let bold = n(&mut r, "Bold");
+    let out = act(&mut r, &["press \"Bold\"", &format!("press {bold}")]).unwrap();
+    assert!(out.contains("ok: press \"Bold\"\nok: press \"Bold\""), "{out}");
+    // Two with one name: which one it was cannot be told once the screen changes.
+    let twin = node("button", "Bold", [100, 300, 80, 30]);
+    r.fake.tree.borrow_mut()[0].children.push(twin);
+    r.fake.tree.borrow_mut()[0]
+        .children
+        .push(node("button", "Other", [100, 350, 80, 30]));
+    r.hand.look().unwrap();
+    let e = act(&mut r, &["press \"Other\"", &format!("press {bold}")]).unwrap_err();
+    assert!(e.contains("no longer fit"), "{e}");
 }

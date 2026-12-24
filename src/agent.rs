@@ -292,6 +292,7 @@ fn work(
     for _ in 0..MAX_STEPS {
         let mut reply = chat(&json!(messages))?;
         let mut results = Vec::new();
+        let mut only_learned = true;
         while let Some(name) = reply.call(results.len())? {
             let i = results.len();
             // Whether it is the same call a third time shows only at its end.
@@ -318,6 +319,7 @@ fn work(
             });
             if let Some(result) = results.last() {
                 acted |= name == "act" && result.is_ok();
+                only_learned &= name == "learn" && result.is_ok();
                 let repeated = last.1 > 2;
                 match failure(result) {
                     Some(e) if !repeated => (why, failed) = (Some(e), failed + 1),
@@ -332,6 +334,9 @@ fn work(
             messages.push(message);
             return Ok(said);
         }
+        // It answered and saved what it learned in one go, so asking again would add nothing.
+        let said = message["content"].as_str().unwrap_or_default().trim().to_string();
+        let done = only_learned && !said.is_empty();
         forget(messages);
         messages.push(message);
         let mut screen = None;
@@ -342,6 +347,9 @@ fn work(
             if let Some(p) = parts.iter().find(|p| p["type"] == "image") {
                 screen = p["data"].as_str().map(String::from);
             }
+        }
+        if done {
+            return Ok(said);
         }
         if let Some(data) = screen.filter(|_| images) {
             messages.push(json!({ "role": "user", "content": [
@@ -612,6 +620,21 @@ mod tests {
             panic!("no server, yet an answer")
         };
         assert!(e.contains("Is the model's program running"), "{e}");
+    }
+
+    #[test]
+    fn an_answer_that_comes_with_what_was_learned_is_the_last() {
+        let learn = |said: &str| {
+            says(
+                json!({ "content": said, "tool_calls": [{ "id": "1", "function": { "name": "learn", "arguments": "{}" } }] }),
+            )
+        };
+        let mut turns = vec![says(json!({ "content": "later" })), learn(""), learn("It is 408.")];
+        let mut m = vec![json!({ "role": "user", "content": "x" })];
+        let mut ask = |m: &mut Vec<Value>| run(m, false, |_| turns.pop().unwrap(), |_| Ok(vec![])).unwrap();
+        assert_eq!(ask(&mut m), "It is 408.");
+        assert_eq!(m.last().unwrap()["role"], "tool", "every call has its result");
+        assert_eq!(ask(&mut m), "later", "without words it is asked again");
     }
 
     #[test]
