@@ -2,7 +2,7 @@
 
 #[cfg(windows)]
 mod os {
-    use windows::Win32::Foundation::{HANDLE, HWND, POINT};
+    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, POINT};
     use windows::Win32::Graphics::Dwm::{DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND, DwmEnableBlurBehindWindow};
     use windows::Win32::Graphics::Gdi::{
         CreateRectRgn, DeleteObject, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -10,12 +10,30 @@ mod os {
     use windows::Win32::System::Console::{
         FreeConsole, GetConsoleProcessList, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
     };
+    use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::{
         FindWindowW, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, SPI_GETCLIENTAREAANIMATION,
         SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, SystemParametersInfoW,
     };
     use windows::core::HSTRING;
+
+    /// Whether no other orb runs for this user, from whatever folder and with
+    /// whatever settings. The mark stays until this program ends.
+    pub fn is_first(name: &str) -> bool {
+        // SAFETY: plain calls. The handle is left open on purpose.
+        unsafe {
+            let mark = CreateMutexW(None, false, &HSTRING::from(format!(r"Local\{name}")));
+            mark.is_ok() && GetLastError() != ERROR_ALREADY_EXISTS
+        }
+    }
+
+    #[test]
+    fn only_one_is_first() {
+        let name = format!("spacelaunch test {}", std::process::id());
+        assert!(is_first(&name));
+        assert!(!is_first(&name));
+    }
 
     /// Where the user's pointer is, in pixels.
     pub fn pointer() -> Option<[f32; 2]> {
@@ -136,6 +154,10 @@ mod os {
 
 #[cfg(not(windows))]
 mod os {
+    // shortcut: only `link::is_open` finds another orb here, so not one with its own settings folder.
+    pub fn is_first(_: &str) -> bool {
+        true
+    }
     pub fn pointer() -> Option<[f32; 2]> {
         None
     }

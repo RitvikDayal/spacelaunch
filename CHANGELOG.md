@@ -4,6 +4,9 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**Fixed**
+- Only one orb can be open at a time on Windows, also when a second copy of SpaceLaunch is started from another folder.
+
 ## 0.4.0 (2026-12-24)
 
 SpaceLaunch 0.4.0 installs with a double click on Windows, works with a ChatGPT plan, and understands 25 European languages.
