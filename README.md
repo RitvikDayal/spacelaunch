@@ -47,6 +47,8 @@ Hold the orb or **Ctrl+Space**, say what you want, and let go. A short click ope
 | Request | How it is done |
 |---|---|
 | "scroll down a bit", "again", "go back", "click Settings", "open Calculator" | At once, without an AI (Windows only so far) |
+| "undo that", right after it typed or drew something | At once, without an AI |
+| "dictate thanks, see you tomorrow" | Types those words where your cursor is, without an AI |
 | Something it learned before, such as "search for tides" | At once, when the saved steps are only lines to send |
 | Anything else | By your AI: `claude` unless the settings name another |
 
@@ -164,7 +166,7 @@ In the default mode:
 - You approve each app in a system dialog before the AI sees it. Only that app's windows are captured. No answer in 40 seconds is a no, and a no holds for two minutes.
 - It asks again before a control that may send, delete, pay, sign in or close, before one it cannot read, and before Enter or a drag.
 - Password fields are never read or typed into. Password managers are not listed. Dangerous shell text is refused, also when typed in pieces.
-- Your pointer is left alone, with one exception on Windows: when an app takes a drag or a drawing only from the real mouse, SpaceLaunch uses yours for that moment. It stops as soon as you move or press anything, and puts the pointer back when done. Drawing with the pen moves the pointer too, and puts it back. On Windows an app comes to the front when the AI starts to use it; set `"front": false` to leave it where it is and never use your mouse; shortcuts then do not work. In the app you are using, filling a field also puts the cursor there. Esc twice stops everything until you share the app again.
+- Your pointer is left alone, with one exception on Windows: when an app takes a drag or a drawing only from the real mouse, SpaceLaunch uses yours for that moment. It stops as soon as you move or press anything, and puts the pointer back when done. Drawing with the pen moves the pointer too, and puts it back. On Windows an app comes to the front when the AI starts to use it; set `"front": false` to leave it where it is and never use your mouse; shortcuts then do not work. In the app you are using, filling a field also puts the cursor there. You can also answer a question by voice: hold and say "yes" or "no"; anything unclear changes nothing. Esc twice stops everything until you share the app again.
 - It refuses to press a control that moved, changed or now belongs to another question.
 - After typing or scrolling it checks that something changed, and says so when nothing did.
 - A model that gets no picture cannot click by coordinates, only by name. After four failed tries in a row it asks you.

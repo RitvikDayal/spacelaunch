@@ -20,6 +20,8 @@ struct Rig {
     user: Rc<RefCell<Vec<UserEvent>>>,
     window: Rc<Cell<[f64; 4]>>,
     drawn: Rc<RefCell<Vec<Stroke>>>,
+    /// How many more times the user is seen holding Ctrl.
+    ctrl: Rc<Cell<u32>>,
 }
 
 /// The fake screen with a window that tests can move.
@@ -89,6 +91,8 @@ fn rig_mode(yes: bool, change: impl Fn(&mut AxNode) + 'static, consent: Consent)
     let asked: Rc<RefCell<Vec<String>>> = Rc::default();
     let user: Rc<RefCell<Vec<UserEvent>>> = Rc::default();
     let drawn: Rc<RefCell<Vec<Stroke>>> = Rc::default();
+    let ctrl: Rc<Cell<u32>> = Rc::default();
+    let held = ctrl.clone();
     let (a, u, d, tree) = (asked.clone(), user.clone(), drawn.clone(), fake.tree.clone());
     let opened = Opened {
         backends,
@@ -99,12 +103,14 @@ fn rig_mode(yes: bool, change: impl Fn(&mut AxNode) + 'static, consent: Consent)
             d.borrow_mut().extend_from_slice(strokes);
             Ok(())
         }),
+        holding: Box::new(move || held.replace(held.get().saturating_sub(1)) > 0),
     };
     let ask = Box::new(move |q: &str| {
         a.borrow_mut().push(q.into());
         change(&mut tree.borrow_mut()[0]);
         yes
     });
+    spacelaunch::link::MUTE.store(true, std::sync::atomic::Ordering::Relaxed);
     let mut hand = Hand::new("fake", opened, ask, consent).unwrap();
     hand.look().unwrap();
     Rig {
@@ -114,6 +120,25 @@ fn rig_mode(yes: bool, change: impl Fn(&mut AxNode) + 'static, consent: Consent)
         user,
         window,
         drawn,
+        ctrl,
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn undo_says_when_the_text_stays() {
+    let mut r = rig(true);
+    let e = r.hand.undo("hi").unwrap_err();
+    assert!(e.contains("0 of 2"), "{e}");
+}
+
+#[test]
+fn a_scroll_waits_until_ctrl_is_let_go() {
+    for (line, left) in [("scroll 300 200 0 600", 0), ("press \"Bold\"", 5)] {
+        let mut r = rig(true);
+        r.ctrl.set(5);
+        act(&mut r, &[line]).unwrap();
+        assert_eq!(r.ctrl.get(), left, "{line}");
     }
 }
 

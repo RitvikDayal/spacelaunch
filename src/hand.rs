@@ -41,9 +41,11 @@ const LOADING: &str = "\nThe page has not loaded yet, so its controls are missin
 /// To reach a control further down; a page can grow while it scrolls.
 const MAX_SCROLLS: usize = 5;
 const SETTLE: Duration = Duration::from_millis(150);
-/// How long an app may take to show strokes.
 /// How long to wait for the user to let go of Ctrl and the like.
 const LET_GO: Duration = Duration::from_secs(5);
+/// How long an app may take to show that a change is undone.
+const UNDONE: Duration = Duration::from_millis(600);
+/// How long an app may take to show strokes.
 const DRAWN: Duration = Duration::from_secs(2);
 /// How many lines that worked are kept.
 const WORKED: usize = 50;
@@ -487,6 +489,7 @@ pub struct Hand {
     app: String,
     client: Client<Wire>,
     pen: Pen,
+    holding: Box<dyn Fn() -> bool>,
     wire: Wire,
     /// It may come to the front and use the real keyboard and mouse where nothing else works.
     pub front: bool,
@@ -531,6 +534,7 @@ impl Hand {
             app: app.into(),
             client,
             pen: opened.pen,
+            holding: opened.holding,
             wire,
             front: true,
             ask,
@@ -985,6 +989,7 @@ impl Hand {
 
     /// Draw with a pen of our own, or with the user's `real` mouse.
     fn stroke(&mut self, places: &[Stroke], real: bool) -> Result<(), String> {
+        self.wait_let_go()?;
         if real {
             platform::show(&self.app);
         }
@@ -1048,8 +1053,11 @@ impl Hand {
         if !matches!(line, Line::Type { .. } | Line::TypeElement { .. }) {
             return None;
         }
-        let view = self.view().ok()?;
-        Some(view.elements.into_iter().filter_map(|e| e.value).collect())
+        self.values().ok()
+    }
+
+    fn values(&mut self) -> Result<Vec<String>, String> {
+        Ok(self.view()?.elements.into_iter().filter_map(|e| e.value).collect())
     }
 
     /// Whether typed text shows up in the app. Apps can accept input and drop
@@ -1121,23 +1129,68 @@ impl Hand {
             );
         }
         platform::show(&self.app);
-        // The user may still hold the key they talk with.
-        let until = Instant::now() + LET_GO;
+        (self.client.cfg.mode, self.client.cfg.drive_consent) = (Mode::Drive, true);
+        let done = self.send(raw, line, cmd);
+        (self.client.cfg.mode, self.client.cfg.drive_consent) = (Mode::Background, false);
+        done
+    }
+
+    /// Take back text that was typed. Some apps count each letter as a change and
+    /// others all of it, so it looks how much one step took.
+    pub fn undo(&mut self, typed: &str) -> Result<String, String> {
+        let long = |v: &[String]| v.iter().map(|v| v.chars().count()).sum::<usize>();
+        let all = typed.chars().count();
+        let before = self.values()?;
+        let (mut last, mut steps) = (before.clone(), 1);
         loop {
-            (self.client.cfg.mode, self.client.cfg.drive_consent) = (Mode::Drive, true);
-            let done = self.send(raw, line, cmd);
-            (self.client.cfg.mode, self.client.cfg.drive_consent) = (Mode::Background, false);
-            match done {
-                Err(e) if e.contains("release Shift, Ctrl") && Instant::now() < until => std::thread::sleep(SETTLE),
-                Err(e) if e.contains("release Shift, Ctrl") => {
-                    return Err("the user holds Shift, Ctrl, Alt or Win, so a shortcut would be another one".into());
-                }
-                done => return done,
+            let out = self.act(&vec!["press ctrl+z".into(); steps], Shown::Nothing)?;
+            if self.consent == Consent::DryRun || typed.is_empty() || !out.lines().all(|l| l.starts_with("ok: ")) {
+                return Ok(out);
             }
+            let until = Instant::now() + UNDONE;
+            let mut now = self.values()?;
+            while now == last && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(50));
+                now = self.values()?;
+            }
+            let gone = long(&before).saturating_sub(long(&now));
+            if gone >= all {
+                return Ok(out);
+            }
+            if now == last || gone == 0 {
+                return Err(format!(
+                    "Ctrl+Z took back {gone} of {all} typed letters, and then nothing more"
+                ));
+            }
+            // Half of what is left, so a bigger step does not reach the user's own text.
+            let one = (long(&last).saturating_sub(long(&now)) / steps).max(1);
+            steps = ((all - gone) / one / 2).clamp(1, MAX_LINES);
+            last = now;
         }
     }
 
+    /// The user may still hold the key they talk with. With Ctrl down a scroll
+    /// is a zoom, and a click opens another tab.
+    fn wait_let_go(&mut self) -> Result<(), String> {
+        let until = Instant::now() + LET_GO;
+        while (self.holding)() {
+            if Instant::now() > until {
+                return Err("the user holds Shift, Ctrl, Alt or Win, which would change what this does".into());
+            }
+            self.check_stop()?;
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    }
+
     fn send(&mut self, raw: &str, line: &Line, cmd: &Command) -> Result<(), String> {
+        // Only these reach the app without its mouse and keyboard.
+        if !matches!(
+            line,
+            Line::PressElement { .. } | Line::FocusElement { .. } | Line::Wait { .. }
+        ) {
+            self.wait_let_go()?;
+        }
         if self.just_filled && matches!(line, Line::Press { .. }) {
             self.has_keyboard()?;
         }

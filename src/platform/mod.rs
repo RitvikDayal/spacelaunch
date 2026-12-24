@@ -31,6 +31,8 @@ pub struct Opened {
     /// Reports the user's own input, so Esc twice can stop everything.
     pub monitor: UserMonitor,
     pub pen: crate::draw::Pen,
+    /// Whether the user holds Ctrl, Shift, Alt or Win, which would turn a scroll into a zoom.
+    pub holding: Box<dyn Fn() -> bool>,
 }
 
 /// The installed apps, listed once: it takes a second.

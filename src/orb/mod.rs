@@ -197,6 +197,10 @@ struct Orb {
     /// What the AI is at, to learn from.
     doing: Option<Doing>,
     practice: Practice,
+    /// The app and the text of the last change, so "undo" means that. No text for a drawing.
+    changed: Option<(String, String)>,
+    /// The question that is being answered by voice, by when it was sent.
+    answering: Option<Instant>,
     /// How many were started.
     brains: u64,
     answers: (Sender<Answer>, Receiver<Answer>),
@@ -329,6 +333,8 @@ impl Orb {
             early: Early::default(),
             doing: None,
             practice: Practice::open(),
+            changed: None,
+            answering: None,
             unheard: Vec::new(),
             brains: 0,
             answers: channel(),
@@ -370,10 +376,19 @@ impl Orb {
 
     fn hold(&mut self) {
         let half_typed = self.typing.as_ref().is_some_and(|t| !t.trim().is_empty());
-        if half_typed || !self.questions.is_empty() || self.busy() {
+        let question = self.questions.front().map(|q| (q.sent, q.since));
+        if question.is_none() && (half_typed || self.busy()) {
+            return;
+        }
+        // Nobody has read it that fast.
+        if question.is_some_and(|(_, since)| since.elapsed() <= TOO_SOON) {
             return;
         }
         let Some(take) = self.talk.start() else { return };
+        self.answering = question.map(|(sent, _)| sent);
+        if question.is_some() {
+            return self.voice.start_take(take);
+        }
         self.renew();
         self.typing = None;
         self.goal = None;
@@ -410,6 +425,24 @@ impl Orb {
         if self.talk.end() {
             self.voice.end_take();
             self.show(State::Thinking, "");
+        }
+    }
+
+    /// What the user says to a question. Unclear words change nothing.
+    fn hear_answer(&mut self, take: u64, sent: Instant, h: Heard) {
+        let said = match h {
+            Heard::Part(t) => t,
+            Heard::Text(t) if self.talk.finish(take) => t,
+            Heard::Failed(_) => {
+                self.talk.finish(take);
+                return;
+            }
+            _ => return,
+        };
+        // Another question can be up by now.
+        let same = self.questions.front().is_some_and(|q| q.sent == sent);
+        if let Some(yes) = instant::yes_or_no(&said).filter(|_| same) {
+            self.answer(yes);
         }
     }
 
@@ -486,8 +519,9 @@ impl Orb {
     /// Do the request without an AI when that is enough, else hand it to one.
     fn start(&mut self, request: &str) -> Result<(), String> {
         let request = self.look_at(request);
+        self.practice.is_wrong(&request.said);
         if request.app.is_some() && !self.working() && self.needs_no_ai(&request) {
-            let message = brain::message(&request.said, request.app.as_deref(), &request.learned);
+            let message = self.for_quick(&request);
             if self.wake_quick().and_then(|q| q.ask(&message)).is_ok() {
                 self.given = Some(request);
                 return Ok(());
@@ -495,6 +529,13 @@ impl Orb {
             self.quick = None;
         }
         self.start_ai(request)
+    }
+
+    /// The request for the part that needs no AI.
+    fn for_quick(&self, r: &Request) -> String {
+        let undo = matches!(instant::plan(&r.said, ""), Some(Plan::Undo(_)));
+        let typed = self.changed.as_ref().filter(|_| undo).map(|c| &c.1);
+        brain::message(&r.said, r.app.as_deref(), typed.unwrap_or(&r.learned))
     }
 
     fn needs_no_ai(&self, request: &Request) -> bool {
@@ -505,6 +546,7 @@ impl Orb {
         match instant::plan(&request.said, &request.learned) {
             // "Again" after the AI did something means that.
             Some(Plan::Again(_)) => !self.unheard.is_empty(),
+            Some(Plan::Undo(_)) => self.changed.as_ref().map(|c| &c.0) == request.app.as_ref(),
             plan => plan.is_some(),
         }
     }
@@ -647,6 +689,10 @@ impl Orb {
             if take != self.talk.take {
                 continue;
             }
+            if let Some(sent) = self.answering {
+                self.hear_answer(take, sent, h);
+                continue;
+            }
             match h {
                 Heard::Live if self.talk.on => self.show(State::Listening, "Speak now"),
                 Heard::Live => {}
@@ -742,7 +788,7 @@ impl Orb {
         {
             crate::platform::let_others_show();
             let request = self.look_at(&said);
-            let message = brain::message(&request.said, request.app.as_deref(), &request.learned);
+            let message = self.for_quick(&request);
             let can = request.app.is_some() && !self.working() && self.needs_no_ai(&request);
             if can && self.wake_quick().and_then(|q| q.ask(&message)).is_ok() {
                 self.given = Some(request);
@@ -818,6 +864,18 @@ impl Orb {
     /// What a session says.
     fn hear(&mut self, n: News) {
         if !n.did.is_empty() {
+            for line in &n.did {
+                let (verb, rest) = line.split_once(' ').unwrap_or((line, ""));
+                let text = match verb {
+                    "wait" | "scroll" => continue,
+                    "type" => serde_json::from_str(rest).ok(),
+                    // One step takes back one stroke, so several are for the AI.
+                    "draw" | "curve" if !rest.contains('|') => Some(String::new()),
+                    // It can have sent what was typed, and that cannot be undone.
+                    _ => None,
+                };
+                self.changed = text.map(|t| (n.text.clone(), t));
+            }
             if let Some(d) = &mut self.doing {
                 d.did(&n.text, n.did);
             }
@@ -987,6 +1045,7 @@ impl Orb {
             State::Listening => "Listening",
             State::Thinking => "Thinking",
             State::Acting => "Working",
+            State::Asking if self.talk.on => "Say yes or no",
             State::Asking => "Needs your yes",
             State::Stopped => "Stopped",
         };
