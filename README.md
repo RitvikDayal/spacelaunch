@@ -172,7 +172,7 @@ On one Windows 11 laptop with two monitors, unless it says otherwise.
 |---|---|
 | Claude Code on a Max plan, one task each in Calculator, a web form in Edge, File Explorer, Settings and Notepad | 5 of 5 done, 6 to 15 seconds each, checked in the app itself |
 | The orb on a video site in Edge | A learned search about 2 to 4 seconds, a scroll 1 to 2 |
-| llama.cpp with a 35B Qwen model at 4 bits | Not reliable: at best 3 of the same 5 tasks |
+| llama.cpp with local models | They do some of the same 5 tasks and fail others; not ready for daily use |
 | Speech | A computer voice was understood; tests with people are still to come |
 | Asking first | A "Send order" button asked; a no blocks; Esc twice stops (0.1) |
 | 600 screenshots, then 30 shares | About 60 MB throughout, no growth (0.1) |
