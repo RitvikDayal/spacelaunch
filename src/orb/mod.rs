@@ -56,6 +56,8 @@ const LONGEST_ANSWER: usize = 400;
 const KEPT: usize = 10;
 /// The take that only tries the microphone.
 const TRY: u64 = u64::MAX;
+/// The orb's radius at the usual size, and as a dot.
+const ROUND: (f32, f32) = (36.0, 9.0);
 /// The name of the font for titles.
 const STRONG: &str = "strong";
 /// How many requests can wait.
@@ -254,6 +256,11 @@ struct Orb {
     flight: Option<Vec2>,
     /// The orb's radius.
     round: f32,
+    look: config::Look,
+    /// Which settings `look` is from, and when that was checked.
+    look_of: (Option<SystemTime>, Instant),
+    /// The mouse is at the orb.
+    near: bool,
 }
 
 fn window(title: &str, size: Vec2) -> ViewportBuilder {
@@ -408,7 +415,17 @@ impl Orb {
             guide,
             next: VecDeque::new(),
             flight: None,
-            round: 36.0,
+            round: ROUND.0,
+            look: config::load().map_or(
+                config::Look {
+                    size: 1.0,
+                    animated: true,
+                    shrinks: false,
+                },
+                |c| c.look,
+            ),
+            look_of: (config::changed(), Instant::now()),
+            near: false,
         })
     }
 
@@ -580,6 +597,36 @@ impl Orb {
         if !self.working() {
             self.peek();
         }
+    }
+
+    /// Take over how the orb should look, soon after the settings changed.
+    fn restyle(&mut self) {
+        if self.look_of.1.elapsed().as_millis() < 500 {
+            return;
+        }
+        let now = config::changed();
+        if now != self.look_of.0
+            && let Ok(c) = config::load()
+        {
+            self.look = c.look;
+        }
+        self.look_of = (now, Instant::now());
+    }
+
+    /// The radius it should have now.
+    fn wanted_round(&self) -> f32 {
+        if let Some(g) = &self.guide {
+            return g.orb_size();
+        }
+        let resting = self.state == State::Idle
+            && self.text.is_empty()
+            && self.typing.is_none()
+            && self.questions.is_empty()
+            && self.since.elapsed().as_secs() >= 2;
+        if self.look.shrinks && resting && !self.near && self.pressed.is_none() && self.held_at.is_none() {
+            return ROUND.1;
+        }
+        ROUND.0 * self.look.size
     }
 
     /// Read the app in front while the user speaks. Only when no app needs a
@@ -1234,10 +1281,9 @@ impl Orb {
         if let Some(s) = self.guide.as_ref().and_then(Guide::state) {
             return s;
         }
-        if self.questions.is_empty() {
-            self.state
-        } else {
-            State::Asking
+        match self.state {
+            _ if !self.questions.is_empty() => State::Asking,
+            s => s,
         }
     }
 
@@ -1273,9 +1319,14 @@ impl Orb {
         }
     }
 
+    /// How far from its middle the orb takes the mouse.
+    fn reach(&self) -> f32 {
+        (self.round + 8.0).max(20.0)
+    }
+
     fn orb_ui(&mut self, ui: &mut Ui, orb: Pos2) {
         let r = ui.interact(
-            Rect::from_center_size(orb, Vec2::splat(84.0)),
+            Rect::from_center_size(orb, Vec2::splat(2.0 * self.reach())),
             ui.id().with("orb"),
             Sense::click_and_drag(),
         );
@@ -1386,8 +1437,8 @@ impl Orb {
             }
         };
         let height = tall(&title) + tall(&body) + if answers { 50.0 } else { 0.0 };
-        const GAP: f32 = 92.0;
-        let top = if self.below { orb.y + GAP } else { orb.y - GAP - height };
+        let gap = 92.0 + (ROUND.0 * (self.look.size - 1.0)).max(0.0);
+        let top = if self.below { orb.y + gap } else { orb.y - gap - height };
         let area = Rect::from_min_size(pos2(orb.x - TEXT_WIDTH / 2.0, top), vec2(TEXT_WIDTH, height));
         if long.is_some() {
             // Scrolling words have no outline, and must read on a white window too.
@@ -1553,7 +1604,8 @@ impl Orb {
     /// Clicks beside the orb belong to whatever is under this window.
     fn let_clicks_through(&mut self, ctx: &Context, pointer: Pos2, orb: Pos2, panel: Option<Rect>) {
         let busy = self.pressed.is_some() || self.held_at.is_some() || egui::Popup::is_any_open(ctx);
-        let ours = busy || pointer.distance(orb) < 44.0 || panel.is_some_and(|r| r.contains(pointer));
+        self.near = pointer.distance(orb) < self.reach();
+        let ours = busy || self.near || panel.is_some_and(|r| r.contains(pointer));
         if ours == self.through {
             self.through = !ours;
             ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(self.through));
@@ -1598,7 +1650,13 @@ impl eframe::App for Orb {
         self.follow_mouse();
         self.guide_on(dt);
         self.run_next();
-        self.mood.step(self.mood_state(), self.voice.level(), dt, self.calm);
+        self.restyle();
+        let pace = match self.calm {
+            _ if !self.look.animated => 0.0,
+            true => 0.15,
+            false => 1.0,
+        };
+        self.mood.step(self.mood_state(), self.voice.level(), dt, pace);
         self.tap *= (-dt * 7.0).exp();
 
         let k = ctx.pixels_per_point();
@@ -1610,10 +1668,9 @@ impl eframe::App for Orb {
         let away = (self.cursor.at - orb.at).length() / k;
         let out = (away / 60.0).min(1.0);
         let seconds = ctx.input(|i| i.time) as f32;
-        let round = self.guide.as_ref().map_or(36.0, Guide::orb_size);
-        self.round += (round - self.round) * (1.0 - (-dt * 4.0).exp());
+        self.round += (self.wanted_round() - self.round) * (1.0 - (-dt * 4.0).exp());
         let breath = match self.mood_state() {
-            _ if self.calm => 0.0,
+            _ if self.calm || !self.look.animated => 0.0,
             State::Asking => (seconds * 4.2).sin() * 2.6,
             _ => (seconds * 1.4).sin(),
         };
@@ -1622,7 +1679,7 @@ impl eframe::App for Orb {
             orb: here(orb.at),
             cursor: here(self.cursor.at),
             speed: orb.speed / k,
-            orb_r: self.round + breath * self.round / 36.0 - out * 3.0,
+            orb_r: self.round + breath * self.round / ROUND.0 - out * 3.0,
             out,
             tap: self.tap,
             ring: self.ring.map(|(r, _)| r / k),
@@ -1637,11 +1694,14 @@ impl eframe::App for Orb {
                 pose.cursor = NOWHERE;
             }
             self.liquid.draw(&p, ui.max_rect(), &self.mood, pose);
-            paint::orbits(&p, &self.mood, pose);
+            let is_dot = self.round < ROUND.0 * 0.5;
+            if self.look.animated && !is_dot {
+                paint::orbits(&p, &self.mood, pose);
+            }
             if let Some(n) = self.guide.as_ref().and_then(Guide::loading) {
                 paint::progress(&p, &self.mood, pose, n as f32 / 100.0);
             }
-            if !far {
+            if !(far || is_dot && away < 1.0) {
                 paint::cursor(&p, &self.mood, pose, seconds);
             }
             self.orb_ui(ui, pose.orb);

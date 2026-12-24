@@ -97,8 +97,8 @@ impl Default for Mood {
 }
 
 impl Mood {
-    /// `calm`: the user asked the system for less motion.
-    pub fn step(&mut self, state: State, loud: f32, dt: f32, calm: bool) {
+    /// `pace`: 1 as designed, 0 still.
+    pub fn step(&mut self, state: State, loud: f32, dt: f32, pace: f32) {
         let to = look_of(state);
         let near = |rate: f32| 1.0 - (-dt * rate).exp();
         let (e, slow) = (near(5.0), near(4.0));
@@ -117,7 +117,6 @@ impl Mood {
         self.spread += (to.spread - self.spread) * slow;
         self.rings += (to.rings - self.rings) * slow;
         self.level += (loud - self.level) * near(if loud > self.level { 22.0 } else { 8.0 });
-        let pace = if calm { 0.15 } else { 1.0 };
         self.time += f64::from(dt * self.flow * pace);
         self.turned += f64::from(dt * self.spin * pace);
         self.leaned += dt * if state == State::Thinking { 0.61 } else { 0.06 } * pace;

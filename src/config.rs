@@ -40,6 +40,7 @@ pub struct Config {
     pub live: bool,
     /// Read answers aloud.
     pub speak: bool,
+    pub look: Look,
     /// The folder it writes what it learned to.
     skills: Option<PathBuf>,
     /// The user's own notes, such as an Obsidian vault. Only read.
@@ -54,6 +55,16 @@ pub struct Config {
     pub mic: Option<String>,
     /// Held to talk to the orb, and the Windows number of its key.
     pub hotkey: (String, i32),
+}
+
+/// How the orb looks.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Look {
+    /// 1 is the usual size.
+    pub size: f32,
+    pub animated: bool,
+    /// Only a dot while there is nothing to do.
+    pub shrinks: bool,
 }
 
 /// AIs that work without a settings file once their app or key is there.
@@ -154,6 +165,9 @@ fn parse(text: &str) -> Result<Config, String> {
         "front",
         "live",
         "speak",
+        "size",
+        "animation",
+        "shrink",
         "speech",
         "languages",
         "instructions",
@@ -205,10 +219,23 @@ fn parse(text: &str) -> Result<Config, String> {
         },
     };
     let on = |key: &str| match &v[key] {
-        Value::Null => Ok(key != "speak"),
+        Value::Null => Ok(!["speak", "shrink"].contains(&key)),
         f => f.as_bool().ok_or(format!("{key:?} must be true or false")),
     };
     let (front, live, speak) = (on("front")?, on("live")?, on("speak")?);
+    let look = Look {
+        size: match &v["size"] {
+            Value::Null => 1.0,
+            s => match s.as_str() {
+                Some("small") => 0.65,
+                Some("medium") => 1.0,
+                Some("large") => 1.5,
+                _ => return Err("\"size\" must be \"small\", \"medium\" or \"large\"".into()),
+            },
+        },
+        animated: on("animation")?,
+        shrinks: on("shrink")?,
+    };
     let speech = match &v["speech"] {
         Value::Null => None,
         s => match read_agent(s).map_err(|e| format!("\"speech\": {e}"))? {
@@ -258,6 +285,7 @@ fn parse(text: &str) -> Result<Config, String> {
         front,
         live,
         speak,
+        look,
         speech,
         local_speech,
         instructions: instructions.into(),
@@ -630,6 +658,8 @@ mod tests {
             r#"{"front":"no"}"#,
             r#"{"live":1}"#,
             r#"{"speak":1}"#,
+            r#"{"size":2}"#,
+            r#"{"shrink":"yes"}"#,
             r#"{"mode":true}"#,
             r#"{"speech":{"run":["x"]}}"#,
             r#"{"speech":{"url":"http://x"}}"#,
