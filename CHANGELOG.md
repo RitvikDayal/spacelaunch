@@ -6,7 +6,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 **New**
 - The first time it starts, the orb shows you around: it checks your microphone, asks which AI should do the thinking and when to ask you first, and lets you try it in Notepad. See it again with "Show me how it works" in the orb's menu.
-- "Start with Windows", at the end of that tour and in the settings under Voice.
+- Start with Windows: tick it at the end of that tour, or in the settings under Permissions.
 
 **Better**
 - Typing where the keyboard already is, such as in Notepad, no longer asks first. Web pages still ask.
