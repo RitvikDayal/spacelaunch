@@ -13,7 +13,8 @@ SpaceLaunch 0.5.0 shows new users around, can listen hands-free, and looks the w
 - Start with Windows: tick it at the end of that tour, or in the settings under Permissions.
 - Ask for something while the orb still works, and it waits its turn, up to five requests. Each runs in the window you were in when you said it. Esc twice, or a request that fails, drops what waits.
 - Choose how the orb looks, in the settings under Orb: small, medium or large, with or without movement, and whether it shrinks to a small dot while idle.
-- Hands-free, in the settings under Voice: press the shortcut once to start listening and again to stop, or say "stop listening". It takes everything said near it as a request, so it is off by default.
+- Hands-free, in the settings under Voice: press the shortcut once to start listening and again to stop, or say "stop listening". It takes everything said near it as a request, so it is off by default. A "yes" to a question still takes a click, and a blue orb or a blue dot at its side shows that the microphone is open.
+- "No AI for now": the orb then does only what needs no AI, unless you name one, as in "use codex to ...".
 
 **Better**
 - The orb's words are plain white on a dark, slightly see-through panel, without the outline that made them hard to read.
