@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SpaceLaunch: your AI sees one app, not your screen</title>
+<meta name="description" content="Hold the orb and talk. SpaceLaunch does the work in the one app you share, and asks before anything risky. Free and open source for Windows.">
+<link rel="canonical" href="https://ritvikdayal.github.io/spacelaunch/"><meta property="og:type" content="website"><meta property="og:title" content="SpaceLaunch"><meta property="og:description" content="Your AI sees one app. Not your screen. Free and open source for Windows."><meta property="og:url" content="https://ritvikdayal.github.io/spacelaunch/"><meta property="og:image" content="https://ritvikdayal.github.io/spacelaunch/social.png"><meta property="og:image:alt" content="A rocket with a blue glass orb in its nose stands behind the name SpaceLaunch"><meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#071a21"><link rel="icon" href="/spacelaunch/icon.png">
+  <script type="module" crossorigin src="/spacelaunch/assets/index-0re-5JDU.js"></script>
+  <link rel="modulepreload" crossorigin href="/spacelaunch/assets/modulepreload-polyfill-BnyTyFZV.js">
+  <link rel="stylesheet" crossorigin href="/spacelaunch/assets/index-BW7FhVBQ.css">
+</head>
+<body>
+<canvas id="gl" aria-hidden="true"></canvas><div class="scrim"></div>
+<a class="skip" href="#s1">Skip to the walkthrough</a>
+<nav class="top" aria-label="Main"><a href="https://github.com/RitvikDayal/spacelaunch">Code</a><a href="./changelog/">What is new</a><a href="#facts">Limits</a><a href="#get">Get it</a></nav>
+<main>
+<header class="stage hero" data-p="0"><div class="pane">
+  <h1>SpaceLaunch</h1>
+  <p class="tag">Your AI sees one app. Not your screen.</p>
+  <div class="go"><p>Hold a glass orb on your Windows desktop and say what you need. It does the job in the app you share, and asks before anything risky.</p>
+  <p class="acts"><button class="main" id="ignite"><i></i><span>Hold to start the engines</span></button><a class="ghost" href="https://github.com/RitvikDayal/spacelaunch/releases/latest">Download for Windows</a></p>
+  <p class="hint">Or hold Space. Let go to lift off.</p></div>
+</div></header>
+
+<section class="stage" id="s1" data-p="1" aria-labelledby="t1"><div class="pane">
+  <h2 id="t1">One clear pane</h2>
+  <p>The AI sees the app you share and nothing else. You approve each app first. The rest of your desktop stays behind frosted glass.</p>
+  <p class="picks" id="apps"><button>Share Mail</button><button>Share Office supplies</button><button>Share Passwords</button></p>
+  <div class="answer"><p id="appline" aria-live="polite">Nothing is shared yet. Pick one.</p><p class="yn" id="appyn" hidden><button class="main small">Allow</button><button class="ghost small">No</button></p></div>
+</div></section>
+
+<section class="stage" id="s2" data-p="2" aria-labelledby="t2"><div class="pane">
+  <h2 id="t2">Hold and talk</h2>
+  <p>Hold the orb, or Ctrl and Space, and say what you want. “Open” and “scroll” happen at your first short pause. The microphone is open only while you hold. Your speech becomes text on your own computer, in English for now. Or click the orb and type.</p>
+  <p class="acts"><button class="main" id="talk"><i></i><span>Hold to talk</span></button></p>
+  <div class="answer"><p id="said" aria-live="polite">Try it here with the button or Space. This page does not use your microphone.</p></div>
+</div></section>
+
+<section class="stage" id="s3" data-p="3" aria-labelledby="t3"><div class="pane">
+  <h2 id="t3">The colour tells you</h2>
+  <p>One look at the orb says what it is doing. Press a key on the panel, or pick a state here.</p>
+  <p class="picks" id="cols"></p>
+  <div class="answer"><p id="colline" aria-live="polite"></p></div>
+</div></section>
+
+<section class="stage" id="s4" data-p="4" aria-labelledby="t4"><div class="pane">
+  <h2 id="t4">You keep flying</h2>
+  <p>It works with its own cursor, the pink one. Move your pointer: the white craft is yours, and it goes only where you take it. On Windows the shared app comes to the front when the AI starts. You can turn that off.</p>
+  <label class="field">Write something while it works<input id="note" autocomplete="off" placeholder="Your own words" maxlength="80"></label>
+</div></section>
+
+<section class="stage" id="s5" data-p="5" aria-labelledby="t5"><div class="pane">
+  <h2 id="t5">It asks before the risky part</h2>
+  <p>Before a button that may send, delete, pay, sign in or close, it waits for you. It goes by the button’s name. Type any name: this is the rule from the real program.</p>
+  <label class="field">Name on the button<input id="name" value="Place order" autocomplete="off" spellcheck="false" maxlength="40"></label>
+  <p class="picks" id="names"><button>Next page</button><button>Delete report</button><button>Zoom in</button><button>送信</button></p>
+  <div class="answer"><p id="verdict" aria-live="polite"></p><p class="yn" id="stageyn" hidden><button class="main small">Yes, press it</button><button class="ghost small">No</button></p></div>
+</div></section>
+
+<section class="stage" id="s6" data-p="6" aria-labelledby="t6"><div class="pane">
+  <h2 id="t6">Esc twice stops it</h2>
+  <p>At any moment, in the middle of anything. Press Esc two times and the engines go out. On a phone, tap the key twice.</p>
+  <p class="acts"><button class="key" id="esc">Esc</button><button class="ghost" id="resume" hidden>Start again</button></p>
+  <div class="answer"><p id="escline" aria-live="polite">Engines running.</p></div>
+</div></section>
+
+<section class="stage" id="s7" data-p="7" aria-labelledby="t7"><div class="pane">
+  <h2 id="t7">It keeps a flight log</h2>
+  <p>When a job works, it writes the steps to a plain file on your computer, one file for each app. Next time it starts from those steps. You can read, change or delete the file. It can also look things up in a notes folder you choose, without writing there.</p>
+  <p class="picks" id="runs"><button aria-pressed="true">First time</button><button aria-pressed="false">Next time</button></p>
+  <div class="answer"><p id="runline" aria-live="polite">It has to find its way. The steps that worked go into the file.</p></div>
+</div></section>
+
+<section class="stage" id="s8" data-p="8" aria-labelledby="t8"><div class="pane">
+  <h2 id="t8">Choose who answers</h2>
+  <p>Say the name and the job: <q>Use <b id="who">Claude</b> to order the paper.</q></p>
+  <p class="picks" id="ais"></p>
+  <div class="answer"><p id="how" aria-live="polite"></p></div>
+</div></section>
+
+<section class="facts" id="facts" data-p="9" aria-labelledby="t9"><div class="screen"><div class="in half">
+  <h2 id="t9">Before you take the controls</h2>
+  <dl class="modes">
+    <div><dt>Ask</dt><dd>The normal mode. It asks before it sees an app and before anything risky.</dd></div>
+    <div><dt>Dry run</dt><dd>It looks and tells you what it would do. It touches nothing.</dd></div>
+    <div><dt>No ask</dt><dd>It asks almost nothing, so it can send, buy and delete on its own. Use it only where a mistake costs nothing.</dd></div>
+  </dl></div>
+  <div class="in half cols"><div><h3>What to know first</h3>
+    <p>This is not a guarantee. It goes by names, mostly in English, so a harmless-looking button can still do harm. Do not leave it alone with anything you cannot undo.</p>
+    <p>Pictures of the shared app go to the AI you chose, and that AI may keep them. Password managers can never be shared, and password fields are never read or typed into.</p></div>
+  <div><h3>What it cannot do</h3>
+    <p>It cannot use apps running as administrator or Windows Terminal. Linux is experimental. There is no Mac version.</p>
+    <h3>One conversation at a time</h3>
+    <p>The app stays shared while you talk, so you can ask for the next thing. After ten quiet minutes the talk and the sharing end.</p></div></div></div>
+  <div class="screen"><div class="in cols">
+  <div><h3>Set it up</h3>
+  <ol><li>Download it and unpack it.</li><li>In that folder, run <code>.\spacelaunch orb</code></li><li>Hold the orb and talk. The first time, it downloads a speech model of about 660 MB.</li></ol>
+  <p>The download is not signed, so Windows may warn you.</p></div>
+  <div><h3>Already in Claude Code?</h3>
+  <p>Its own computer use <a href="https://code.claude.com/docs/en/computer-use">needs a Mac</a> in the terminal. This works on Windows. PATH is where you unpacked the program.</p>
+  <p class="cmd"><code id="cmd">claude mcp add --scope user spacelaunch -- PATH</code><button class="ghost small" id="copy">Copy</button></p></div>
+  </div></div>
+</section>
+
+<section class="stage orbit" id="get" data-p="10" aria-labelledby="t10"><div class="pane">
+  <h2 id="t10">Ready when you are</h2>
+  <p class="acts"><a class="main" href="https://github.com/RitvikDayal/spacelaunch/releases/latest">Download for Windows</a><a class="ghost" href="https://github.com/RitvikDayal/spacelaunch">Read the code</a><a class="ghost" href="./changelog/">What is new</a></p>
+  <footer><p>Free and open source, MIT. No account, and nothing is sent to the makers. Built with parts of <a href="https://github.com/walidboulanouar/freefall">Freefall</a>. Not affiliated with NASA, Anthropic, OpenAI or any AI named here.</p></footer>
+</div></section>
+</main>
+<div class="bar" role="group" aria-label="Walkthrough"><span id="count"></span><button id="back" class="ghost small">Back</button><button id="next" class="main small">Next</button></div>
+</body></html>
