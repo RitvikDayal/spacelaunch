@@ -4,6 +4,10 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**Changed**
+- The rule against typing a command that starts another AI agent with its checks off now covers any agent, not one by name. Starting an agent with its checks on no longer asks first.
+- Linux: the stop file and saved screen permissions moved to `~/.spacelaunch`. On Wayland you may be asked for screen permission once more.
+
 ## 0.5.2 (2026-12-25)
 
 SpaceLaunch works properly with a DeepSeek key.

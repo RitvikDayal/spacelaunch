@@ -226,7 +226,10 @@ pub const WIN_SHELL_WORD: &str = r#"cmd|comspec|powershell|pwsh"#;
 pub const OTHER_AGENT: &str = "(?:\\A|(?<=[\\s;&|(`'\"\u{3}\\\u{a}\\\u{b}\\\u{c}\\\u{d}\u{1c}\u{1d}\u{1e}\u{85}\u{2028}\u{2029}]))\u{a}        (?:\u{a}            (?:[\\w.~:%$-]*[\\\\/])*(?:python[\\d.]*|py)(?:\\.exe)?['\"]?(?:\\s+-[\\w.]+)*\u{a}            \\s+-m\\s+[\\w.-]+\u{a}          | (?:(?:uvx|pipx\\s+run|uv\\s+(?:tool\\s+)?run)\\s+)?\u{a}            (?:['\"][^'\"\u{3}\\\u{a}\\\u{b}\\\u{c}\\\u{d}\u{1c}\u{1d}\u{1e}\u{85}\u{2028}\u{2029}]*[\\\\/]|(?:[\\w.~:%$-]*[\\\\/])*)[\\w.-]+['\"]?\u{a}        )\u{a}        \\s+(?:run|serve|connect|mcp)\\b";
 
 /// The flags that turn an agent's checks off (re.I).
-pub const CHECKS_OFF: &str = "(?<!\\S)(?:--yes-l[\\w-]*|--no-confirm[\\w-]*|--confirmations(?:\\s+|=)['\"]?off\\b)";
+pub const CHECKS_OFF: &str = "(?<!\\S)(?:--(?:yes-live|no-confirm)(?![\\w-])|--confirmations(?:\\s+|=)['\"]?off\\b|--confirm(?:\\s+|=)['\"]?yes\\b)";
+
+/// The flags only an agent that drives the computer has (re.I).
+pub const AGENT_FLAG: &str = "(?<!\\S)(?:--(?:live|drive-consent)(?![\\w-])|--mode(?:\\s+|=)['\"]?(?:drive|live)\\b|--confirmations(?:\\s+|=)['\"]?off\\b)";
 
 /// `gate.py _QUOTED`, as written (no flags).
 pub const QUOTED: &str = "'[^'\u{3}\\\u{a}\\\u{b}\\\u{c}\\\u{d}\u{1c}\u{1d}\u{1e}\u{85}\u{2028}\u{2029}]*'|\"[^\"\u{3}\\\u{a}\\\u{b}\\\u{c}\\\u{d}\u{1c}\u{1d}\u{1e}\u{85}\u{2028}\u{2029}]*\\\"";

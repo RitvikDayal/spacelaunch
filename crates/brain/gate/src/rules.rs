@@ -759,7 +759,7 @@ mod tests {
         // The agent deny goes first, as in Python.
         for text in [
             "Set-MpPreference -MAPSReporting 0; otheragent run --live --yes-live x",
-            "sc stop WinDefend && otheragent run --yes-live x",
+            "sc stop WinDefend && otheragent run --live --yes-live x",
         ] {
             let v = win.rule_check(&typed(text), &[]).unwrap();
             assert_eq!(

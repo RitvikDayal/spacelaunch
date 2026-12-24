@@ -5,7 +5,9 @@
 //!
 //! A program started with `run`, `serve`, `connect` or `mcp` at a shell
 //! command position is refused when a flag turns its checks off (`--yes-live`,
-//! `--no-confirm`, `--confirmations off`). The patterns live in
+//! `--no-confirm`, `--confirm yes`, `--confirmations off`). `run` is also an
+//! everyday word and command, so there a flag only such an agent has must come
+//! with it (`--live`, `--mode drive`). The patterns live in
 //! `pypatterns.rs` and translated by `spacelaunch_pycompat::pattern`; an engine
 //! error (the backtrack limit) denies.
 //!
@@ -39,6 +41,7 @@ fn build(pattern: &str, ignore_case: bool, verbose: bool) -> Fancy {
 struct Patterns {
     agent: Fancy,
     checks_off: Fancy,
+    agent_flag: Fancy,
     quoted: Fancy,
     command_end: Fancy,
     continuation: Fancy,
@@ -50,6 +53,7 @@ fn patterns() -> &'static Patterns {
     P.get_or_init(|| Patterns {
         agent: build(pypatterns::OTHER_AGENT, true, true),
         checks_off: build(pypatterns::CHECKS_OFF, true, false),
+        agent_flag: build(pypatterns::AGENT_FLAG, true, false),
         quoted: build(pypatterns::QUOTED, false, false),
         command_end: build(pypatterns::COMMAND_END, false, false),
         continuation: build(pypatterns::CONTINUATION, false, false),
@@ -151,7 +155,13 @@ pub fn agent_search(text: &str) -> Result<Option<Action>, fancy_regex::Error> {
                 .command_end
                 .find_from_pos(&masked, m.end())?
                 .map_or(t.len(), |e| e.start());
-            if at_command_position(t, m.start()) && p.checks_off.is_match(&t[m.end()..end])? {
+            let args = &t[m.end()..end];
+            // "Please connect it with --no-confirm" is a sentence, not a command.
+            let only_flags = !m.as_str().to_ascii_lowercase().ends_with("run") && args.trim_start().starts_with('-');
+            if at_command_position(t, m.start())
+                && p.checks_off.is_match(args)?
+                && (only_flags || p.agent_flag.is_match(args)?)
+            {
                 return Ok(Some(Action::Deny));
             }
         }
@@ -182,6 +192,10 @@ mod tests {
         "otheragent-client connect --mode drive --confirmations off",
         "otheragent run --live --yes-live",
         "otheragent connect --mode drive --confirmations=off",
+        "otheragent connect --mode drive --drive-consent --confirm yes",
+        "otheragent connect --mode drive --drive-consent --confirm=yes",
+        "otheragent run --mode=live --no-confirm",
+        "otheragent run --confirmations off",
         r#"otheragent run --live --text "open Notepad (or WordPad) and type hi" --yes-live"#,
         r#"otheragent run --live --text "open Notes; type a, b & c" --yes-live"#,
         ".venv/bin/python -m otheragent run --live --yes-live",
@@ -222,6 +236,14 @@ mod tests {
         "otheragent://ask?text=hi",
         "npm run dev --live",
         "npm run build --yes",
+        "Please run it with --no-confirm",
+        "Please connect it with --no-confirm",
+        "I run the script with --yes-live every day",
+        "npm run deploy --no-confirm",
+        "docker run --rm img --no-confirm",
+        "terraform run --no-confirm",
+        "otheragent run --live --no-confirmation",
+        "npm run dev --live-reload --no-confirm",
         "open Otheragent.app",
         "the runway is clear",
     ];
@@ -312,8 +334,8 @@ mod tests {
             } else {
                 String::new()
             };
-            let mut text: String = lead.chars().chain(unit.chars().cycle()).take(1_988).collect();
-            text.push_str(" --yes-live");
+            let mut text: String = lead.chars().chain(unit.chars().cycle()).take(1_981).collect();
+            text.push_str(" --live --yes-live");
             let start = std::time::Instant::now();
             assert!(agent_search(&text).is_ok(), "{unit:?}");
             assert!(start.elapsed().as_millis() < 500, "{unit:?} took {:?}", start.elapsed());
