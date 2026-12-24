@@ -165,6 +165,13 @@ fn early(line: &str, before: &mut String) -> Option<String> {
     answer
 }
 
+/// Whether an AI failed because its service is down or its quota used up, so
+/// that another one could do better. Not for a wrong key or a bad request.
+pub fn is_down(why: &str) -> bool {
+    const SIGNS: &str = r"(?i)\b(429|50[0234]|529)\b|(usage|rate|session|weekly|spending) limit|hit your limit|too many requests|quota|overloaded|timed? ?out|connection (refused|reset|failed)|unable to connect|cannot reach|econn";
+    regex::Regex::new(SIGNS).is_ok_and(|r| r.is_match(why))
+}
+
 /// The answer in one line of output, when it holds one.
 fn result(line: &str) -> Option<Result<String, String>> {
     let m: Value = serde_json::from_str(line).ok()?;
@@ -278,5 +285,26 @@ mod tests {
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(size(), after, "still running");
         std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn knows_an_outage_from_a_mistake() {
+        for why in [
+            "the model server said 429: slow down",
+            "API Error: 529 overloaded_error",
+            "You've hit your usage limit, resets 3pm",
+            "codex: ECONNREFUSED: Unable to connect",
+            "cannot reach the model at http://127.0.0.1:1/v1: refused",
+        ] {
+            assert!(is_down(why), "{why}");
+        }
+        for why in [
+            "the model server said 400: no such model",
+            "Sign in to codex first: open it once in a terminal",
+            "stopped after 40 steps",
+            "I closed codex: it used a tool of its own, ls.",
+        ] {
+            assert!(!is_down(why), "{why}");
+        }
     }
 }

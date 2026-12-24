@@ -28,6 +28,8 @@ pub enum Agent {
 
 pub struct Config {
     default: String,
+    /// The AI that steps in when the default one is down or used up.
+    backup: Option<String>,
     agents: Vec<(String, Value)>,
     pub always_ask: Vec<String>,
     pub never_apps: Vec<String>,
@@ -144,6 +146,7 @@ fn parse(text: &str) -> Result<Config, String> {
     let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
     let known_keys = [
         "default",
+        "backup",
         "agents",
         "always_ask",
         "never_apps",
@@ -184,6 +187,13 @@ fn parse(text: &str) -> Result<Config, String> {
     };
     if !agents.iter().any(|(n, _)| *n == default) {
         return Err(format!("\"default\" names {default:?}, which is not an agent"));
+    }
+    let backup = match &v["backup"] {
+        Value::Null => None,
+        b => Some(b.as_str().ok_or("\"backup\" must be text")?.to_lowercase()),
+    };
+    if let Some(b) = backup.as_ref().filter(|b| !agents.iter().any(|(n, _)| n == *b)) {
+        return Err(format!("\"backup\" names {b:?}, which is not an agent"));
     }
     let mode = match &v["mode"] {
         Value::Null => Consent::Ask,
@@ -254,6 +264,7 @@ fn parse(text: &str) -> Result<Config, String> {
         mic,
         hotkey: (hotkey.into(), key),
         default,
+        backup,
         agents,
         always_ask: words(&v["always_ask"], "always_ask")?,
         never_apps: words(&v["never_apps"], "never_apps")?,
@@ -351,6 +362,13 @@ impl Config {
     /// "use qwen-local" means qwen-local even when there is also a qwen.
     pub fn pick(&self, request: &str) -> Result<(&str, Agent), String> {
         self.agent(self.named(request)?.unwrap_or(&self.default))
+    }
+
+    /// The AI for a request that `failed` could not do. Not when the user named
+    /// one: another one would then see their screen without their word.
+    pub fn backup(&self, request: &str, failed: &str) -> Option<&str> {
+        let named = self.named(request).map_or(true, |n| n.is_some());
+        self.backup.as_deref().filter(|b| !named && *b != failed)
     }
 
     /// The agent the request names.
@@ -607,6 +625,8 @@ mod tests {
             r#"{"agents":{"a":{"run":["x"],"key":"sk-1"}}}"#,
             r#"{"default":5}"#,
             r#"{"mode":"yolo"}"#,
+            r#"{"backup":"nobody"}"#,
+            r#"{"backup":1}"#,
             r#"{"front":"no"}"#,
             r#"{"live":1}"#,
             r#"{"speak":1}"#,
@@ -633,5 +653,14 @@ mod tests {
                 .unwrap_err()
                 .contains("dash")
         );
+    }
+
+    #[test]
+    fn a_backup_steps_in_only_for_the_default() {
+        let c = parse(r#"{"backup":"Gemini"}"#).unwrap();
+        assert_eq!(c.backup("open the mail", "claude"), Some("gemini"));
+        assert_eq!(c.backup("open the mail", "gemini"), None);
+        assert_eq!(c.backup("use grok to open the mail", "grok"), None);
+        assert_eq!(parse("{}").unwrap().backup("open the mail", "claude"), None);
     }
 }
