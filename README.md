@@ -249,3 +249,5 @@ Of the services in Settings only OpenAI was used with a real key. Behind the orb
 `cargo test` runs on a fake desktop: it never touches your screen. Changes need `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and a test that fails without them.
 
 MIT, see `LICENSE` and `NOTICE`. Not affiliated with OpenAI, Anthropic or any AI named here.
+
+[![As seen on Open Source Alternatives](https://www.opensourcealternatives.to/badge-osa.svg)](https://www.opensourcealternatives.to)
