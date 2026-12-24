@@ -89,6 +89,16 @@ impl Spring {
     }
 }
 
+/// Whether a press on the orb moves it. After a short pause it listens already, so
+/// for a moment a clear move still counts; later the user speaks and the hand drifts.
+fn is_drag(moved: f32, held: Duration, listens: bool) -> bool {
+    if listens {
+        moved > 16.0 && held < Duration::from_secs(1)
+    } else {
+        moved > 6.0
+    }
+}
+
 /// One spoken request at a time, from the press to its words.
 #[derive(Default)]
 struct Talk {
@@ -1402,9 +1412,10 @@ impl Orb {
     /// Let the orb follow the mouse. Windows' own way to drag a window keeps
     /// every later click when the button is up before it starts.
     fn grab(&mut self, ctx: &Context) {
-        let corner = ctx.input(|i| i.viewport().inner_rect).map(|r| r.min.to_vec2());
-        match desk::pointer().zip(corner) {
-            Some((at, corner)) => self.held_at = Some(Vec2::from(at) - corner * ctx.pixels_per_point()),
+        // Where it was pressed, or it would trail behind a quick hand.
+        let at = ctx.input(|i| i.pointer.press_origin());
+        match desk::pointer().and(at) {
+            Some(at) => self.held_at = Some(at.to_vec2() * ctx.pixels_per_point()),
             None => ctx.send_viewport_cmd(ViewportCommand::StartDrag),
         }
     }
@@ -1434,12 +1445,18 @@ impl Orb {
         self.flipped &= down;
         let moved = ui.input(|i| {
             let way = i.pointer.press_origin().zip(i.pointer.latest_pos());
-            way.is_some_and(|(a, b)| a.distance(b) > 6.0)
+            way.map_or(0.0, |(a, b)| a.distance(b))
         });
         match (self.pressed, down) {
             (None, true) if ui.input(|i| i.pointer.primary_pressed()) => self.pressed = Some(Instant::now()),
-            (Some(_), true) if moved && !self.talk.on && desk::button_down() => {
+            (Some(t), true) if is_drag(moved, t.elapsed(), self.talk.on) && desk::button_down() => {
                 self.pressed = None;
+                if self.talk.stop() {
+                    self.voice.cancel();
+                    if self.questions.is_empty() {
+                        self.show(if self.working() { State::Thinking } else { State::Idle }, "");
+                    }
+                }
                 self.grab(ui.ctx());
             }
             (Some(t), true) if t.elapsed() > HOLD && !self.talk.on && !self.flipped => self.hold(),
@@ -1897,6 +1914,11 @@ mod tests {
 
     #[test]
     fn a_stopped_take_never_comes_back() {
+        let ms = Duration::from_millis;
+        assert!(is_drag(7.0, ms(100), false) && is_drag(40.0, ms(300), true));
+        assert!(!is_drag(10.0, ms(300), true), "a hand that is not quite still");
+        assert!(!is_drag(200.0, ms(3000), true), "in the middle of a sentence");
+
         let mut t = Talk::default();
         let first = t.start().unwrap();
         assert_eq!(t.start(), None);

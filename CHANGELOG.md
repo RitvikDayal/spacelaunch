@@ -4,6 +4,10 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**Fixed**
+- Dragging the orb after a short pause moves it. It used to start listening instead.
+- The AI no longer opens the Save window for something made on a website unless you ask, and closes windows it opened on the way.
+
 ## 0.5.1 (2026-12-24)
 
 Teach SpaceLaunch a task once, and the next time it runs without an AI.
