@@ -479,12 +479,13 @@ pub fn talk(
     mut output: impl Write,
     images: bool,
     model: &Model,
+    instructions: &str,
     mut session: Session,
 ) -> Result<(), String> {
     session.thousandths = model.thousandths;
     let images = Cell::new(images);
     let mut chat = chat(model, &images)?;
-    let mut messages = vec![json!({ "role": "system", "content": computer_use() })];
+    let mut messages = vec![json!({ "role": "system", "content": computer_use(instructions) })];
     let mut asked = false;
     for line in input.lines() {
         let line = line.map_err(|e| e.to_string())?;

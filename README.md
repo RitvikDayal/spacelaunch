@@ -61,7 +61,7 @@ Hold the orb or **Ctrl+Space**, say what you want, and let go. A short click ope
 
 **It learns, whichever AI does the work.** SpaceLaunch keeps the steps that worked for a request, with what you said as a blank: "search for tides" becomes "search for ...". The next time, the AI gets them as a hint. When the same steps have worked twice, they are saved in a small text file per app that you can read and change, and from then on the task runs without an AI. If it stops working, the AI takes over, and its new way replaces the old one once it has worked twice. On a website it does not know by name, this starts once there is a file for that site; the AI can write the first one. Requests with "this" or "again", places on the screen, and text the AI made up are not kept. When it is stuck it asks you how you do it, and remembers the answer.
 
-**Your voice** is turned into text on this computer by NVIDIA's [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) model (CC BY 4.0), English only. The first time, it downloads about 660 MB and checks it. It takes about 800 MB of memory while you talk, and lets go of it after five minutes. The microphone is open only while you hold. With `speech` in the settings, the audio goes to the service you name instead.
+**Your voice** is turned into text on this computer by NVIDIA's [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) model (CC BY 4.0). It knows English; `"languages": "european"` in the settings picks the version for 25 European languages, such as French, German, Italian, Polish, Portuguese and Spanish, which hears by itself which one you speak. Commands that need no AI, such as "scroll down", are English only. The first time, it downloads about 660 MB and checks it. It takes about 800 MB of memory while you talk, and lets go of it after five minutes. The microphone is open only while you hold. With `speech` in the settings, the audio goes to the service you name instead.
 
 **What Claude costs.** The orb starts your own Claude Code, signed in as you left it. If `ANTHROPIC_API_KEY` is set, Claude Code bills that key and not your plan. Check that your plan's terms allow this use.
 
@@ -141,6 +141,8 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
   "live": true,
   "hotkey": "Ctrl+Space",
   "mic": "realtek",
+  "languages": "english",
+  "instructions": "Call me Sam. Use Outlook for mail.",
   "speech": { "url": "https://api.openai.com/v1", "model": "MODEL", "key_env": "OPENAI_API_KEY" },
   "skills": "C:/Users/me/notes/app-skills",
   "notes": "C:/Users/me/notes"
@@ -150,6 +152,8 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
 - `default`: the AI the orb uses, and the one started when you name none.
 - `hotkey`: held to talk. `mic`: part of a microphone's name; without it, the system's default.
 - `speech`: an online speech service. Leave it out to keep your voice on this computer.
+- `languages`: `english`, or `european` for 25 languages. For any other language, use `speech`.
+- `instructions`: what you want every AI to know or do. They go to Claude and to models you use by key or on this computer; other AI apps have a file of their own for this.
 - `skills`: the folder for what it learned; without it, a `skills` folder beside the settings. What has worked only once is in `practice.json` beside the settings.
 - `notes`: a folder of your own notes the AI may search, for example an Obsidian vault. Without it, it has none.
 - `always_ask`: controls whose name contains one of these always need your yes.

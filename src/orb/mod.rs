@@ -4,7 +4,7 @@
 mod brain;
 mod desk;
 pub mod paint;
-mod voice;
+pub mod voice;
 
 use std::collections::VecDeque;
 use std::process::Command;
@@ -257,9 +257,10 @@ pub fn run(config: &Config) -> Result<(), String> {
     if let Some(s) = &mut speech {
         s.key = keys::get(&s.url).or(s.key.take());
     }
+    let local = config.local_speech;
     let (mic, live, hotkey) = (config.mic.clone(), config.live, config.hotkey.clone());
     let start = move |cc: &eframe::CreationContext| {
-        Ok(Box::new(Orb::new(cc, speech, mic, live, hotkey)?) as Box<dyn eframe::App>)
+        Ok(Box::new(Orb::new(cc, speech, local, mic, live, hotkey)?) as Box<dyn eframe::App>)
     };
     eframe::run_native(TITLE, options, Box::new(start)).map_err(|e| e.to_string())
 }
@@ -284,6 +285,7 @@ impl Orb {
     fn new(
         cc: &eframe::CreationContext,
         speech: Option<Model>,
+        local: &'static voice::Speech,
         mic: Option<String>,
         live: bool,
         (hotkey, key): (String, i32),
@@ -322,7 +324,7 @@ impl Orb {
             answer: String::new(),
             news,
             questions: VecDeque::new(),
-            voice: Voice::start(speech, mic, live, move || wake.request_repaint()),
+            voice: Voice::start(speech, local, mic, live, move || wake.request_repaint()),
             talk: Talk::default(),
             key,
             by_key: false,
@@ -490,7 +492,7 @@ impl Orb {
         if self.brain.as_ref().is_some_and(|b| b.name == name) {
             return Ok(true);
         }
-        let Some(program) = config::assistant(name, &agent)? else {
+        let Some(program) = config::assistant(name, &agent, &settings.instructions)? else {
             return Ok(false);
         };
         self.brain = None;

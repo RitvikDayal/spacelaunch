@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::agent::Model;
 use crate::hand::Consent;
 use crate::keys;
+use crate::orb::voice;
 use crate::skills::{Memory, computer_use};
 
 pub enum Agent {
@@ -36,6 +37,10 @@ pub struct Config {
     notes: Option<PathBuf>,
     /// A speech service; None is the model on this computer.
     pub speech: Option<Model>,
+    /// The model on this computer that turns speech into text.
+    pub local_speech: &'static voice::Speech,
+    /// What the user wants every AI to know or do.
+    pub instructions: String,
     /// Part of the microphone's name; None is the system's default.
     pub mic: Option<String>,
     /// Held to talk to the orb, and the Windows number of its key.
@@ -137,6 +142,8 @@ fn parse(text: &str) -> Result<Config, String> {
         "front",
         "live",
         "speech",
+        "languages",
+        "instructions",
         "mic",
         "skills",
         "notes",
@@ -189,6 +196,18 @@ fn parse(text: &str) -> Result<Config, String> {
             Agent::App(_) => return Err("\"speech\" needs \"url\" and \"model\"".into()),
         },
     };
+    let local_speech = match &v["languages"] {
+        Value::Null => &voice::ENGLISH,
+        l => match l.as_str() {
+            Some("english") => &voice::ENGLISH,
+            Some("european") => &voice::EUROPEAN,
+            _ => return Err("\"languages\" must be \"english\" or \"european\"".into()),
+        },
+    };
+    let instructions = match &v["instructions"] {
+        Value::Null => "",
+        i => i.as_str().ok_or("\"instructions\" must be text")?,
+    };
     let mic = match &v["mic"] {
         Value::Null => None,
         m => Some(
@@ -219,6 +238,8 @@ fn parse(text: &str) -> Result<Config, String> {
         front,
         live,
         speech,
+        local_speech,
+        instructions: instructions.into(),
         mic,
         hotkey: (hotkey.into(), key),
         default,
@@ -397,7 +418,7 @@ pub fn open_window(request: &str) -> Result<(), String> {
 
 /// The program that answers the orb for this agent, or None when that AI only
 /// has a terminal app.
-pub fn assistant(name: &str, agent: &Agent) -> Result<Option<Command>, String> {
+pub fn assistant(name: &str, agent: &Agent, instructions: &str) -> Result<Option<Command>, String> {
     let mut c = match agent {
         Agent::Model { .. } => {
             let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
@@ -419,7 +440,7 @@ pub fn assistant(name: &str, agent: &Agent) -> Result<Option<Command>, String> {
             c.args(claude_options()?)
                 .args(["--strict-mcp-config", "--tools=", "--setting-sources="]);
             c.arg("--no-session-persistence")
-                .arg(format!("--system-prompt={}", computer_use()));
+                .arg(format!("--system-prompt={}", computer_use(instructions)));
             c
         }
     };
@@ -518,6 +539,13 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_languages_and_instructions() {
+        let c = parse(r#"{"languages":"european","instructions":"Call me Sam."}"#).unwrap();
+        assert!(std::ptr::eq(c.local_speech, &voice::EUROPEAN) && c.instructions == "Call me Sam.");
+        assert!(std::ptr::eq(parse("{}").unwrap().local_speech, &voice::ENGLISH));
+    }
+
+    #[test]
     fn knows_the_number_of_the_hotkey() {
         for (h, n) in [
             ("Ctrl+Space", 0x20),
@@ -564,6 +592,8 @@ mod tests {
             r#"{"mic":""}"#,
             r#"{"notes":"relative/folder"}"#,
             r#"{"hotkey":"banana"}"#,
+            r#"{"languages":"klingon"}"#,
+            r#"{"instructions":["a"]}"#,
             r#"{"hotkey":"Ctrl+Home"}"#,
             r#"{"agents":{"a":{"url":"http://x","model":"m","key_env":5}}}"#,
             "[]",
