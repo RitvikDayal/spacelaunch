@@ -1373,7 +1373,7 @@ impl Orb {
             }
             if twice {
                 // A mouse button that is still down starts nothing any more.
-                self.pressed = None;
+                (self.flipped, self.flipped_to) = (true, None);
             }
             if twice && (self.working() || self.talk.on || self.talk.reading || !self.questions.is_empty()) {
                 self.stop();
