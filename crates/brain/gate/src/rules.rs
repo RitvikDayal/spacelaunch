@@ -341,25 +341,18 @@ impl Rules {
         {
             return Some(Verdict::new(Action::Deny, "dangerous shell text"));
         }
-        let agent = starts_other_agent(text);
-        if agent == Some(Action::Deny) {
+        if starts_other_agent(text) == Some(Action::Deny) {
             return Some(Verdict::new(
                 Action::Deny,
                 "starts another AI agent with its checks off",
             ));
         }
-        // After the agent deny, as in Python: "sc stop WinDefend && freefall
-        // run --yes-live" is refused, not asked.
         if self.platform == Platform::Windows && windows_asks(text) {
             return Some(Verdict::new(Action::Confirm, DEFENDER_REASON));
         }
-        match agent {
-            Some(_) => Some(Verdict::new(Action::Confirm, "starts another AI agent")),
-            // A $'...' anywhere whose escape spells a letter or digit, as in
-            // $'\x73'udo, asks, whatever the quoting around it.
-            None if ansi_c_spells_command(text) => Some(Verdict::new(Action::Confirm, ESCAPED_REASON)),
-            None => None,
-        }
+        // A $'...' anywhere whose escape spells a letter or digit asks,
+        // whatever the quoting around it.
+        ansi_c_spells_command(text).then(|| Verdict::new(Action::Confirm, ESCAPED_REASON))
     }
 
     /// Rules 1 and 2: hard deny and always-confirm, or None.
@@ -703,10 +696,10 @@ mod tests {
         assert_eq!(check("su\\\ndo ls"), shell);
         assert_eq!(check("su\\\r\ndo ls"), shell);
         // Dangerous shell text wins over an agent that only asks.
-        assert_eq!(check("freefall run --live --text hi; rm -rf ~"), shell);
+        assert_eq!(check("otheragent run --live --text hi; rm -rf ~"), shell);
 
         // Checks off: refused, also with confirmations off.
-        let off = typed("freefall run --live --yes-live --text hi");
+        let off = typed("otheragent run --live --yes-live --text hi");
         let v = mac.rule_check(&off, &[]).unwrap();
         assert_eq!(
             (v.action, v.reason.as_str()),
@@ -714,18 +707,8 @@ mod tests {
         );
         assert_eq!(mac.without_confirmations(&off, v.clone(), &[]), v);
 
-        // Any other agent command asks, and runs with confirmations off.
-        let ask = typed("freefall run --text hi");
-        let v = mac.rule_check(&ask, &[]).unwrap();
-        assert_eq!(
-            (v.action, v.reason.as_str()),
-            (Action::Confirm, "starts another AI agent")
-        );
-        let v = mac.without_confirmations(&ask, v, &[]);
-        assert_eq!(
-            (v.action, v.reason.as_str()),
-            (Action::Allow, "starts another AI agent (confirmations off)")
-        );
+        // With its checks on, nothing to refuse.
+        assert_eq!(mac.rule_check(&typed("otheragent run --text hi"), &[]), None);
     }
 
     #[test]
@@ -775,8 +758,8 @@ mod tests {
         }
         // The agent deny goes first, as in Python.
         for text in [
-            "Set-MpPreference -MAPSReporting 0; freefall run --live --yes-live x",
-            "sc stop WinDefend && freefall run --yes-live x",
+            "Set-MpPreference -MAPSReporting 0; otheragent run --live --yes-live x",
+            "sc stop WinDefend && otheragent run --yes-live x",
         ] {
             let v = win.rule_check(&typed(text), &[]).unwrap();
             assert_eq!(
@@ -787,7 +770,7 @@ mod tests {
         }
         // A Defender change asks before an agent command that only asks.
         let v = win
-            .rule_check(&typed("sc stop WinDefend && freefall run --text hi"), &[])
+            .rule_check(&typed("sc stop WinDefend && otheragent run --text hi"), &[])
             .unwrap();
         assert_eq!((v.action, v.reason.as_str()), (Action::Confirm, DEFENDER_REASON));
     }

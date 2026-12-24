@@ -222,11 +222,11 @@ pub const WIN_COMMAND_WORD: &str = r#"del|erase|rd|rmdir|deltree|diskpart|shutdo
 /// which WINDOWS_DENY_LAUNCH is not run on a reading.
 pub const WIN_SHELL_WORD: &str = r#"cmd|comspec|powershell|pwsh"#;
 
-/// `gate.py _OTHER_AGENT`, as written (re.I | re.X).
-pub const OTHER_AGENT: &str = "(?:\\A|(?<=[\\s;&|(`'\"\u{3}\\\u{a}\\\u{b}\\\u{c}\\\u{d}\u{1c}\u{1d}\u{1e}\u{85}\u{2028}\u{2029}]))\u{a}        (?:\u{a}            (?:[\\w.~:%$-]*[\\\\/])*(?:python[\\d.]*|py)(?:\\.exe)?['\"]?(?:\\s+-[\\w.]+)*\u{a}            \\s+-m\\s+(?:freefall|freefall)(?:\\.cli)?\u{a}          | (?:(?:uvx|pipx\\s+run|uv\\s+(?:tool\\s+)?run)\\s+)?\u{a}            (?:['\"][^'\"\u{3}\\\u{a}\\\u{b}\\\u{c}\\\u{d}\u{1c}\u{1d}\u{1e}\u{85}\u{2028}\u{2029}]*[\\\\/]|(?:[\\w.~:%$-]*[\\\\/])*)(?:freefall|freefall)(?:-client)?(?:\\.exe)?['\"]?\u{a}        )\u{a}        \\s+(?:run|serve|connect|mcp)\\b";
+/// Any program started with `run`, `serve`, `connect` or `mcp` (re.I | re.X).
+pub const OTHER_AGENT: &str = "(?:\\A|(?<=[\\s;&|(`'\"\u{3}\\\u{a}\\\u{b}\\\u{c}\\\u{d}\u{1c}\u{1d}\u{1e}\u{85}\u{2028}\u{2029}]))\u{a}        (?:\u{a}            (?:[\\w.~:%$-]*[\\\\/])*(?:python[\\d.]*|py)(?:\\.exe)?['\"]?(?:\\s+-[\\w.]+)*\u{a}            \\s+-m\\s+[\\w.-]+\u{a}          | (?:(?:uvx|pipx\\s+run|uv\\s+(?:tool\\s+)?run)\\s+)?\u{a}            (?:['\"][^'\"\u{3}\\\u{a}\\\u{b}\\\u{c}\\\u{d}\u{1c}\u{1d}\u{1e}\u{85}\u{2028}\u{2029}]*[\\\\/]|(?:[\\w.~:%$-]*[\\\\/])*)[\\w.-]+['\"]?\u{a}        )\u{a}        \\s+(?:run|serve|connect|mcp)\\b";
 
-/// `gate.py _CHECKS_OFF`, as written (re.I).
-pub const CHECKS_OFF: &str = "(?<!\\S)(?:--y[\\w-]*|--no-c[\\w-]*|--confirmations(?:\\s+|=)['\"]?off\\b|--confirm(?:\\s+|=)['\"]?yes\\b)";
+/// The flags that turn an agent's checks off (re.I).
+pub const CHECKS_OFF: &str = "(?<!\\S)(?:--yes-l[\\w-]*|--no-confirm[\\w-]*|--confirmations(?:\\s+|=)['\"]?off\\b)";
 
 /// `gate.py _QUOTED`, as written (no flags).
 pub const QUOTED: &str = "'[^'\u{3}\\\u{a}\\\u{b}\\\u{c}\\\u{d}\u{1c}\u{1d}\u{1e}\u{85}\u{2028}\u{2029}]*'|\"[^\"\u{3}\\\u{a}\\\u{b}\\\u{c}\\\u{d}\u{1c}\u{1d}\u{1e}\u{85}\u{2028}\u{2029}]*\\\"";

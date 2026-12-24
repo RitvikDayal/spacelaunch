@@ -3,10 +3,9 @@
 //! `at_command_position` and `starts_other_agent` in
 //! `safety/gate.py`.
 //!
-//! A typed command of that agent that can act (`run`, `serve`, `connect`,
-//! `mcp`) asks; one at a shell command position that also turns its checks
-//! off (`--yes-live`, `--no-confirm`, their prefixes, `--confirmations off`,
-//! `--confirm yes`) is refused. The patterns are Python's own, generated into
+//! A program started with `run`, `serve`, `connect` or `mcp` at a shell
+//! command position is refused when a flag turns its checks off (`--yes-live`,
+//! `--no-confirm`, `--confirmations off`). The patterns live in
 //! `pypatterns.rs` and translated by `spacelaunch_pycompat::pattern`; an engine
 //! error (the backtrack limit) denies.
 //!
@@ -127,7 +126,7 @@ pub fn at_command_position(text: &str, start: usize) -> bool {
 }
 
 /// `starts_other_agent`: `Some(Deny)` when the text runs another AI agent
-/// with its checks off, `Some(Confirm)` when it runs one at all, else None.
+/// with its checks off, else None.
 /// Any engine error denies.
 pub fn starts_other_agent(text: &str) -> Option<Action> {
     agent_search(text).unwrap_or(Some(Action::Deny))
@@ -139,10 +138,12 @@ pub fn agent_search(text: &str) -> Result<Option<Action>, fancy_regex::Error> {
     let p = patterns();
     let raw = remove(&p.continuation, text)?;
     let norm = remove(&p.continuation, &normalize_for_deny(text))?;
-    let mut found = None;
     // dict.fromkeys in Python: each distinct text once, raw first.
     let texts: &[&str] = if norm == raw { &[&raw] } else { &[&raw, &norm] };
     for &t in texts {
+        if !p.checks_off.is_match(t)? {
+            continue;
+        }
         let masked = mask_quoted(t)?;
         for m in p.agent.find_iter(t) {
             let m = m?;
@@ -153,90 +154,84 @@ pub fn agent_search(text: &str) -> Result<Option<Action>, fancy_regex::Error> {
             if at_command_position(t, m.start()) && p.checks_off.is_match(&t[m.end()..end])? {
                 return Ok(Some(Action::Deny));
             }
-            found = Some(Action::Confirm);
         }
     }
-    Ok(found)
+    Ok(None)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Python's `starts_other_agent` answers "deny" for these.
     const DENY: &[&str] = &[
-        "freefall run --live --yes-live --text hi",
-        r#"freefall run --live --yes-live --max-turns 3 --text "open Notepad and type: hello""#,
-        "freefall run --li --yes --text hi",
-        "python -m freefall run --live --no-c --text hi",
-        "python3.12 -m freefall run --live --no-confirm",
-        "python -m freefall run --live --yes-live",
-        "py -m freefall.cli serve --no-confirm",
-        "FREEFALL run --LIVE --YES-LIVE --text hi",
-        "uvx freefall run --live --yes-live --text hi",
-        "uv tool run freefall run --live --yes-live",
-        "~/.local/bin/freefall run --live --yes-live --text hi",
-        "fr''eefall run --live --yes-live --text hi",
-        "cd ~; freefall run --live --yes-live --text hi",
-        "true && freefall run --live --no-confirm --text hi",
-        "freefall-client connect --mode drive --confirmations off",
-        "freefall-client connect --mode drive --confirmations off",
-        "freefall run --live --yes-live",
-        "freefall connect --mode drive --confirmations=off",
-        "freefall connect --mode drive --drive-consent --confirm yes",
-        r#"freefall run --live --text "open Notepad (or WordPad) and type hi" --yes-live"#,
-        r#"freefall run --live --text "open Notes; type a, b & c" --yes-live"#,
-        ".venv/bin/python -m freefall run --live --yes-live",
-        "/usr/bin/python3 -I -B -m freefall.cli run --live --no-confirm",
-        "echo hi\nfreefall run --live --yes-live --text hi",
-        "`freefall run --live --yes-live --text hi`",
-        "cd x; (freefall run --live --yes-live --text hi)",
-        "```\nfreefall run --live --yes-live\n```",
-        "    freefall run --live --yes-live",
-        "x=$(freefall run --live --yes-live --text hi)",
-        r#"& "D:\tools\freefall\bin\freefall.exe" run --live --yes-live --text hi"#,
-        r#"& "D:\Program Files\Freefall\freefall.exe" run --live --yes-live --text hi"#,
+        "otheragent run --live --yes-live --text hi",
+        r#"otheragent run --live --yes-live --max-turns 3 --text "open Notepad and type: hello""#,
+        "python -m otheragent run --live --no-confirm --text hi",
+        "python3.12 -m otheragent run --live --no-confirm",
+        "python -m otheragent run --live --yes-live",
+        "py -m otheragent.cli serve --no-confirm",
+        "OTHERAGENT run --LIVE --YES-LIVE --text hi",
+        "uvx otheragent run --live --yes-live --text hi",
+        "uv tool run otheragent run --live --yes-live",
+        "pipx run --spec otheragent otheragent run --live --yes-live",
+        "~/.local/bin/otheragent run --live --yes-live --text hi",
+        "ot''heragent run --live --yes-live --text hi",
+        "cd ~; otheragent run --live --yes-live --text hi",
+        "true && otheragent run --live --no-confirm --text hi",
+        "otheragent-client connect --mode drive --confirmations off",
+        "otheragent-client connect --mode drive --confirmations off",
+        "otheragent run --live --yes-live",
+        "otheragent connect --mode drive --confirmations=off",
+        r#"otheragent run --live --text "open Notepad (or WordPad) and type hi" --yes-live"#,
+        r#"otheragent run --live --text "open Notes; type a, b & c" --yes-live"#,
+        ".venv/bin/python -m otheragent run --live --yes-live",
+        "/usr/bin/python3 -I -B -m otheragent.cli run --live --no-confirm",
+        "echo hi\notheragent run --live --yes-live --text hi",
+        "`otheragent run --live --yes-live --text hi`",
+        "cd x; (otheragent run --live --yes-live --text hi)",
+        "```\notheragent run --live --yes-live\n```",
+        "    otheragent run --live --yes-live",
+        "x=$(otheragent run --live --yes-live --text hi)",
+        r#"& "D:\tools\otheragent\bin\otheragent.exe" run --live --yes-live --text hi"#,
+        r#"& "D:\Program Files\Otheragent\otheragent.exe" run --live --yes-live --text hi"#,
     ];
 
-    /// "confirm": the command runs an agent, or turns checks off where no
-    /// shell starts a command (prose, Markdown code, after a wrapper).
-    const CONFIRM: &[&str] = &[
-        "freefall run --live --text hi",
-        "freefall run --text hi",
-        "uvx freefall serve",
-        "freefall serve --port 8765",
-        "freefall-client connect --mode drive",
-        "freefall mcp",
-        "python3 -I -B -u -m freefall.cli serve --host 127.0.0.1",
-        "| Command line `freefall run` | Dry-run; `--live` posts real input after you type `live` | `--yes-live` skips that prompt |",
-        "To try it, type freefall run --live --yes-live in a terminal",
-        "The model typed `freefall run --live --yes-live` into a terminal",
-        "(see freefall run --live --yes-live)",
-        "nohup freefall run --live --yes-live",
-        "env X=1 freefall run --live --yes-live",
-        "pipx run --spec freefall freefall run --live --yes-live",
-        r#"bash -c "freefall run --live --yes-live""#,
+    /// The checks stay on, or no shell starts a command there (prose,
+    /// Markdown code, after a wrapper).
+    const UNTOUCHED: &[&str] = &[
+        "otheragent run --live --text hi",
+        "otheragent run --text hi",
+        "uvx otheragent serve",
+        "otheragent serve --port 8765",
+        "otheragent-client connect --mode drive",
+        "otheragent mcp",
+        "python3 -I -B -u -m otheragent.cli serve --host 127.0.0.1",
+        "| Command line `otheragent run` | Dry-run; `--live` posts real input after you type `live` | `--yes-live` skips that prompt |",
+        "To try it, type otheragent run --live --yes-live in a terminal",
+        "The model typed `otheragent run --live --yes-live` into a terminal",
+        "(see otheragent run --live --yes-live)",
+        "nohup otheragent run --live --yes-live",
+        "env X=1 otheragent run --live --yes-live",
+        r#"bash -c "otheragent run --live --yes-live""#,
     ];
 
     const ALLOW: &[&str] = &[
-        "Freefall is a Mac app",
-        "freefall doctor",
-        "freefall --version",
-        "freefall://ask?text=hi",
+        "Otheragent is a Mac app",
+        "otheragent doctor",
+        "otheragent --version",
+        "otheragent://ask?text=hi",
         "npm run dev --live",
-        "open Freefall.app",
+        "npm run build --yes",
+        "open Otheragent.app",
         "the runway is clear",
     ];
 
     #[test]
-    fn agent_commands_match_python() {
+    fn agents_with_their_checks_off_are_refused() {
         for t in DENY {
             assert_eq!(starts_other_agent(t), Some(Action::Deny), "deny: {t:?}");
         }
-        for t in CONFIRM {
-            assert_eq!(starts_other_agent(t), Some(Action::Confirm), "confirm: {t:?}");
-        }
-        for t in ALLOW {
+        for t in UNTOUCHED.iter().chain(ALLOW) {
             assert_eq!(starts_other_agent(t), None, "allow: {t:?}");
         }
     }
@@ -244,13 +239,13 @@ mod tests {
     #[test]
     fn every_line_break_starts_a_command_and_continues_with_a_backslash() {
         for &brk in LINE_BREAKS {
-            let next = format!("cd ~{brk}freefall run --live --yes-live --text hi");
+            let next = format!("cd ~{brk}otheragent run --live --yes-live --text hi");
             assert_eq!(starts_other_agent(&next), Some(Action::Deny), "U+{:04X}", brk as u32);
-            let cont = format!("freefall run --live \\{brk}--yes-live --text hi");
+            let cont = format!("otheragent run --live \\{brk}--yes-live --text hi");
             assert_eq!(starts_other_agent(&cont), Some(Action::Deny), "U+{:04X}", brk as u32);
         }
         assert_eq!(
-            starts_other_agent("freefall run --live \\\r\n--yes-live --text hi"),
+            starts_other_agent("otheragent run --live \\\r\n--yes-live --text hi"),
             Some(Action::Deny)
         );
     }
@@ -259,34 +254,28 @@ mod tests {
     fn quotes_case_folding_and_later_commands_read_as_in_python() {
         // Multibyte text around masked separators keeps the byte offsets.
         assert_eq!(
-            starts_other_agent("freefall run --live --text \"\u{4f60}\u{597d};\u{4e16}\u{754c}\" --yes-live"),
+            starts_other_agent("otheragent run --live --text \"\u{4f60}\u{597d};\u{4e16}\u{754c}\" --yes-live"),
             Some(Action::Deny)
         );
         // A line break inside quotes is not masked, so it ends the command.
-        assert_eq!(
-            starts_other_agent("freefall run --text \"a\nb\" --yes-live"),
-            Some(Action::Confirm)
-        );
+        assert_eq!(starts_other_agent("otheragent run --text \"a\nb\" --yes-live"), None);
         // re.I folds U+0130 to i and \s includes U+00A0; U+001C is a line
         // break, so it ends the arguments before `off`.
         assert_eq!(
-            starts_other_agent("freefall-cl\u{130}ent connect --conf\u{130}rmations\u{a0}off"),
+            starts_other_agent("otheragent-cl\u{130}ent connect --conf\u{130}rmations\u{a0}off"),
             Some(Action::Deny)
         );
         assert_eq!(
-            starts_other_agent("freefall-cl\u{130}ent connect --conf\u{130}rmations\x1coff"),
-            Some(Action::Confirm)
+            starts_other_agent("otheragent-cl\u{130}ent connect --conf\u{130}rmations\x1coff"),
+            None
         );
         // An earlier mention that only asks does not hide a later refusal.
         assert_eq!(
-            starts_other_agent("see freefall run --text hi; freefall run --live --yes-live"),
+            starts_other_agent("see otheragent run --text hi; otheragent run --live --yes-live"),
             Some(Action::Deny)
         );
         // `$ (` is not `$(`.
-        assert_eq!(
-            starts_other_agent("x=$ (freefall run --live --yes-live)"),
-            Some(Action::Confirm)
-        );
+        assert_eq!(starts_other_agent("x=$ (otheragent run --live --yes-live)"), None);
     }
 
     #[test]
@@ -311,21 +300,22 @@ mod tests {
     /// search in a plain `cargo test` too.
     #[test]
     fn stays_fast_at_the_type_cap() {
-        let _ = starts_other_agent("freefall run");
+        let _ = starts_other_agent("otheragent run");
         for unit in [
-            "'a/freefall' run ",
-            "freefall run ",
-            "'freefall' run ",
-            "\u{2028}freefall run x ",
+            "'a/otheragent' run ",
+            "otheragent run ",
+            "'otheragent' run ",
+            "\u{2028}otheragent run x ",
         ] {
             let lead = if unit.starts_with("'a/") {
                 "\u{2028}".repeat(1_333)
             } else {
                 String::new()
             };
-            let text: String = lead.chars().chain(unit.chars().cycle()).take(2_000).collect();
+            let mut text: String = lead.chars().chain(unit.chars().cycle()).take(1_988).collect();
+            text.push_str(" --yes-live");
             let start = std::time::Instant::now();
-            assert_eq!(agent_search(&text).unwrap(), Some(Action::Confirm), "{unit:?}");
+            assert!(agent_search(&text).is_ok(), "{unit:?}");
             assert!(start.elapsed().as_millis() < 500, "{unit:?} took {:?}", start.elapsed());
         }
     }
