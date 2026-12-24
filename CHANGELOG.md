@@ -4,12 +4,17 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+## 0.5.0 (2026-12-24)
+
+SpaceLaunch 0.5.0 shows new users around, can listen hands-free, and looks the way you like it.
+
 **New**
 - The first time it starts, the orb shows you around: it checks your microphone, asks which AI should do the thinking and when to ask you first, and lets you try it in Notepad. See it again with "Show me how it works" in the orb's menu.
 - Start with Windows: tick it at the end of that tour, or in the settings under Permissions.
 - Ask for something while the orb still works, and it waits its turn, up to five requests. Each runs in the window you were in when you said it. Esc twice, or a request that fails, drops what waits.
 - Choose how the orb looks, in the settings under Orb: small, medium or large, with or without movement, and whether it shrinks to a small dot while idle.
-- Hands-free, in the settings under Voice: press the shortcut once to start listening and again to stop, or say "stop listening". It takes everything said near it as a request, so it is off by default.
+- Hands-free, in the settings under Voice: press the shortcut once to start listening and again to stop, or say "stop listening". It takes everything said near it as a request, so it is off by default. A "yes" to a question still takes a click, and a blue orb or a blue dot at its side shows that the microphone is open.
+- "No AI for now": the orb then does only what needs no AI, unless you name one, as in "use codex to ...".
 
 **Better**
 - The orb's words are plain white on a dark, slightly see-through panel, without the outline that made them hard to read.
@@ -17,6 +22,13 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 **Fixed**
 - Only one orb can be open at a time on Windows, also when a second copy of SpaceLaunch is started from another folder.
+
+**Good to know**
+- Windows 11, and Linux with X11 (it needs `libasound2`). There is no macOS version yet. The guide's practice, Start with Windows and the limit of one orb are for Windows.
+- Hands-free was tested with a pretend AI and typed words, not yet with real speech. In "Don't ask" mode it acts on whatever it hears, so choose "Ask" with it.
+- The first run was walked through on one Windows 11 computer. A blocked microphone was not tried.
+- An orb of version 0.4.0 or older that is still open is not always noticed. Close it before you update.
+- The program is not signed, so Windows may warn you the first time.
 
 ## 0.4.0 (2026-12-24)
 

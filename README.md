@@ -13,6 +13,8 @@ It works in four ways:
 
 SpaceLaunch never reads or reuses the sign-in of another app. With a plan, that AI's own app does the talking.
 
+What is new in each version: [CHANGELOG.md](CHANGELOG.md).
+
 ## Install
 
 **On Windows**, download `spacelaunch-setup-x64.exe` from [Releases](https://github.com/RitvikDayal/spacelaunch/releases/latest) and open it. It installs for you only, needs no administrator, and adds SpaceLaunch to the Start menu. It is not signed, so Windows may warn you the first time: "More info", then "Run anyway". The first time, the orb shows you around: it tries your microphone, asks which AI to use and when to ask you, and has you practise in Notepad. Uninstalling keeps your settings, saved keys and the speech model.
