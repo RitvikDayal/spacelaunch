@@ -4,6 +4,7 @@
 mod brain;
 mod desk;
 pub mod paint;
+mod speaker;
 pub mod voice;
 
 use std::collections::VecDeque;
@@ -174,6 +175,7 @@ struct Orb {
     news: Receiver<News>,
     questions: VecDeque<Question>,
     voice: Voice,
+    speaker: speaker::Speaker,
     talk: Talk,
     /// The number of the shortcut's key.
     key: i32,
@@ -325,6 +327,7 @@ impl Orb {
             news,
             questions: VecDeque::new(),
             voice: Voice::start(speech, local, mic, live, move || wake.request_repaint()),
+            speaker: speaker::Speaker::default(),
             talk: Talk::default(),
             key,
             by_key: false,
@@ -382,6 +385,7 @@ impl Orb {
     }
 
     fn hold(&mut self) {
+        self.speaker.hush();
         let half_typed = self.typing.as_ref().is_some_and(|t| !t.trim().is_empty());
         let question = self.questions.front().map(|q| (q.sent, q.since));
         if question.is_none() && (half_typed || self.busy()) {
@@ -455,6 +459,7 @@ impl Orb {
 
     /// False when it could not be handed over.
     fn submit(&mut self, request: &str) -> bool {
+        self.speaker.hush();
         crate::platform::let_others_show();
         if self.busy() {
             return false;
@@ -756,8 +761,13 @@ impl Orb {
                 Ok(a) => {
                     self.dock();
                     self.show(State::Done, shorten(&a));
+                    let settings = config::load();
+                    // Not over the user, who may be answering a question.
+                    if !self.talk.on && settings.as_ref().is_ok_and(|c| c.speak) {
+                        self.speaker.say(&a);
+                    }
                     if let Some(doing) = self.doing.take().filter(|_| !a.contains('?')) {
-                        let memory = config::load().map(|c| c.memory()).unwrap_or_default();
+                        let memory = settings.map(|c| c.memory()).unwrap_or_default();
                         self.practice.done(&memory, doing);
                     }
                     self.answer = a;
@@ -949,6 +959,9 @@ impl Orb {
         let down = desk::escape_down();
         if down && !self.escape.0 {
             let twice = self.escape.1.is_some_and(|t| t.elapsed() < Duration::from_secs(1));
+            if twice {
+                self.speaker.hush();
+            }
             if twice && (self.working() || self.talk.on || self.talk.reading || !self.questions.is_empty()) {
                 self.stop();
             }

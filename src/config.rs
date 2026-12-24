@@ -36,6 +36,8 @@ pub struct Config {
     pub front: bool,
     /// Start on a request while the user still speaks.
     pub live: bool,
+    /// Read answers aloud.
+    pub speak: bool,
     /// The folder it writes what it learned to.
     skills: Option<PathBuf>,
     /// The user's own notes, such as an Obsidian vault. Only read.
@@ -148,6 +150,7 @@ fn parse(text: &str) -> Result<Config, String> {
         "mode",
         "front",
         "live",
+        "speak",
         "speech",
         "languages",
         "instructions",
@@ -192,10 +195,10 @@ fn parse(text: &str) -> Result<Config, String> {
         },
     };
     let on = |key: &str| match &v[key] {
-        Value::Null => Ok(true),
+        Value::Null => Ok(key != "speak"),
         f => f.as_bool().ok_or(format!("{key:?} must be true or false")),
     };
-    let (front, live) = (on("front")?, on("live")?);
+    let (front, live, speak) = (on("front")?, on("live")?, on("speak")?);
     let speech = match &v["speech"] {
         Value::Null => None,
         s => match read_agent(s).map_err(|e| format!("\"speech\": {e}"))? {
@@ -244,6 +247,7 @@ fn parse(text: &str) -> Result<Config, String> {
         mode,
         front,
         live,
+        speak,
         speech,
         local_speech,
         instructions: instructions.into(),
@@ -605,6 +609,7 @@ mod tests {
             r#"{"mode":"yolo"}"#,
             r#"{"front":"no"}"#,
             r#"{"live":1}"#,
+            r#"{"speak":1}"#,
             r#"{"mode":true}"#,
             r#"{"speech":{"run":["x"]}}"#,
             r#"{"speech":{"url":"http://x"}}"#,

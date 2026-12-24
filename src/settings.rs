@@ -766,6 +766,16 @@ impl Window {
         if r.changed() {
             self.set("live", json!(live));
         }
+        #[cfg(windows)]
+        {
+            let mut speak = self.settings["speak"].as_bool().unwrap_or(false);
+            let r = line(ui, WIDE_LABEL, "Answers", |ui| {
+                ui.checkbox(&mut speak, "Read them aloud; speaking to the orb stops it")
+            });
+            if r.changed() {
+                self.set("speak", json!(speak));
+            }
+        }
         let is_speech = |m: &&String| m.contains("transcribe") || m.contains("whisper");
         let online: Vec<String> = self.rows[CHATGPT].models.iter().filter(is_speech).cloned().collect();
         let texts: Vec<String> = online.iter().map(|m| format!("OpenAI, {m}")).collect();
