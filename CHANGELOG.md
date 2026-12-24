@@ -12,6 +12,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 - Hands-free, in the settings under Voice: press the shortcut once to start listening and again to stop, or say "stop listening". It takes everything said near it as a request, so it is off by default.
 
 **Better**
+- The orb's words are plain white on a dark, slightly see-through panel, without the outline that made them hard to read.
 - Typing where the keyboard already is, such as in Notepad, no longer asks first. Web pages still ask.
 
 **Fixed**
