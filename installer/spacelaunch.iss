@@ -42,6 +42,10 @@ Source: "..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 Name: "{autoprograms}\SpaceLaunch"; Filename: "{app}\spacelaunch-orb.exe"; IconFilename: "{app}\spacelaunch.ico"
 
+[Registry]
+; The app itself sets this, in its first run or its settings.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "SpaceLaunch"; Flags: dontcreatekey uninsdeletevalue
+
 [Run]
 Filename: "{app}\spacelaunch-orb.exe"; Description: "Open SpaceLaunch"; Flags: nowait postinstall skipifsilent
 

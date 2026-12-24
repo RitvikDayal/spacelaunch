@@ -3,6 +3,7 @@
 
 mod brain;
 mod desk;
+mod guide;
 pub mod paint;
 mod speaker;
 pub mod voice;
@@ -29,12 +30,13 @@ use crate::link::{self, News, State};
 use crate::platform::{self, ASK_SECONDS};
 use crate::practice::{Doing, Practice};
 use brain::{Answer, Brain, Said};
+use guide::{Go, Guide, Step};
 use paint::{Liquid, Mood, NOWHERE, Pose};
 use voice::{Heard, Voice};
 
-const SIZE: Vec2 = vec2(430.0, 560.0);
+const SIZE: Vec2 = vec2(430.0, 585.0);
 /// From the orb's middle to the window's bottom, or to its top when the orb is high on the screen.
-const EDGE: f32 = 125.0;
+const EDGE: f32 = 150.0;
 const TEXT_WIDTH: f32 = 380.0;
 /// More text than this does not fit above the orb with its buttons.
 const TALLEST: f32 = 240.0;
@@ -52,6 +54,10 @@ const QUIET: Duration = Duration::from_secs(25);
 const LONGEST_ANSWER: usize = 400;
 /// How many things done without the AI it is told of.
 const KEPT: usize = 10;
+/// The take that only tries the microphone.
+const TRY: u64 = u64::MAX;
+/// The name of the font for titles.
+const STRONG: &str = "strong";
 const STILL_WORKING: &str = "Still working. Press Esc twice to stop it.";
 const CONTROLS: &str =
     "Controls in the app in front right now, for `act` by name; no `attach` or `look` is needed for these:";
@@ -231,6 +237,14 @@ struct Orb {
     below: bool,
     through: bool,
     last: Instant,
+    /// The first run, until it is done.
+    guide: Option<Guide>,
+    /// Of the window; the first run needs a larger one.
+    size: Vec2,
+    /// Where the window is on its way to, as the pixel of the orb's middle.
+    flight: Option<Vec2>,
+    /// The orb's radius.
+    round: f32,
 }
 
 fn window(title: &str, size: Vec2) -> ViewportBuilder {
@@ -252,7 +266,7 @@ pub fn run(config: &Config) -> Result<(), String> {
     }
     desk::drop_console();
     let options = eframe::NativeOptions {
-        viewport: window(TITLE, SIZE),
+        viewport: window(TITLE, if is_first_run() { guide::SIZE } else { SIZE }),
         vsync: false, // with two windows, each would wait for the screen
         centered: true,
         ..Default::default()
@@ -269,7 +283,12 @@ pub fn run(config: &Config) -> Result<(), String> {
     eframe::run_native(TITLE, options, Box::new(start)).map_err(|e| e.to_string())
 }
 
-pub use desk::{calm as is_calm, drop_console};
+/// Nothing was ever set up here.
+fn is_first_run() -> bool {
+    config::path().is_some_and(|p| !p.exists())
+}
+
+pub use desk::{calm as is_calm, drop_console, start_with_system, starts_with_system};
 pub use voice::microphones;
 
 /// The system's own font, when it is where Windows keeps it.
@@ -282,6 +301,13 @@ pub fn fonts(ctx: &Context) {
             .or_default()
             .insert(0, "system".into());
     }
+    // Without that file, the plain one stands in.
+    let mut strong = f.families[&FontFamily::Proportional].clone();
+    if let Ok(b) = std::fs::read(r"C:\Windows\Fonts\seguisb.ttf") {
+        f.font_data.insert(STRONG.into(), Arc::new(FontData::from_owned(b)));
+        strong.insert(0, STRONG.into());
+    }
+    f.families.insert(FontFamily::Name(STRONG.into()), strong);
     ctx.set_fonts(f);
 }
 
@@ -318,12 +344,16 @@ impl Orb {
             None => format!("Another program uses {hotkey}. Hold me and speak, or click me to type."),
         };
         let wake = ctx.clone();
+        let guide = is_first_run().then(|| Guide::new(speech.is_none().then_some(local)));
+        if guide.is_some() {
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+        }
         Ok(Orb {
             liquid: Liquid::new(cc.gl.as_ref().ok_or("no OpenGL")?)?,
             mood: Mood::default(),
             calm: desk::calm(),
             state: State::Idle,
-            text: hello,
+            text: if guide.is_some() { String::new() } else { hello },
             since: Instant::now(),
             answer: String::new(),
             news,
@@ -365,7 +395,118 @@ impl Orb {
             below: false,
             through: false,
             last: Instant::now(),
+            size: if guide.is_some() { guide::SIZE } else { SIZE },
+            guide,
+            flight: None,
+            round: 36.0,
         })
+    }
+
+    /// The first run shows a page, so the orb is not there for requests yet.
+    fn in_pages(&self) -> bool {
+        self.guide.as_ref().is_some_and(|g| g.step != Step::Practice)
+    }
+
+    fn open_settings(&mut self) {
+        platform::let_others_show();
+        let us = std::env::current_exe();
+        if let Err(e) = us.and_then(|us| Command::new(us).arg("settings").spawn()) {
+            self.show(State::Stopped, format!("Settings did not open: {e}"));
+        }
+    }
+
+    fn start_guide(&mut self) {
+        self.stop();
+        let speech = config::load().ok().filter(|c| c.speech.is_none());
+        self.guide = Some(Guide::new(speech.map(|c| c.local_speech)));
+        self.size = guide::SIZE;
+        self.ctx.send_viewport_cmd(ViewportCommand::InnerSize(self.size));
+        self.ctx.send_viewport_cmd(ViewportCommand::Focus);
+        self.show(State::Idle, "");
+        self.fly();
+    }
+
+    /// Move to where the orb belongs now.
+    fn fly(&mut self) {
+        let k = self.ctx.pixels_per_point();
+        let screen = self.orb.and_then(|o| desk::screen_at(o.at.into()));
+        self.flight = screen.map(|s| self.home(s, k));
+    }
+
+    /// Where the orb belongs on a screen: low in the middle, or over a page.
+    fn home(&self, [l, t, r, b]: [f32; 4], k: f32) -> Vec2 {
+        let y = if self.in_pages() {
+            t + ((b - t - guide::SIZE.y * k) / 2.0).max(0.0) + EDGE * k
+        } else {
+            b - 0.16 * (b - t)
+        };
+        vec2((l + r) / 2.0, y)
+    }
+
+    /// The user goes on in the first run.
+    fn go(&mut self, go: Go) {
+        let Some(g) = &mut self.guide else { return };
+        let to = match go {
+            Go::Unblock => {
+                if let Err(e) = platform::launch("ms-settings:privacy-microphone") {
+                    g.mic = Some(e);
+                }
+                return;
+            }
+            Go::To(step) => Some(step),
+            Go::End => None,
+        };
+        let before = g.step;
+        let settings = to == Some(Step::Permission) && g.needs_settings();
+        let done = if to.is_some() { g.save() } else { g.end() };
+        // What failed is said on the orb's own words, so the page has to go.
+        let failed = done.err();
+        match to {
+            Some(step) if failed.is_none() => g.turn(step),
+            _ => self.guide = None,
+        }
+        match before {
+            Step::Voice => self.voice.cancel(),
+            // Skipped while it was still at something.
+            Step::Practice => self.stop(),
+            _ => {}
+        }
+        self.show(State::Idle, "");
+        if let Some(e) = failed {
+            self.show(State::Stopped, e);
+            return self.fly();
+        }
+        match to {
+            Some(Step::Voice) => self.voice.try_out(TRY),
+            Some(Step::Practice) => {
+                if let Err(e) = open_notepad() {
+                    self.show(State::Stopped, e);
+                }
+            }
+            Some(_) if settings => self.open_settings(),
+            Some(_) => {}
+            None => self.show(State::Done, "I\u{2019}m here when you need me"),
+        }
+        if before == Step::Practice || to.is_none_or(|t| t == Step::Practice) {
+            self.fly();
+        }
+    }
+
+    /// One frame of the first run.
+    fn guide_on(&mut self, dt: f32) {
+        let level = self.voice.level();
+        let Some(g) = &mut self.guide else { return };
+        if g.hear(level, dt) {
+            // It may have failed, or be open and hear only silence.
+            g.mic = None;
+            self.voice.cancel();
+            self.voice.try_out(TRY);
+        }
+        let quiet = self.state == State::Idle && self.text.is_empty() && !self.talk.on;
+        if g.step == Step::Practice && quiet && g.cue().is_none() {
+            self.go(Go::To(Step::Ready));
+            self.ctx.send_viewport_cmd(ViewportCommand::Focus);
+        }
     }
 
     fn show(&mut self, state: State, text: impl Into<String>) {
@@ -389,6 +530,15 @@ impl Orb {
 
     fn hold(&mut self) {
         self.speaker.hush();
+        if self.in_pages() {
+            return;
+        }
+        if let Some(n) = self.guide.as_ref().and_then(Guide::loading) {
+            return self.show(
+                State::Stopped,
+                format!("Getting the speech model, only this once: {n}%"),
+            );
+        }
         let half_typed = self.typing.as_ref().is_some_and(|t| !t.trim().is_empty());
         let question = self.questions.front().map(|q| (q.sent, q.since));
         if question.is_none() && (half_typed || self.busy()) {
@@ -736,6 +886,12 @@ impl Orb {
             self.let_go();
         }
         while let Ok((take, h)) = self.voice.heard.try_recv() {
+            if take == TRY {
+                if let (Heard::Failed(e), Some(g)) = (h, &mut self.guide) {
+                    g.mic = Some(e);
+                }
+                continue;
+            }
             if take != self.talk.take {
                 continue;
             }
@@ -798,6 +954,9 @@ impl Orb {
                 Ok(a) => {
                     self.dock();
                     self.show(State::Done, shorten(&a));
+                    if let Some(g) = &mut self.guide {
+                        g.did();
+                    }
                     let settings = config::load();
                     // Not over the user, who may be answering a question.
                     if !self.talk.on && settings.as_ref().is_ok_and(|c| c.speak) {
@@ -888,7 +1047,8 @@ impl Orb {
                 }
                 self.peeked = None;
                 let state = if self.talk.on { State::Listening } else { State::Done };
-                self.show(state, shorten(&a));
+                let praise = self.guide.as_mut().and_then(Guide::did);
+                self.show(state, praise.map_or_else(|| shorten(&a), String::from));
                 self.answer = a;
             }
             Err(tried) if early => {
@@ -1017,6 +1177,9 @@ impl Orb {
     }
 
     fn mood_state(&self) -> State {
+        if let Some(s) = self.guide.as_ref().and_then(Guide::state) {
+            return s;
+        }
         if self.questions.is_empty() {
             self.state
         } else {
@@ -1025,6 +1188,9 @@ impl Orb {
     }
 
     fn toggle_typing(&mut self, ctx: &Context) {
+        if self.in_pages() {
+            return;
+        }
         self.typing = self.typing.is_none().then(String::new);
         self.peeked = None;
         if self.typing.is_some() {
@@ -1091,11 +1257,11 @@ impl Orb {
                 ui.close();
             }
             if ui.button("Settings").clicked() {
-                platform::let_others_show();
-                let us = std::env::current_exe();
-                if let Err(e) = us.and_then(|us| Command::new(us).arg("settings").spawn()) {
-                    self.show(State::Stopped, format!("Settings did not open: {e}"));
-                }
+                self.open_settings();
+                ui.close();
+            }
+            if self.guide.is_none() && ui.button("Show me how it works").clicked() {
+                self.start_guide();
                 ui.close();
             }
             if ui.button("Stop").clicked() {
@@ -1111,10 +1277,21 @@ impl Orb {
 
     /// The words next to the orb. Gives their place when something there can be clicked.
     fn words(&mut self, ui: &mut Ui, orb: Pos2) -> Option<Rect> {
+        if self.in_pages() {
+            let accent = self.mood.accent();
+            let (place, go) = self.guide.as_mut()?.page(ui, orb, accent);
+            if let Some(go) = go {
+                self.go(go);
+            }
+            return Some(place);
+        }
         let question = self.questions.front().map(|q| (q.text.clone(), q.since));
+        let free = self.state == State::Idle && self.text.is_empty() && self.typing.is_none() && question.is_none();
+        let cue = self.guide.as_ref().filter(|_| free).and_then(Guide::cue);
         let typing = self.typing.is_some() && question.is_none();
         let title = match self.mood_state() {
             _ if typing => "",
+            _ if cue.is_some() => cue.as_ref().map_or("", |c| c.0.as_str()),
             State::Idle | State::Done => "",
             State::Listening => "Listening",
             State::Thinking => "Thinking",
@@ -1124,8 +1301,12 @@ impl Orb {
             State::Stopped => "Stopped",
         };
         let body = question.as_ref().map_or(self.text.as_str(), |q| q.0.as_str());
-        let body = if typing { "" } else { body };
-        let answers = question.is_some() || typing;
+        let body = match &cue {
+            Some(c) => c.1,
+            None if typing => "",
+            None => body,
+        };
+        let answers = question.is_some() || typing || cue.is_some();
         if title.is_empty() && body.is_empty() && !answers {
             return None;
         }
@@ -1208,6 +1389,14 @@ impl Orb {
                     self.give_back();
                 }
             }
+        } else if cue.is_some() {
+            let skip = Button::new(egui::RichText::new("Skip practice").size(15.0).color(Color32::WHITE))
+                .fill(Color32::from_black_alpha(200))
+                .corner_radius(CornerRadius::same(17));
+            let place = Rect::from_center_size(pos2(orb.x, row), vec2(130.0, 34.0));
+            if ui.put(place, skip).clicked() {
+                self.go(Go::To(Step::Ready));
+            }
         } else if let Some(text) = &mut self.typing {
             let field = Rect::from_center_size(pos2(orb.x, row), vec2(340.0, 42.0));
             p.rect_filled(field, CornerRadius::same(21), Color32::from_black_alpha(225));
@@ -1235,6 +1424,8 @@ impl Orb {
 
     /// Step the springs; gives the window's corner, in pixels.
     fn move_on(&mut self, ctx: &Context, corner: Vec2, k: f32, dt: f32) -> Spring {
+        let size = self.size;
+        let middle = |below| middle(size, below);
         let go = |spot: Vec2, below: bool| {
             let to = (spot - middle(below) * k) / k;
             ctx.send_viewport_cmd(ViewportCommand::OuterPosition(to.to_pos2()));
@@ -1243,19 +1434,36 @@ impl Orb {
         let screen = desk::screen_at(place.into());
         let Some(mut orb) = self.orb else {
             // First frame: down to where the orb starts, low in the middle.
-            let spot = screen.map_or(place, |[l, t, r, b]| vec2((l + r) / 2.0, b - 0.16 * (b - t)));
+            let spot = screen.map_or(place, |s| self.home(s, k));
+            self.below = self.in_pages();
             go(spot, self.below);
             self.cursor = Spring::at(spot);
             return *self.orb.insert(Spring::at(spot));
         };
         orb.step(place, 170.0, 17.0, dt);
+        if let Some(to) = self.flight {
+            // The orb would leave its window if it had to catch up with it.
+            orb = Spring::at(place);
+            let left = to - place;
+            let next = if left.length() < 4.0 || self.calm {
+                self.flight = None;
+                to
+            } else {
+                place + left * (1.0 - (-dt * 7.0).exp())
+            };
+            self.below = self.in_pages();
+            go(next, self.below);
+        }
         self.orb = Some(orb);
         match self.goal {
             Some(g) => self.cursor.step(g, 95.0, 17.0, dt),
             None => self.cursor.step(orb.at, 150.0, 20.0, dt),
         }
         // High on the screen there is no room for words above the orb.
-        let resting = !ctx.input(|i| i.pointer.any_down()) && (orb.at - place).length() < 2.0;
+        let resting = self.flight.is_none()
+            && !self.in_pages()
+            && !ctx.input(|i| i.pointer.any_down())
+            && (orb.at - place).length() < 2.0;
         if resting && let Some([_, top, _, _]) = screen {
             let below = place.y - top < (SIZE.y - EDGE) * 0.6 * k;
             if below != self.below {
@@ -1300,8 +1508,24 @@ impl Orb {
 }
 
 /// The orb's place in its window.
-fn middle(below: bool) -> Vec2 {
-    vec2(SIZE.x / 2.0, if below { EDGE } else { SIZE.y - EDGE })
+fn middle(size: Vec2, below: bool) -> Vec2 {
+    vec2(size.x / 2.0, if below { EDGE } else { size.y - EDGE })
+}
+
+/// An empty text to practise in, never one of the user's own.
+fn open_notepad() -> Result<(), String> {
+    let text = std::env::temp_dir().join("SpaceLaunch practice.txt");
+    // Notepad asks about a file that changes while it is open.
+    if !text.exists() {
+        std::fs::write(&text, "").map_err(|e| e.to_string())?;
+    }
+    platform::let_others_show();
+    let editor = if cfg!(windows) { "notepad.exe" } else { "xdg-open" };
+    Command::new(editor)
+        .arg(text)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Open a text editor to practise: {editor} did not start ({e})"))
 }
 
 impl eframe::App for Orb {
@@ -1318,6 +1542,7 @@ impl eframe::App for Orb {
         self.last = Instant::now();
         self.catch_up();
         self.follow_mouse();
+        self.guide_on(dt);
         self.mood.step(self.mood_state(), self.voice.level(), dt, self.calm);
         self.tap *= (-dt * 7.0).exp();
 
@@ -1330,6 +1555,8 @@ impl eframe::App for Orb {
         let away = (self.cursor.at - orb.at).length() / k;
         let out = (away / 60.0).min(1.0);
         let seconds = ctx.input(|i| i.time) as f32;
+        let round = self.guide.as_ref().map_or(36.0, Guide::orb_size);
+        self.round += (round - self.round) * (1.0 - (-dt * 4.0).exp());
         let breath = match self.mood_state() {
             _ if self.calm => 0.0,
             State::Asking => (seconds * 4.2).sin() * 2.6,
@@ -1340,7 +1567,7 @@ impl eframe::App for Orb {
             orb: here(orb.at),
             cursor: here(self.cursor.at),
             speed: orb.speed / k,
-            orb_r: 36.0 + breath - out * 3.0,
+            orb_r: self.round + breath * self.round / 36.0 - out * 3.0,
             out,
             tap: self.tap,
             ring: self.ring.map(|(r, _)| r / k),
@@ -1356,11 +1583,14 @@ impl eframe::App for Orb {
             }
             self.liquid.draw(&p, ui.max_rect(), &self.mood, pose);
             paint::orbits(&p, &self.mood, pose);
+            if let Some(n) = self.guide.as_ref().and_then(Guide::loading) {
+                paint::progress(&p, &self.mood, pose, n as f32 / 100.0);
+            }
             if !far {
                 paint::cursor(&p, &self.mood, pose, seconds);
             }
             self.orb_ui(ui, pose.orb);
-            panel = self.words(ui, middle(self.below).to_pos2());
+            panel = self.words(ui, middle(self.size, self.below).to_pos2());
         });
         // Always open on Windows: a new window catches clicks for a moment, and
         // the action it flies to would find its target covered. Elsewhere it can
@@ -1376,7 +1606,8 @@ impl eframe::App for Orb {
         if let Some(at) = desk::pointer() {
             self.let_clicks_through(ctx, here(at.into()), pose.orb, panel);
         }
-        let still = self.state == State::Idle
+        let still = self.guide.is_none()
+            && self.state == State::Idle
             && self.text.is_empty()
             && away < 0.5
             && self.pressed.is_none()

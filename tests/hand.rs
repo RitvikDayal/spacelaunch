@@ -663,6 +663,27 @@ fn scrolling_does_not_depend_on_an_older_screen() {
 }
 
 #[test]
+fn typing_asks_unless_the_keyboard_is_in_a_text() {
+    for (role, value, focused, asks) in [
+        ("field", None, true, 0),
+        ("document", Some(""), true, 0),
+        ("field", None, false, 1),
+        // A web page: letters can be shortcuts there.
+        ("document", None, true, 1),
+        ("button", None, true, 1),
+    ] {
+        let mut r = rig(false);
+        {
+            let mut tree = r.fake.tree.borrow_mut();
+            let it = &mut tree[0].children[0];
+            (it.role, it.value, it.focused) = (role.into(), value.map(String::from), focused);
+        }
+        act(&mut r, &[r#"type "hi""#]).unwrap();
+        assert_eq!(r.asked.borrow().len(), asks, "{role} {value:?} {focused}");
+    }
+}
+
+#[test]
 fn a_key_after_a_fill_needs_the_keyboard_in_that_field() {
     for (focused, runs) in [(false, false), (true, true)] {
         let mut r = rig_mode(true, |_| (), Consent::NoAsk);
