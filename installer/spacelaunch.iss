@@ -32,9 +32,6 @@ RestartApplications=no
 OutputDir=..\target\installer
 OutputBaseFilename=spacelaunch-setup-x64
 
-[Tasks]
-Name: startup; Description: "Start SpaceLaunch when I sign in"; Flags: unchecked
-
 [Files]
 Source: "{#Bin}\spacelaunch.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Bin}\spacelaunch-orb.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -44,7 +41,6 @@ Source: "..\NOTICE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\SpaceLaunch"; Filename: "{app}\spacelaunch-orb.exe"; IconFilename: "{app}\spacelaunch.ico"
-Name: "{userstartup}\SpaceLaunch"; Filename: "{app}\spacelaunch-orb.exe"; IconFilename: "{app}\spacelaunch.ico"; Tasks: startup
 
 [Run]
 Filename: "{app}\spacelaunch-orb.exe"; Description: "Open SpaceLaunch"; Flags: nowait postinstall skipifsilent
