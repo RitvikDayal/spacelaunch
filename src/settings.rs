@@ -914,7 +914,7 @@ impl Window {
     }
 
     fn memory(&mut self, ui: &mut Ui) {
-        let how = "What it learned about your apps, whichever AI did it. When the same steps have worked twice, it does the task without an AI.";
+        let how = "What it learned about your apps, whichever AI did it. Say \"and remember how to do this\", or let the same steps work twice, and it does the task without an AI.";
         head(ui, "Memory", how);
         soft(ui, "Every AI should always know or do this:");
         let hint = "Call me Sam. Use Outlook for mail.";

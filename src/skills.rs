@@ -179,6 +179,29 @@ impl Memory {
         Ok(path)
     }
 
+    /// Take back a task that turned out wrong, when it still has just these steps.
+    /// The rest of the file stays, and so does the same task in another file.
+    pub fn forget(&self, app: &str, title: &str, task: &str, steps: &str) {
+        for name in self.apps().iter().filter(|n| is_about(n, app, title)) {
+            let Some(path) = self.skills.as_ref().map(|d| d.join(format!("{name}.md"))) else {
+                return;
+            };
+            let Ok(text) = fs::read_to_string(&path) else { continue };
+            let lines: Vec<&str> = text.lines().collect();
+            let Some(from) = heading(&lines, task) else { continue };
+            let next = lines[from + 1..].iter().position(|l| l.starts_with("## "));
+            let end = next.map_or(lines.len(), |n| from + 1 + n);
+            if lines[from + 1..end].join("\n").trim() != steps.trim() {
+                continue;
+            }
+            let left = [&lines[..from], &lines[end..]].concat().join("\n") + "\n";
+            let part = path.with_extension("md.part");
+            // It stays when it cannot be written; the AI still replaces it.
+            let _ = fs::write(&part, left).and_then(|()| fs::rename(&part, &path));
+            return;
+        }
+    }
+
     /// The user's notes that fit the words best, with the lines that do.
     pub fn search(&self, query: &str) -> Result<String, String> {
         let dir = self

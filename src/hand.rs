@@ -461,6 +461,11 @@ pub fn needs_no_look(raw: &str) -> bool {
     read(raw, Shown::Nothing, false, None).is_ok()
 }
 
+/// The name of the control a line uses.
+pub fn named(raw: &str) -> Option<String> {
+    by_name(raw).map(|(name, _)| name.to_string())
+}
+
 /// The text a line types.
 pub fn typed(raw: &str) -> Option<String> {
     match by_name(raw) {

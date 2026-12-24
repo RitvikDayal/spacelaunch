@@ -10,7 +10,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::agent::said_in;
-use crate::hand::{MAX_LINES, SAID_NO, STOPPED, Shown, needs_no_look};
+use crate::hand::{MAX_LINES, SAID_NO, STOPPED, Shown, named, needs_no_look};
 use crate::link;
 use crate::mcp::{Session, is_installed, open_exactly, visit};
 use crate::platform;
@@ -96,6 +96,61 @@ static MORE_THAN_A_NAME: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
+/// "..., and remember how to do this": the user teaches it. Only after an "and" or a
+/// pause, because "help Mom remember this" is something else.
+static TEACH: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"(?:^|([.!?]\s*|,?\s(?:and|then)\s+)|[,;]\s*(please\s)?)",
+        r"(?:(?:and|then|also|please|now|can you|could you|i want you to|make sure(?: that)? you|make sure to)\s+)*",
+        r"(?:remember|learn|memori[sz]e)\s+",
+        r"(?:(how to do (?:this|that|it))|how(?: (?:you did|i did) (?:this|that|it))?|this|that|it|(?:this|these|the|those) (?:task|steps?))",
+        r"(?:,?\s+(?:for )?(?:next time|later|the future|now|please|thanks|thank you|okay))*[.!?]*$"
+    ))
+});
+/// What follows can be what the user wants written or found.
+static WITH_WORDS: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"^(?:ask|dictate|email|find|look up|message|play|post|reply|say|search|send|tell|text|type|write)\b")
+});
+
+/// The request without "and remember how to do this", when it ends so.
+pub fn taught(said: &str) -> Option<&str> {
+    let said = said.trim();
+    let c = TEACH.captures(said)?;
+    let task = said[..c.get(0)?.start()].trim_end();
+    let is_sure = c.get(1).is_some() && c.get(3).is_some();
+    // "WhatsApp Sam, please remember this" is for Sam.
+    let is_message = c.get(2).is_some() || WITH_WORDS.is_match(&plain(task));
+    (is_sure || !is_message).then_some(task)
+}
+
+/// "The Last of Us": its small words are part of a name.
+fn is_title(words: &str) -> bool {
+    let small = [
+        "a", "an", "the", "of", "and", "in", "on", "to", "for", "at", "from", "with", "or",
+    ];
+    let is_big = |w: &str| w.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit());
+    let all: Vec<&str> = words.split_whitespace().collect();
+    all.len() > 1
+        && is_big(all[0])
+        && is_big(all[all.len() - 1])
+        && all.iter().all(|w| is_big(w) || small.contains(w))
+        && !words.contains([',', '.', ';', ':', '?', '!'])
+}
+static WHERE: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:in|on|with|from|at) (?:(?:a|an|the) )?"));
+static MORE_IS_SAID: LazyLock<Regex> = LazyLock::new(|| re(r"[.!?]\s|\bremember (?:how|this|that|it)\b"));
+static SHORT_FOR: LazyLock<Regex> = LazyLock::new(|| re(r"\b(mr|mrs|ms|dr|st|jr|vs)\."));
+
+/// Whether these are words to type, such as a title, and nothing else is asked.
+fn is_only_words(words: &str) -> bool {
+    let is_place = |at: &str| sites::find(at).is_some() || is_installed(at);
+    let is_name = || is_title(words) && !WHERE.find_iter(words).any(|m| is_place(&words[m.end()..]));
+    !words.is_empty()
+        && words.chars().count() <= 100
+        && !NOT_WORDS.is_match(words)
+        && !MORE_IS_SAID.is_match(&SHORT_FOR.replace_all(words, "$1"))
+        && (!MORE_THAN_A_NAME.is_match(words) || is_name())
+}
+
 /// Clear and harmless enough to do while the user is still speaking.
 pub fn is_clear(said: &str) -> bool {
     matches!(plan(said, ""), Some(Plan::Scroll(_) | Plan::Open(_)))
@@ -146,6 +201,10 @@ pub fn plan(request: &str, learned: &str) -> Option<Plan> {
     // The words to type stay as they were said.
     if let Some(c) = DICTATE.captures(request.trim()) {
         return Some(Plan::Type(c[1].into()));
+    }
+    // The AI has to save it.
+    if taught(request).is_some() {
+        return None;
     }
     let said = plain(request);
     if UNDO.is_match(&said) {
@@ -222,9 +281,17 @@ fn task(said: &str, learned: &str) -> Option<Vec<String>> {
     ways.iter().all(|w| *w == ways[0]).then(|| ways[0].clone())
 }
 
-/// The name of a learned task this asks for.
-pub fn known(said: &str, learned: &str) -> Option<String> {
-    tasks(said, learned).next().map(|(heading, _)| heading.into())
+/// The name and the steps of a learned task this asks for.
+pub fn known(said: &str, learned: &str) -> Option<(String, String)> {
+    let (heading, _) = tasks(said, learned).next()?;
+    let section = learned.split("\n## ").skip(1).find(|s| {
+        s.split_once('\n').is_some_and(|(h, steps)| {
+            let steps = steps.split(ABOUT).next().unwrap_or_default();
+            h.trim() == heading && lines_for(said, heading, steps).is_some()
+        })
+    })?;
+    let steps = section.split_once('\n')?.1.split(ABOUT).next()?;
+    Some((heading.into(), steps.trim().into()))
 }
 
 fn tasks<'a>(said: &'a str, learned: &'a str) -> impl Iterator<Item = (&'a str, Vec<String>)> {
@@ -241,6 +308,7 @@ fn bare(s: &str) -> String {
     let small = |w: &&str| !["a", "an", "the", "this", "my"].contains(w);
     s.to_lowercase()
         .split_whitespace()
+        .map(|w| w.trim_matches([',', '.', ';', '!']))
         .filter(small)
         .collect::<Vec<_>>()
         .join(" ")
@@ -273,16 +341,23 @@ pub fn lines_for(said: &str, heading: &str, steps: &str) -> Option<Vec<String>> 
     };
     let verb = |s: &str| SEARCH.replace(s, "search for").to_lowercase();
     let said = SEARCH.replace(said, "search for");
-    let starts = heading
+    let around = |h: &str| match BLANK.find(h) {
+        Some(m) if m.start() > 0 => Some((verb(&h[..m.start()]), h[m.end()..].to_lowercase())),
+        _ => Some((verb(&TASK.captures(h)?[1]) + " ", String::new())),
+    };
+    let lower = said.to_lowercase();
+    // Places in one are places in the other only then.
+    if lower.len() != said.len() {
+        return None;
+    }
+    let (start, end) = heading
         .split(" / ")
-        .filter_map(|h| Some(verb(&TASK.captures(h)?[1]) + " "));
-    let start = starts.into_iter().find(|s| said.to_lowercase().starts_with(s))?;
-    let words = said
-        .get(start.len()..)
-        .filter(|_| said.to_lowercase().starts_with(&start))?
-        .trim();
-    if words.is_empty() || words.chars().count() > 100 || MORE_THAN_A_NAME.is_match(words) || NOT_WORDS.is_match(words)
-    {
+        .filter_map(around)
+        // After "text ... to Sam" there is more than one way to read a request.
+        .filter(|(start, end)| end.is_empty() || start.starts_with("search for "))
+        .find(|(start, end)| lower.starts_with(start) && lower[start.len()..].ends_with(end))?;
+    let words = said.get(start.len()..said.len().checked_sub(end.len())?)?.trim();
+    if !is_only_words(words) {
         return None;
     }
     // The lines hold their text in quotes, the way JSON does.
@@ -295,6 +370,15 @@ pub fn lines_for(said: &str, heading: &str, steps: &str) -> Option<Vec<String>> 
 pub const PEEK: &str = "\u{1}controls";
 /// More names than this cost the AI more time to read than a look.
 const MOST_NAMES: usize = 6000;
+
+/// Apps that show the buttons of one tab at a time.
+const RIBBON: [&str; 3] = ["EXCEL", "WINWORD", "POWERPNT"];
+
+/// Steps learned on the Home tab, when another tab is open now.
+fn from_home(lines: &[String], count: impl Fn(&str) -> usize) -> Option<Vec<String>> {
+    let is_hidden = count(&named(lines.first()?)?) == 0;
+    (is_hidden && count("Home") == 1).then(|| [&["press \"Home\"".to_string()], lines].concat())
+}
 
 struct Runner {
     session: Session,
@@ -381,7 +465,9 @@ impl Runner {
     fn act(&mut self, app: &str, lines: &[String], answer: String) -> Result<String, String> {
         // Only names are used, so nothing depends on an older screen.
         let hand = self.session.attach(app)?;
-        let done = hand.act(lines, Shown::Nothing);
+        let ribbon = RIBBON.iter().any(|r| app.eq_ignore_ascii_case(r)) && hand.look().is_ok();
+        let from_home = ribbon.then(|| from_home(lines, |n| hand.count(n))).flatten();
+        let done = hand.act(from_home.as_deref().unwrap_or(lines), Shown::Nothing);
         let did = std::mem::take(&mut hand.did);
         if !did.is_empty() {
             link::did(app, &did);
@@ -493,6 +579,55 @@ mod tests {
     }
 
     #[test]
+    fn goes_home_only_when_the_first_button_is_hidden() {
+        let sort = ["press \"Sort\"".to_string(), "press Return".into()];
+        let on = |shown: &'static [&str]| move |n: &str| shown.iter().filter(|s| **s == n).count();
+        let went = from_home(&sort, on(&["Home", "Data"])).unwrap();
+        assert_eq!(went, ["press \"Home\"", "press \"Sort\"", "press Return"]);
+        assert_eq!(from_home(&sort, on(&["Home", "Sort"])), None);
+        assert_eq!(from_home(&sort, on(&["Data"])), None);
+        assert_eq!(from_home(&["press ctrl+b".into()], on(&["Home"])), None);
+    }
+
+    #[test]
+    fn hears_when_it_is_taught() {
+        for (said, task) in [
+            ("biggest sale first, and remember how to do this", "biggest sale first"),
+            ("Sort by price. Remember this.", "Sort by price"),
+            ("sort by price and can you remember this", "sort by price"),
+            ("sort by price and I want you to remember this", "sort by price"),
+            (
+                "sort by price, make sure you remember how to do that next time, thanks.",
+                "sort by price",
+            ),
+            ("sort by price and remember how to do that please", "sort by price"),
+            ("Remember how you did that.", ""),
+            ("search for tides, and remember how to do this", "search for tides"),
+        ] {
+            assert_eq!(taught(said), Some(task), "{said}");
+        }
+        for said in [
+            "Play Remember This",
+            "Text Sam, please remember this",
+            "WhatsApp Sam, please remember this",
+            "text Sam please remember this",
+            "help Mom remember how to do this",
+            "show me a video so I can learn how to do this",
+            "play Live and Learn It",
+            "tell Mom I am fine and remember it",
+            "sort by price and don’t remember how to do this",
+            "tell Sam to learn the steps",
+            "tell Sam to remember how to do this",
+            "sort by price and don't remember this",
+            "write a note and save it",
+            "remember the milk",
+            "how did you learn that song",
+        ] {
+            assert_eq!(taught(said), None, "{said}");
+        }
+    }
+
+    #[test]
     fn overheard_words_never_say_yes() {
         for said in ["yes", "Okay.", "sure", "yes, do it", "allow it", "open the report"] {
             assert_eq!(overheard(said, true), None, "{said}");
@@ -576,11 +711,52 @@ mod tests {
             "look at the reviews",
             "look again",
             "find out who directed",
+            "search for tides, play the trailer",
+            "search for the next one",
+            "search for the last episode",
+            "search for that movie with the shark",
+            "search for tides in a new tab",
+            "search for tides and remember how to do this",
             "play Panchayat",   // its steps are prose
             "close everything", // its steps need a screen
         ] {
             assert_eq!(plan(said, LEARNED), None, "{said}");
         }
+        for said in [
+            "search for tides, and remember how to do this",
+            "Search for tides. Remember how to do this.",
+            "search for tides remember how to do this",
+            "Search for Dune. Play it.",
+            "search for tides and also play it",
+            "search for tides, filter by 4K",
+            "search for the report and email it to Sam",
+            "search for this error message",
+            "search for it on the second page",
+            "search for Tides on YouTube app",
+        ] {
+            assert!(!matches!(plan(said, LEARNED), Some(Plan::Lines(_))), "{said}");
+        }
+        let sam = "\n## text <words> to Sam\n\npress \"Sam\"\ntype \"Message\" \"<words>\"\n";
+        assert_eq!(plan("text Mom I gave the keys to Sam", sam), None);
+        for name in ["Mr. Robot", "St. Louis", "Panchayat"] {
+            assert_eq!(plan(&format!("search for {name}"), LEARNED), search(name));
+        }
+        for title in [
+            "The Last of Us",
+            "Pride and Prejudice",
+            "Alone in the Dark",
+            "This Is Us",
+        ] {
+            assert_eq!(plan(&format!("search for {title}"), LEARNED), search(title));
+        }
+        let between = "\n## search for <words> on the map\n\nfill \"Map\" \"<words>\"\n";
+        assert_eq!(
+            plan("Look up Pune on the map", between),
+            lines(&["fill \"Map\" \"Pune\""])
+        );
+        assert_eq!(plan("look up Pune", between), None);
+        let sort = "\n## sort by sales, biggest first\n\npress \"Sort\"\n";
+        assert_eq!(plan("Sort by sales biggest first.", sort), lines(&["press \"Sort\""]));
         let other = LEARNED.replace("press Return", "press \"Go\"");
         let two = format!("{LEARNED}{other}");
         assert_eq!(plan("search for Panchayat", &two), None, "which way is meant?");
