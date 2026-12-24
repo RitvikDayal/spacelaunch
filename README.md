@@ -84,7 +84,7 @@ spacelaunch run --url http://127.0.0.1:8080/v1 --model any "..."                
 SPACELAUNCH_API_KEY=... spacelaunch run --url https://api.deepseek.com --model deepseek-flash "..."
 ```
 
-The model gets SpaceLaunch's tools and nothing else: no shell, no files. It must support tool calls. Add `--text` if it cannot read images. In the settings, `"thousandths": true` is for models that give places from 0 to 999 instead of in pixels (Gemma 4 and Holo4 do), and `"think": true` lets a local model think first, which is slower. Plain `http` is only accepted for this computer.
+The model gets SpaceLaunch's tools and nothing else: no shell, no files. It must support tool calls. If it refuses pictures, SpaceLaunch goes on without them; `--text` leaves them out from the start. In the settings, `"thousandths": true` is for models that give places from 0 to 999 instead of in pixels (Gemma 4 and Holo4 do), and `"think": true` lets a local model think first, which is slower. Plain `http` is only accepted for this computer.
 
 ## Pick an AI by name
 
@@ -96,7 +96,11 @@ spacelaunch "use deepseek to write the reply in Slack"
 
 A name counts after *use, using, ask, with, via, let, have* or *tell*. Without one, the default is used.
 
-Known names: `claude`, `chatgpt` or `codex`, `gemini`, `grok`, `cursor` (these start that AI's own app, which must be installed and signed in) and `deepseek` (needs a key). Once you save a key for ChatGPT, Gemini or Grok, that name uses the key instead of the app. An AI started this way can only use your desktop if you also did its setup above.
+Known names: `claude`, `chatgpt` or `codex`, `gemini`, `grok`, `cursor` (these start that AI's own app, which must be installed and signed in) and `deepseek` (needs a key). Once you save a key for ChatGPT, Gemini or Grok, that name uses the key instead of the app.
+
+With a key saved in Settings, these names work too: `openrouter` (hundreds of models with one key), `anthropic` (Claude by API), `mistral`, `kimi`, `glm`, `qwen`, `minimax`, `groq`, `cerebras`, `together` and `fireworks`. `ollama`, `llama` and `lmstudio` use models on this computer. Any other server that speaks OpenAI's chat completions with tools can be added in the settings file.
+
+An AI started this way can only use your desktop if you also did its setup above.
 
 ## Settings
 
@@ -195,7 +199,7 @@ On one Windows 11 laptop with two monitors, unless it says otherwise.
 | 600 screenshots, then 30 shares | About 60 MB throughout, no growth (0.1) |
 | Linux X11 (Debian 12 container) | The orb opens and takes typed text; typing and pressing arrive in a GTK app (0.1) |
 
-Not tested: Ollama, DeepSeek, xAI, OpenAI, Gemini, Codex, Cursor, Grok, online speech, Wayland, and most everyday apps. Reports are welcome.
+Of the services in Settings only OpenAI was used with a real key. Not tested: Ollama, LM Studio, the other services, Codex, Cursor, online speech, Wayland, and most everyday apps. Reports are welcome.
 
 ## Code
 
