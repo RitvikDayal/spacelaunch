@@ -96,33 +96,55 @@ static MORE_THAN_A_NAME: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-/// Another step after the words: "tides and play it".
-static ONE_MORE_STEP: LazyLock<Regex> = LazyLock::new(|| {
+/// "..., and remember how to do this": the user teaches it. Without a pause or an
+/// "and" before it, only "how ..." is clear enough.
+static TEACH: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
-        r"[;:?\n]|\bones?$|\b(?:then|but)\b|(?:,|\band) (?:please )?(?:add|buy|call|choose|click|close|copy|delete|download|",
-        r"find|give|go|learn|make|mute|open|paste|pause|pick|play|press|put|read|remember|reply|save|scroll|search|select|",
-        r"send|share|show|sort|start|stop|tap|tell|turn|type|watch|write)\b"
+        r"(?:^|[,.;!?]\s*|\s(?:and|then|please)\s+|(\s))",
+        r"(?:(?:and|then|also|please|now|can you|could you|i want you to|make sure(?: that)? you|make sure to)\s+)*",
+        r"(?:remember|learn|memori[sz]e)\s+",
+        r"(?:(how(?: (?:to do|you did|i did) (?:this|that|it))?)|this|that|it|(?:this|these|the|those) (?:task|steps?))",
+        r"(?:,?\s+(?:for )?(?:next time|later|the future|now|please|thanks|thank you|okay))*[.!?]*$"
     ))
 });
-/// Only the user or the screen can tell what is meant.
-static MEANT: LazyLock<Regex> = LazyLock::new(|| {
-    re(concat!(
-        r"^(?:it|this(?: \w+)?|(?:the )?(?:same|first|second|third|last|next|previous|others?|another)(?: \w+)?)$|",
-        r"^(?:that|these|those|them|my|our|his|her|their|another|something|anything|someone)\b"
-    ))
-});
-static WHERE: LazyLock<Regex> =
-    LazyLock::new(|| re(r"\b(?:in|on|using|with|from|at) (?:(?:a|an|the|my) )?(?:(?:new|other|same|private) )?"));
-static PLACE: LazyLock<Regex> =
-    LazyLock::new(|| re(r"^(?:tab|window|page|site|app|browser|file|folder|sheet|document|chat|channel|playlist)s?\b"));
+/// Before "remember how": someone else is meant, or the opposite.
+static NOT_TAUGHT: LazyLock<Regex> =
+    LazyLock::new(|| re(r"\b(?:to|not|don't|never|always|and|or|i|you|we|they|he|she|who|did|do|will)$"));
+
+/// The request without "and remember how to do this", when it ends so.
+pub fn taught(said: &str) -> Option<&str> {
+    let said = said.trim();
+    let c = TEACH.captures(said)?;
+    let task = said[..c.get(0)?.start()].trim_end();
+    let is_run_on = c.get(1).is_some();
+    (!NOT_TAUGHT.is_match(task) && (!is_run_on || c.get(2).is_some())).then_some(task)
+}
+
+/// "The Last of Us": its small words are part of a name.
+fn is_title(words: &str) -> bool {
+    let small = [
+        "a", "an", "the", "of", "and", "in", "on", "to", "for", "at", "from", "with", "or",
+    ];
+    let is_big = |w: &str| w.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit());
+    let all: Vec<&str> = words.split_whitespace().collect();
+    all.len() > 1
+        && is_big(all[0])
+        && is_big(all[all.len() - 1])
+        && all.iter().all(|w| is_big(w) || small.contains(w))
+        && !words.contains([',', '.', ';', ':', '?', '!'])
+}
+static WHERE: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:in|on|with|from|at) (?:(?:a|an|the) )?"));
+static SENTENCES: LazyLock<Regex> = LazyLock::new(|| re(r"[.!?]\s"));
 
 /// Whether these are words to type, such as a title, and nothing else is asked.
 fn is_only_words(words: &str) -> bool {
-    let is_place = |at: &str| PLACE.is_match(at) || sites::find(at).is_some() || is_installed(at);
+    let is_place = |at: &str| sites::find(at).is_some() || is_installed(at);
+    let is_name = || is_title(words) && !WHERE.find_iter(words).any(|m| is_place(&words[m.end()..]));
     !words.is_empty()
         && words.chars().count() <= 100
-        && ![&ONE_MORE_STEP, &MEANT, &NOT_WORDS].iter().any(|r| r.is_match(words))
-        && !WHERE.find_iter(words).any(|m| is_place(&words[m.end()..]))
+        && !NOT_WORDS.is_match(words)
+        && !SENTENCES.is_match(words)
+        && (!MORE_THAN_A_NAME.is_match(words) || is_name())
 }
 
 /// Clear and harmless enough to do while the user is still speaking.
@@ -162,6 +184,10 @@ pub fn yes_or_no(said: &str) -> Option<bool> {
     YES.is_match(said).then_some(true)
 }
 
+pub fn is_undo(said: &str) -> bool {
+    UNDO.is_match(&plain(said))
+}
+
 /// The request without what is only politeness.
 pub fn plain(request: &str) -> String {
     let said = request.trim().trim_end_matches(['.', '!']).trim();
@@ -175,6 +201,10 @@ pub fn plan(request: &str, learned: &str) -> Option<Plan> {
     // The words to type stay as they were said.
     if let Some(c) = DICTATE.captures(request.trim()) {
         return Some(Plan::Type(c[1].into()));
+    }
+    // The AI has to save it.
+    if taught(request).is_some() {
+        return None;
     }
     let said = plain(request);
     if UNDO.is_match(&said) {
@@ -308,9 +338,15 @@ pub fn lines_for(said: &str, heading: &str, steps: &str) -> Option<Vec<String>> 
         _ => Some((verb(&TASK.captures(h)?[1]) + " ", String::new())),
     };
     let lower = said.to_lowercase();
+    // Places in one are places in the other only then.
+    if lower.len() != said.len() {
+        return None;
+    }
     let (start, end) = heading
         .split(" / ")
         .filter_map(around)
+        // After "text ... to Sam" there is more than one way to read a request.
+        .filter(|(start, end)| end.is_empty() || start.starts_with("search for "))
         .find(|(start, end)| lower.starts_with(start) && lower[start.len()..].ends_with(end))?;
     let words = said.get(start.len()..said.len().checked_sub(end.len())?)?.trim();
     if !is_only_words(words) {
@@ -524,6 +560,36 @@ mod tests {
     }
 
     #[test]
+    fn hears_when_it_is_taught() {
+        for (said, task) in [
+            ("biggest sale first, and remember how to do this", "biggest sale first"),
+            ("Sort by price. Remember this.", "Sort by price"),
+            ("sort by price remember how to do this", "sort by price"),
+            ("sort by price and can you remember this", "sort by price"),
+            ("sort by price and I want you to remember this", "sort by price"),
+            (
+                "sort by price, make sure you remember how to do that next time, thanks.",
+                "sort by price",
+            ),
+            ("sort by price and remember how to do that please", "sort by price"),
+            ("Remember how you did that.", ""),
+        ] {
+            assert_eq!(taught(said), Some(task), "{said}");
+        }
+        for said in [
+            "Play Remember This",
+            "tell Sam to learn the steps",
+            "tell Sam to remember how to do this",
+            "sort by price and don't remember this",
+            "write a note and save it",
+            "remember the milk",
+            "how did you learn that song",
+        ] {
+            assert_eq!(taught(said), None, "{said}");
+        }
+    }
+
+    #[test]
     fn overheard_words_never_say_yes() {
         for said in ["yes", "Okay.", "sure", "yes, do it", "allow it", "open the report"] {
             assert_eq!(overheard(said, true), None, "{said}");
@@ -618,6 +684,22 @@ mod tests {
         ] {
             assert_eq!(plan(said, LEARNED), None, "{said}");
         }
+        for said in [
+            "search for tides, and remember how to do this",
+            "Search for tides. Remember how to do this.",
+            "search for tides remember how to do this",
+            "Search for Dune. Play it.",
+            "search for tides and also play it",
+            "search for tides, filter by 4K",
+            "search for the report and email it to Sam",
+            "search for this error message",
+            "search for it on the second page",
+            "search for Tides on YouTube app",
+        ] {
+            assert!(!matches!(plan(said, LEARNED), Some(Plan::Lines(_))), "{said}");
+        }
+        let sam = "\n## text <words> to Sam\n\npress \"Sam\"\ntype \"Message\" \"<words>\"\n";
+        assert_eq!(plan("text Mom I gave the keys to Sam", sam), None);
         for title in [
             "The Last of Us",
             "Pride and Prejudice",

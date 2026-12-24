@@ -289,6 +289,8 @@ pub fn run(config: &Config) -> Result<(), String> {
         return Err("the orb is already open".into());
     }
     desk::drop_console();
+    // Listing the installed apps takes a second, and a title can need it.
+    std::thread::spawn(crate::platform::installed_once);
     let options = eframe::NativeOptions {
         viewport: window(TITLE, if is_first_run() { guide::SIZE } else { SIZE }),
         vsync: false, // with two windows, each would wait for the screen
@@ -855,7 +857,8 @@ impl Orb {
     /// Do the request without an AI when that is enough, else hand it to one.
     fn start(&mut self, request: &str) -> Result<(), String> {
         let request = self.look_at(request);
-        self.practice.is_wrong(&request.said);
+        let memory = config::load().map(|c| c.memory()).unwrap_or_default();
+        self.practice.is_wrong(&memory, &request.said);
         if request.app.is_some() && !self.working() && self.needs_no_ai(&request) {
             let message = self.for_quick(&request);
             if self.wake_quick().and_then(|q| q.ask(&message)).is_ok() {
@@ -941,17 +944,25 @@ impl Orb {
     }
 
     /// Learn from what the AI does for this request, and tell it what worked before.
-    fn watch(&mut self, said: &str, app: Option<&str>, learned: &mut String, is_part: bool) {
-        // Part of a request, one more on top, or the answer to a question is no task.
-        let mixed = is_part || self.doing.is_some() || self.answer.contains('?');
+    fn watch(&mut self, said: &str, app: Option<&str>, learned: &mut String, goes_on: bool) {
         let Some(app) = app else { return self.doing = None };
-        let title = platform::title(app).unwrap_or_default();
-        let mut doing = Doing::new(said, app, &title);
-        if mixed {
-            doing.mix();
-        }
-        self.practice.is_wrong(said);
+        let before = self.doing.take();
+        let mut doing = match before {
+            Some(mut d) if goes_on => {
+                d.goes_on(said, app);
+                d
+            }
+            // One more on top, or the answer to a question, is no task.
+            before => {
+                let mut d = Doing::new(said, app, &platform::title(app).unwrap_or_default());
+                if before.is_some() || self.answer.contains('?') {
+                    d.mix();
+                }
+                d
+            }
+        };
         let memory = config::load().map(|c| c.memory()).unwrap_or_default();
+        self.practice.is_wrong(&memory, said);
         *learned += &self.practice.hint(&memory, &mut doing);
         self.doing = Some(doing);
     }
@@ -960,7 +971,8 @@ impl Orb {
     fn hand_over(&mut self, request: Request, note: &str) -> Result<(), String> {
         self.untouched = None;
         let Request { said, app, mut learned } = request;
-        self.watch(&said, app.as_deref(), &mut learned, !note.is_empty());
+        let goes_on = self.early.live || note == brain::DONE_SPEAKING;
+        self.watch(&said, app.as_deref(), &mut learned, goes_on);
         if !self.unheard.is_empty() {
             learned += &format!(
                 "\nDone without you since your last answer:\n{}\n",
@@ -1017,6 +1029,7 @@ impl Orb {
         }
         // Dropping it ends it, and with it the sharing.
         (self.brain, self.doing, self.untouched) = (None, None, None);
+        self.practice.is_over();
         if self.quick.as_ref().is_some_and(|q| q.busy) {
             self.quick = None;
         }
@@ -1220,6 +1233,7 @@ impl Orb {
         match answer {
             Ok(a) => {
                 self.dock();
+                self.practice.is_over();
                 self.unheard.push(format!("The user said: {}. {a}", request.said));
                 if self.unheard.len() > KEPT {
                     self.unheard.remove(0);
