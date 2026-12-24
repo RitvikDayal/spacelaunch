@@ -96,6 +96,35 @@ static MORE_THAN_A_NAME: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
+/// Another step after the words: "tides and play it".
+static ONE_MORE_STEP: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"[;:?\n]|\bones?$|\b(?:then|but)\b|(?:,|\band) (?:please )?(?:add|buy|call|choose|click|close|copy|delete|download|",
+        r"find|give|go|learn|make|mute|open|paste|pause|pick|play|press|put|read|remember|reply|save|scroll|search|select|",
+        r"send|share|show|sort|start|stop|tap|tell|turn|type|watch|write)\b"
+    ))
+});
+/// Only the user or the screen can tell what is meant.
+static MEANT: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"^(?:it|this(?: \w+)?|(?:the )?(?:same|first|second|third|last|next|previous|others?|another)(?: \w+)?)$|",
+        r"^(?:that|these|those|them|my|our|his|her|their|another|something|anything|someone)\b"
+    ))
+});
+static WHERE: LazyLock<Regex> =
+    LazyLock::new(|| re(r"\b(?:in|on|using|with|from|at) (?:(?:a|an|the|my) )?(?:(?:new|other|same|private) )?"));
+static PLACE: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^(?:tab|window|page|site|app|browser|file|folder|sheet|document|chat|channel|playlist)s?\b"));
+
+/// Whether these are words to type, such as a title, and nothing else is asked.
+fn is_only_words(words: &str) -> bool {
+    let is_place = |at: &str| PLACE.is_match(at) || sites::find(at).is_some() || is_installed(at);
+    !words.is_empty()
+        && words.chars().count() <= 100
+        && ![&ONE_MORE_STEP, &MEANT, &NOT_WORDS].iter().any(|r| r.is_match(words))
+        && !WHERE.find_iter(words).any(|m| is_place(&words[m.end()..]))
+}
+
 /// Clear and harmless enough to do while the user is still speaking.
 pub fn is_clear(said: &str) -> bool {
     matches!(plan(said, ""), Some(Plan::Scroll(_) | Plan::Open(_)))
@@ -241,6 +270,7 @@ fn bare(s: &str) -> String {
     let small = |w: &&str| !["a", "an", "the", "this", "my"].contains(w);
     s.to_lowercase()
         .split_whitespace()
+        .map(|w| w.trim_matches([',', '.', ';', '!']))
         .filter(small)
         .collect::<Vec<_>>()
         .join(" ")
@@ -273,16 +303,17 @@ pub fn lines_for(said: &str, heading: &str, steps: &str) -> Option<Vec<String>> 
     };
     let verb = |s: &str| SEARCH.replace(s, "search for").to_lowercase();
     let said = SEARCH.replace(said, "search for");
-    let starts = heading
+    let around = |h: &str| match BLANK.find(h) {
+        Some(m) if m.start() > 0 => Some((verb(&h[..m.start()]), h[m.end()..].to_lowercase())),
+        _ => Some((verb(&TASK.captures(h)?[1]) + " ", String::new())),
+    };
+    let lower = said.to_lowercase();
+    let (start, end) = heading
         .split(" / ")
-        .filter_map(|h| Some(verb(&TASK.captures(h)?[1]) + " "));
-    let start = starts.into_iter().find(|s| said.to_lowercase().starts_with(s))?;
-    let words = said
-        .get(start.len()..)
-        .filter(|_| said.to_lowercase().starts_with(&start))?
-        .trim();
-    if words.is_empty() || words.chars().count() > 100 || MORE_THAN_A_NAME.is_match(words) || NOT_WORDS.is_match(words)
-    {
+        .filter_map(around)
+        .find(|(start, end)| lower.starts_with(start) && lower[start.len()..].ends_with(end))?;
+    let words = said.get(start.len()..said.len().checked_sub(end.len())?)?.trim();
+    if !is_only_words(words) {
         return None;
     }
     // The lines hold their text in quotes, the way JSON does.
@@ -576,11 +607,33 @@ mod tests {
             "look at the reviews",
             "look again",
             "find out who directed",
+            "search for tides, play the trailer",
+            "search for the next one",
+            "search for the last episode",
+            "search for that movie with the shark",
+            "search for tides in a new tab",
+            "search for tides and remember how to do this",
             "play Panchayat",   // its steps are prose
             "close everything", // its steps need a screen
         ] {
             assert_eq!(plan(said, LEARNED), None, "{said}");
         }
+        for title in [
+            "The Last of Us",
+            "Pride and Prejudice",
+            "Alone in the Dark",
+            "This Is Us",
+        ] {
+            assert_eq!(plan(&format!("search for {title}"), LEARNED), search(title));
+        }
+        let between = "\n## search for <words> on the map\n\nfill \"Map\" \"<words>\"\n";
+        assert_eq!(
+            plan("Look up Pune on the map", between),
+            lines(&["fill \"Map\" \"Pune\""])
+        );
+        assert_eq!(plan("look up Pune", between), None);
+        let sort = "\n## sort by sales, biggest first\n\npress \"Sort\"\n";
+        assert_eq!(plan("Sort by sales biggest first.", sort), lines(&["press \"Sort\""]));
         let other = LEARNED.replace("press Return", "press \"Go\"");
         let two = format!("{LEARNED}{other}");
         assert_eq!(plan("search for Panchayat", &two), None, "which way is meant?");

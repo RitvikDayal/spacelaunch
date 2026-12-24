@@ -946,14 +946,14 @@ impl Orb {
         let mixed = is_part || self.doing.is_some() || self.answer.contains('?');
         let Some(app) = app else { return self.doing = None };
         let title = platform::title(app).unwrap_or_default();
-        let mut doing = Doing::new(said, app, &title, learned);
+        let mut doing = Doing::new(said, app, &title);
         if mixed {
             doing.mix();
         }
-        self.doing = Some(doing);
         self.practice.is_wrong(said);
         let memory = config::load().map(|c| c.memory()).unwrap_or_default();
-        *learned += &self.practice.hint(&memory, said, app, &title);
+        *learned += &self.practice.hint(&memory, &mut doing);
+        self.doing = Some(doing);
     }
 
     /// Tell the AI that runs. `note` says how far the user is.
@@ -1141,7 +1141,9 @@ impl Orb {
                     }
                     if let Some(doing) = self.doing.take().filter(|_| !a.contains('?')) {
                         let memory = settings.map(|c| c.memory()).unwrap_or_default();
-                        self.practice.done(&memory, doing);
+                        if let Some(next) = self.practice.done(&memory, doing) {
+                            self.show(State::Done, format!("{}\n{next}", shorten(&a)));
+                        }
                     }
                     self.answer = a;
                 }
