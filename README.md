@@ -157,7 +157,7 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
 }
 ```
 
-- `default`: the AI the orb uses, and the one started when you name none.
+- `default`: the AI the orb uses, and the one started when you name none. `none`: only what needs no AI, unless you name one.
 - `hotkey`: held to talk. `mic`: part of a microphone's name; without it, the system's default.
 - `speech`: an online speech service. Leave it out to keep your voice on this computer.
 - `languages`: `english`, or `european` for 25 languages. For any other language, use `speech`.

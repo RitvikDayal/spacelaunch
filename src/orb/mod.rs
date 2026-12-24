@@ -34,9 +34,9 @@ use guide::{Go, Guide, Step};
 use paint::{Liquid, Mood, NOWHERE, Pose};
 use voice::{Heard, Voice};
 
-const SIZE: Vec2 = vec2(430.0, 560.0);
+const SIZE: Vec2 = vec2(430.0, 585.0);
 /// From the orb's middle to the window's bottom, or to its top when the orb is high on the screen.
-const EDGE: f32 = 125.0;
+const EDGE: f32 = 150.0;
 const TEXT_WIDTH: f32 = 380.0;
 /// More text than this does not fit above the orb with its buttons.
 const TALLEST: f32 = 240.0;
@@ -214,7 +214,7 @@ struct Orb {
     /// What it did that the AI has not heard of.
     unheard: Vec<String>,
     /// What the AI was asked, until it has done something in an app: another AI could still take over.
-    untouched: Option<String>,
+    untouched: Option<(String, Option<isize>)>,
     /// What the AI is at, to learn from.
     doing: Option<Doing>,
     practice: Practice,
@@ -524,6 +524,9 @@ impl Orb {
         let level = self.voice.level();
         let Some(g) = &mut self.guide else { return };
         if g.hear(level, dt) {
+            // It may have failed, or be open and hear only silence.
+            g.mic = None;
+            self.voice.cancel();
             self.voice.try_out(TRY);
         }
         let quiet = self.state == State::Idle && self.text.is_empty() && !self.talk.on;
@@ -539,16 +542,18 @@ impl Orb {
 
     /// Whether this request has to wait for the ones before it.
     fn must_wait(&self, request: &str) -> bool {
-        // What comes after a question of the AI's is the answer to it.
-        let answers = !self.working() && self.answer.contains('?');
-        if self.quick.as_ref().is_some_and(|q| q.busy) || !self.next.is_empty() && !answers {
-            return true;
-        }
         // The AI can take more in while it works, unless it is one that cannot.
-        self.brain.as_ref().is_some_and(|b| {
+        let full = self.brain.as_ref().is_some_and(|b| {
             let other = |c: config::Config| c.named(request).ok().flatten().is_some_and(|n| n != b.name);
             b.busy && (!b.steers || config::load().is_ok_and(other))
-        })
+        });
+        let busy = full || self.quick.as_ref().is_some_and(|q| q.busy);
+        waits(busy, !self.next.is_empty(), self.is_asked())
+    }
+
+    /// The AI asked something, so what the user says next is the answer.
+    fn is_asked(&self) -> bool {
+        !self.working() && self.brain.is_some() && self.answer.contains('?')
     }
 
     fn working(&self) -> bool {
@@ -692,13 +697,18 @@ impl Orb {
         if talks || self.working() || self.ring.is_some() || self.state != State::Idle || !self.text.is_empty() {
             return;
         }
+        if self.is_asked() && !self.next.is_empty() {
+            // It would be taken for the answer.
+            return self.show(State::Done, shorten(&self.answer) + " I wait for your answer.");
+        }
         let Some((request, asked_in)) = self.next.pop_front() else {
             return;
         };
-        // It is about the app the user was in then, if that is still open.
-        let asked_in = asked_in.filter(|w| platform::app_of(*w).is_some());
-        let front = self.front;
-        self.front = asked_in.or(front);
+        // It is about the window the user was in then, not another one of that app.
+        if asked_in.is_some_and(|w| !desk::raise(w)) {
+            return self.fail(&format!("The window for \u{201c}{request}\u{201d} is closed."));
+        }
+        let front = std::mem::replace(&mut self.front, asked_in);
         self.run(&request);
         self.front = front;
     }
@@ -843,14 +853,14 @@ impl Orb {
         // One more request while it works: the first may have been acted on.
         let alone = !self.working();
         self.hand_over(request, "")?;
-        self.untouched = alone.then_some(said);
+        self.untouched = alone.then_some((said, self.front));
         Ok(())
     }
 
     /// Let the backup AI do what `failed` could not. False: there is none, or
     /// something was already done, which another AI might do twice.
     fn step_in(&mut self, failed: &str, why: &str) -> bool {
-        let Some(said) = self.untouched.take().filter(|_| brain::is_down(why)) else {
+        let Some((said, asked_in)) = self.untouched.take().filter(|_| brain::is_down(why)) else {
             return false;
         };
         let Ok(settings) = config::load() else { return false };
@@ -860,7 +870,9 @@ impl Orb {
         let started = settings
             .agent(name)
             .and_then(|(name, agent)| self.wake_as(name, &agent, &settings.instructions));
+        let front = std::mem::replace(&mut self.front, asked_in);
         let request = self.look_at(&said);
+        self.front = front;
         if !started.unwrap_or(false) || self.hand_over(request, "").is_err() {
             return false;
         }
@@ -1613,6 +1625,11 @@ impl Orb {
     }
 }
 
+/// Whether a request has to wait: `busy` with one before it, `more` wait already.
+fn waits(busy: bool, more: bool, is_answer: bool) -> bool {
+    busy || more && !is_answer
+}
+
 /// The orb's place in its window.
 fn middle(size: Vec2, below: bool) -> Vec2 {
     vec2(size.x / 2.0, if below { EDGE } else { size.y - EDGE })
@@ -1758,6 +1775,14 @@ fn without_window(c: &mut Command) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_goes_before_what_waits() {
+        assert!(!waits(false, false, false), "nothing is before it");
+        assert!(waits(true, false, false));
+        assert!(waits(false, true, false), "in the order they were said");
+        assert!(!waits(false, true, true), "the AI asked something");
+    }
 
     #[test]
     fn the_rest_waits_for_the_commands_before_it() {
