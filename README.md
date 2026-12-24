@@ -52,7 +52,7 @@ Hold the orb or **Ctrl+Space**, say what you want, and let go. A short click ope
 
 **It learns.** The first time a kind of task works in an app, the steps are saved as a small text file you can read and change. When it is stuck it asks you how you do it, and remembers the answer.
 
-**Your voice** is turned into text on this computer by a Whisper model, English only. The first time, it downloads about 160 MB and checks it. The microphone is open only while you hold. With `speech` in the settings, the audio goes to the service you name instead.
+**Your voice** is turned into text on this computer by NVIDIA's [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) model (CC BY 4.0), English only. The first time, it downloads about 660 MB and checks it. It takes about 800 MB of memory while you talk, and lets go of it after five minutes. The microphone is open only while you hold. With `speech` in the settings, the audio goes to the service you name instead.
 
 **What Claude costs.** The orb starts your own Claude Code, signed in as you left it. If `ANTHROPIC_API_KEY` is set, Claude Code bills that key and not your plan. Check that your plan's terms allow this use.
 

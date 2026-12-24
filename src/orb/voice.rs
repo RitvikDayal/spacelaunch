@@ -34,27 +34,39 @@ pub struct Voice {
 const MAX_SECONDS: usize = 120;
 /// The model is let go after this long without a request.
 const KEEP_MODEL: Duration = Duration::from_secs(300);
-/// Whisper hears at most 30 seconds at once.
+/// Long recordings are read in pieces, to bound the memory.
 const PIECE_SECONDS: usize = 28;
 
-const FROM: &str =
-    "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base.en/resolve/59eea950fc76df2453efb57e6c0fd334548e8ffe/";
-const FILES: [(&str, u64, &str); 3] = [
+/// NVIDIA's Parakeet TDT 0.6B v2 (CC BY 4.0), made smaller by the sherpa-onnx project.
+const FROM: &str = "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/84b478d541cdbf0c296a7ab5f1e20a6f8f998114/";
+const FOLDER: &str = "parakeet-tdt-0.6b-v2";
+const FILES: [(&str, u64, &str); 4] = [
     (
-        "base.en-encoder.int8.onnx",
-        29_120_534,
-        "ef6b936f4c9b1d90a3b68634b60c4ed8576b26172b33c2535ec0e933c9edb823",
+        "encoder.int8.onnx",
+        652_282_309,
+        "92a10bd9c23936ea0566c29f963bc57c2a5df4261b6a8921c39abea66557ca8b",
     ),
     (
-        "base.en-decoder.int8.onnx",
-        130_669_978,
-        "f7162ad6db2dbef16cfaeaa7f945b9d7dd9c1b8d472f6aca82f2273d185e4d41",
+        "decoder.int8.onnx",
+        7_257_753,
+        "4d097bae3bac5c96018d5293ba39f1b657296102b142affda40378f38b020f41",
     ),
     (
-        "base.en-tokens.txt",
-        835_554,
-        "306cd27f03c1a714eca7108e03d66b7dc042abe8c258b44c199a7ed9838dd930",
+        "joiner.int8.onnx",
+        1_739_080,
+        "77a29f3e5ac7d37074e0af465391b80f314015d5b97f0f90c6c7767f1d56f428",
     ),
+    (
+        "tokens.txt",
+        9_384,
+        "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d",
+    ),
+];
+/// The model of version 0.2, which this one replaces.
+const OLD_FILES: [&str; 3] = [
+    "base.en-encoder.int8.onnx",
+    "base.en-decoder.int8.onnx",
+    "base.en-tokens.txt",
 ];
 
 #[derive(PartialEq)]
@@ -133,7 +145,7 @@ fn request(
     let Some((rate, samples)) = record(&device, holds, level, say)? else {
         return Ok(None);
     };
-    // Whisper makes up words when it is given silence.
+    // Speech models can make up words when they are given silence.
     if samples.len() < rate / 4 || loudest(&samples, rate) < 0.004 {
         return Err(format!(
             "I heard nothing from {name}. Is it the right microphone? \"mic\" in the settings picks another."
@@ -262,7 +274,10 @@ fn model_dir() -> Result<PathBuf, String> {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
     };
-    Ok(base.ok_or("no folder for the speech model")?.join("spacelaunch"))
+    Ok(base
+        .ok_or("no folder for the speech model")?
+        .join("spacelaunch")
+        .join(FOLDER))
 }
 
 /// Files get their name only once their content is checked, so the size is enough here.
@@ -287,6 +302,9 @@ fn fetch_model(say: &impl Fn(Heard)) -> Result<(), String> {
         })
         .map_err(|e| format!("Could not get the speech model: {e}"))?;
     }
+    for old in OLD_FILES {
+        let _ = std::fs::remove_file(dir.with_file_name(old));
+    }
     Ok(())
 }
 
@@ -296,7 +314,7 @@ fn fetch(dir: &Path, name: &str, size: u64, hash: &str, mut more: impl FnMut(u64
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(Duration::from_secs(60)))
         // Long enough for a slow line, but a dead one must end.
-        .timeout_recv_body(Some(Duration::from_secs(900)))
+        .timeout_recv_body(Some(Duration::from_secs(3600)))
         .build()
         .call()
         .map_err(|e| e.to_string())?
@@ -328,9 +346,11 @@ fn read(model: &mut Option<OfflineRecognizer>, samples: &[f32], rate: usize) -> 
         let dir = model_dir()?;
         let file = |i: usize| Some(dir.join(FILES[i].0).to_string_lossy().into_owned());
         let mut c = OfflineRecognizerConfig::default();
-        c.model_config.whisper.encoder = file(0);
-        c.model_config.whisper.decoder = file(1);
-        c.model_config.tokens = file(2);
+        c.model_config.transducer.encoder = file(0);
+        c.model_config.transducer.decoder = file(1);
+        c.model_config.transducer.joiner = file(2);
+        c.model_config.tokens = file(3);
+        c.model_config.model_type = Some("nemo_transducer".into());
         c.model_config.num_threads = std::thread::available_parallelism().map_or(2, |n| n.get().min(8)) as i32 / 2 + 1;
         *model = OfflineRecognizer::create(&c);
     }
@@ -409,25 +429,28 @@ mod tests {
         assert_eq!(&w[44..], &[0, 0, 0xff, 0x7f, 1, 0x80]);
     }
 
-    /// Needs the model and a recording: SPACELAUNCH_WAV=file.wav (16-bit mono), run with --ignored.
+    /// Needs the model and a folder of recordings (16-bit mono):
+    /// SPACELAUNCH_WAVS=folder, run with --ignored --nocapture.
     #[test]
     #[ignore]
-    fn reads_a_recording() {
-        let b = std::fs::read(std::env::var("SPACELAUNCH_WAV").unwrap()).unwrap();
-        let rate = u32::from_le_bytes(b[24..28].try_into().unwrap()) as usize;
-        let s: Vec<f32> = b[44..]
-            .as_chunks()
-            .0
-            .iter()
-            .map(|c| i16::from_le_bytes(*c) as f32 / 32768.0)
-            .collect();
+    fn reads_recordings() {
         if !have_model().unwrap() {
             fetch_model(&|_| ()).unwrap();
         }
         let mut m = None;
-        for _ in 0..3 {
+        for file in std::fs::read_dir(std::env::var("SPACELAUNCH_WAVS").unwrap()).unwrap() {
+            let file = file.unwrap().path();
+            let b = std::fs::read(&file).unwrap();
+            let rate = u32::from_le_bytes(b[24..28].try_into().unwrap()) as usize;
+            let samples = b[44..].as_chunks().0.iter();
+            let s: Vec<f32> = samples.map(|c| i16::from_le_bytes(*c) as f32 / 32768.0).collect();
             let t = std::time::Instant::now();
-            println!("{:?} in {:?}", read(&mut m, &s, rate).unwrap(), t.elapsed());
+            let text = read(&mut m, &s, rate).unwrap();
+            println!(
+                "{}\t{}\t{text}",
+                file.file_name().unwrap().display(),
+                t.elapsed().as_millis()
+            );
         }
     }
 }
