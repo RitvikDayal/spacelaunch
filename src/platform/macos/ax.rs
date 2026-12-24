@@ -379,10 +379,11 @@ fn unseen_focus(target: TargetBinding, focus: Option<bool>, missed: bool, listed
     })
 }
 
-fn is_password(el: &AXUIElement) -> bool {
-    ["AXRole", "AXSubrole"]
-        .iter()
-        .any(|n| get::<CFString>(el, n).is_some_and(|r| r.to_string() == "AXSecureTextField"))
+/// None when the app does not say what it is.
+fn is_password(el: &AXUIElement) -> Option<bool> {
+    let secure = |r: CFRetained<CFString>| r.to_string() == "AXSecureTextField";
+    let own = secure(get::<CFString>(el, "AXRole")?);
+    Some(own || get::<CFString>(el, "AXSubrole").is_some_and(secure))
 }
 
 impl Reader<'_> {
@@ -676,7 +677,7 @@ impl Accessibility for MacAx {
             .into_iter()
             .filter_map(|r| reader.read(r, Around::default()))
             .collect();
-        let focus = get::<AXUIElement>(&app, "AXFocusedUIElement").map(|f| is_password(&f));
+        let focus = get::<AXUIElement>(&app, "AXFocusedUIElement").map(|f| is_password(&f).unwrap_or(true));
         let listed = reader.found.iter().any(|(n, _)| n.secure && n.focused);
         tree.extend(unseen_focus(target, focus, reader.missed, listed));
         self.found = reader.found;

@@ -141,8 +141,10 @@ fn key_event(key: &str, held: &[String]) -> Result<(u16, u64), String> {
 
 /// A scroll as a wheel sends it: some apps take a single long jump for a mistake.
 fn in_steps(x: i32, y: i32) -> Vec<(i32, i32)> {
-    const LONGEST: i32 = 120;
-    let n = (x.abs().max(y.abs()) + LONGEST - 1) / LONGEST;
+    const LONGEST: u32 = 120;
+    // Nothing can stop it in between, so it ends within about a second.
+    const MOST: u32 = 120;
+    let n = x.unsigned_abs().max(y.unsigned_abs()).div_ceil(LONGEST).min(MOST) as i32;
     let part = |all: i32, i: i32| (i64::from(all) * i64::from(i) / i64::from(n)) as i32;
     (1..=n)
         .map(|i| (part(x, i) - part(x, i - 1), part(y, i) - part(y, i - 1)))
@@ -352,6 +354,8 @@ mod tests {
         let steps = in_steps(0, -1000);
         assert!(steps.iter().all(|s| s.1.abs() <= 120) && steps.len() == 9);
         assert_eq!(steps.iter().map(|s| s.1).sum::<i32>(), -1000);
+        let far = in_steps(0, i32::MIN + 1);
+        assert_eq!((far.len(), far.iter().map(|s| s.1).sum::<i32>()), (120, i32::MIN + 1));
         assert_eq!((in_steps(0, 40), in_steps(0, 0)), (vec![(0, 40)], vec![]));
     }
 

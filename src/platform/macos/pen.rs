@@ -109,9 +109,9 @@ pub fn draw(
             return Err("another window is in front of the place to draw on".into());
         }
         // The Dock and banners are in windows as large as the screen, so the list cannot tell.
-        let of_macos = |&(x, y): &(i64, i64)| ax::pid_at((x as f64, y as f64)).is_some_and(sys::is_overlay);
+        let of_macos = |&(x, y): &(i64, i64)| ax::pid_at((x as f64, y as f64)).is_none_or(sys::is_overlay);
         if real && apart(stroke).iter().any(of_macos) {
-            return Err("the Dock, the menu bar or a notification is in front of the place to draw on".into());
+            return Err("the Dock, the menu bar or a notification is in front of the place to draw on, or macOS did not say what is".into());
         }
         pen.go(stroke[0], CGEventType::LeftMouseDown)?;
         if i == 0 {
