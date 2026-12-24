@@ -58,6 +58,8 @@ const KEPT: usize = 10;
 const TRY: u64 = u64::MAX;
 /// The name of the font for titles.
 const STRONG: &str = "strong";
+/// How many requests can wait.
+const MOST_WAITING: usize = 5;
 const STILL_WORKING: &str = "Still working. Press Esc twice to stop it.";
 const CONTROLS: &str =
     "Controls in the app in front right now, for `act` by name; no `attach` or `look` is needed for these:";
@@ -142,6 +144,11 @@ struct Early {
 }
 
 impl Early {
+    /// All was said, or a command runs: another request would mix with it.
+    fn is_open(&self) -> bool {
+        self.running || self.rest.is_some()
+    }
+
     /// What is left for the AI, once all commands are done and all is said.
     fn end(&mut self) -> Option<String> {
         if self.running || !self.waiting.is_empty() {
@@ -205,7 +212,7 @@ struct Orb {
     /// What it did that the AI has not heard of.
     unheard: Vec<String>,
     /// What the AI was asked, until it has done something in an app: another AI could still take over.
-    untouched: Option<String>,
+    untouched: Option<(String, Option<isize>)>,
     /// What the AI is at, to learn from.
     doing: Option<Doing>,
     practice: Practice,
@@ -237,6 +244,8 @@ struct Orb {
     below: bool,
     through: bool,
     last: Instant,
+    /// Requests for after this one, each with the window it was said in.
+    next: VecDeque<(String, Option<isize>)>,
     /// The first run, until it is done.
     guide: Option<Guide>,
     /// Of the window; the first run needs a larger one.
@@ -261,7 +270,8 @@ fn window(title: &str, size: Vec2) -> ViewportBuilder {
 }
 
 pub fn run(config: &Config) -> Result<(), String> {
-    if link::is_open() {
+    // The second check finds a version before 0.4.1.
+    if !desk::is_first(TITLE) || link::is_open() {
         return Err("the orb is already open".into());
     }
     desk::drop_console();
@@ -397,6 +407,7 @@ impl Orb {
             last: Instant::now(),
             size: if guide.is_some() { guide::SIZE } else { SIZE },
             guide,
+            next: VecDeque::new(),
             flight: None,
             round: 36.0,
         })
@@ -513,15 +524,20 @@ impl Orb {
         (self.state, self.text, self.since) = (state, text.into(), Instant::now());
     }
 
-    /// Says so when a request is still running.
-    fn busy(&mut self) -> bool {
+    /// Whether this request has to wait for the ones before it.
+    fn must_wait(&self, request: &str) -> bool {
         // The AI can take more in while it works, unless it is one that cannot.
-        let busy = |b: &Option<Brain>| b.as_ref().is_some_and(|b| b.busy && !b.steers);
-        let busy = busy(&self.brain) || busy(&self.quick);
-        if busy {
-            self.show(State::Thinking, STILL_WORKING);
-        }
-        busy
+        let full = self.brain.as_ref().is_some_and(|b| {
+            let other = |c: config::Config| c.named(request).ok().flatten().is_some_and(|n| n != b.name);
+            b.busy && (!b.steers || config::load().is_ok_and(other))
+        });
+        let busy = full || self.quick.as_ref().is_some_and(|q| q.busy);
+        waits(busy, !self.next.is_empty(), self.is_asked())
+    }
+
+    /// The AI asked something, so what the user says next is the answer.
+    fn is_asked(&self) -> bool {
+        !self.working() && self.brain.is_some() && self.answer.contains('?')
     }
 
     fn working(&self) -> bool {
@@ -541,8 +557,12 @@ impl Orb {
         }
         let half_typed = self.typing.as_ref().is_some_and(|t| !t.trim().is_empty());
         let question = self.questions.front().map(|q| (q.sent, q.since));
-        if question.is_none() && (half_typed || self.busy()) {
+        if question.is_none() && half_typed {
             return;
+        }
+        // The commands of what was just said are still being done.
+        if question.is_none() && self.early.is_open() {
+            return self.show(State::Thinking, STILL_WORKING);
         }
         // Nobody has read it that fast.
         if question.is_some_and(|(_, since)| since.elapsed() <= TOO_SOON) {
@@ -613,17 +633,60 @@ impl Orb {
     /// False when it could not be handed over.
     fn submit(&mut self, request: &str) -> bool {
         self.speaker.hush();
-        crate::platform::let_others_show();
-        if self.busy() {
+        if !self.must_wait(request) {
+            return self.run(request);
+        }
+        if self.next.len() == MOST_WAITING {
+            self.show(State::Thinking, "Five requests are waiting already.");
             return false;
         }
+        self.next.push_back((request.into(), self.front));
+        self.show(State::Thinking, format!("After this: {request}"));
+        true
+    }
+
+    /// The next request that waits, once the answer before it was there to read.
+    fn run_next(&mut self) {
+        let talks = self.talk.on || self.talk.reading || self.typing.is_some() || !self.questions.is_empty();
+        if talks || self.working() || self.ring.is_some() || self.state != State::Idle || !self.text.is_empty() {
+            return;
+        }
+        if self.is_asked() && !self.next.is_empty() {
+            // It would be taken for the answer.
+            return self.show(State::Done, shorten(&self.answer) + " I wait for your answer.");
+        }
+        let Some((request, asked_in)) = self.next.pop_front() else {
+            return;
+        };
+        // It is about the window the user was in then, not another one of that app.
+        if asked_in.is_some_and(|w| !desk::raise(w)) {
+            return self.fail(&format!("The window for \u{201c}{request}\u{201d} is closed."));
+        }
+        let front = std::mem::replace(&mut self.front, asked_in);
+        self.run(&request);
+        self.front = front;
+    }
+
+    /// Say why it failed. What waits can build on it, so that is not done either.
+    fn fail(&mut self, why: &str) {
+        let more = if self.next.is_empty() {
+            ""
+        } else {
+            " What you asked after it was not started."
+        };
+        self.next.clear();
+        self.show(State::Stopped, shorten(why) + more);
+    }
+
+    fn run(&mut self, request: &str) -> bool {
+        crate::platform::let_others_show();
         self.renew();
         (self.goal, self.ring) = (None, None);
         self.show(State::Thinking, request);
         let started = self.start(request);
         let ok = started.is_ok();
         if let Err(e) = started {
-            self.show(State::Stopped, e);
+            self.fail(&e);
         }
         ok
     }
@@ -744,14 +807,14 @@ impl Orb {
         // One more request while it works: the first may have been acted on.
         let alone = !self.working();
         self.hand_over(request, "")?;
-        self.untouched = alone.then_some(said);
+        self.untouched = alone.then_some((said, self.front));
         Ok(())
     }
 
     /// Let the backup AI do what `failed` could not. False: there is none, or
     /// something was already done, which another AI might do twice.
     fn step_in(&mut self, failed: &str, why: &str) -> bool {
-        let Some(said) = self.untouched.take().filter(|_| brain::is_down(why)) else {
+        let Some((said, asked_in)) = self.untouched.take().filter(|_| brain::is_down(why)) else {
             return false;
         };
         let Ok(settings) = config::load() else { return false };
@@ -761,7 +824,9 @@ impl Orb {
         let started = settings
             .agent(name)
             .and_then(|(name, agent)| self.wake_as(name, &agent, &settings.instructions));
+        let front = std::mem::replace(&mut self.front, asked_in);
         let request = self.look_at(&said);
+        self.front = front;
         if !started.unwrap_or(false) || self.hand_over(request, "").is_err() {
             return false;
         }
@@ -814,7 +879,8 @@ impl Orb {
     /// Hand over a part of a request that is still being spoken. False: it has to wait.
     fn part(&mut self, request: Request) -> bool {
         let speaks = self.talk.on || self.talk.reading;
-        if !speaks || !self.early.left.is_empty() || !self.wake(&request.said).unwrap_or(false) {
+        if !speaks || !self.next.is_empty() || !self.early.left.is_empty() || !self.wake(&request.said).unwrap_or(false)
+        {
             return false;
         }
         if !self.brain.as_ref().is_some_and(|b| b.steers) {
@@ -856,6 +922,7 @@ impl Orb {
         self.typing = None;
         (self.goal, self.ring) = (None, None);
         self.early = Early::default();
+        self.next.clear();
         self.show(State::Stopped, "Nothing else will happen.");
     }
 
@@ -973,7 +1040,7 @@ impl Orb {
                     self.doing = None;
                     if asked && !self.step_in(&failed, &e) {
                         self.goal = None;
-                        self.show(State::Stopped, shorten(&e));
+                        self.fail(&e);
                     }
                 }
             }
@@ -1003,7 +1070,7 @@ impl Orb {
             crate::platform::let_others_show();
             let request = self.look_at(&said);
             let message = self.for_quick(&request);
-            let can = request.app.is_some() && !self.working() && self.needs_no_ai(&request);
+            let can = request.app.is_some() && self.next.is_empty() && !self.working() && self.needs_no_ai(&request);
             if can && self.wake_quick().and_then(|q| q.ask(&message)).is_ok() {
                 self.given = Some(request);
                 self.early.running = true;
@@ -1067,7 +1134,7 @@ impl Orb {
                 }
                 self.show(State::Thinking, request.said.as_str());
                 if let Err(e) = self.start_ai(request) {
-                    self.show(State::Stopped, e);
+                    self.fail(&e);
                 }
             }
         }
@@ -1509,6 +1576,11 @@ impl Orb {
     }
 }
 
+/// Whether a request has to wait: `busy` with one before it, `more` wait already.
+fn waits(busy: bool, more: bool, is_answer: bool) -> bool {
+    busy || more && !is_answer
+}
+
 /// The orb's place in its window.
 fn middle(size: Vec2, below: bool) -> Vec2 {
     vec2(size.x / 2.0, if below { EDGE } else { size.y - EDGE })
@@ -1545,6 +1617,7 @@ impl eframe::App for Orb {
         self.catch_up();
         self.follow_mouse();
         self.guide_on(dt);
+        self.run_next();
         self.mood.step(self.mood_state(), self.voice.level(), dt, self.calm);
         self.tap *= (-dt * 7.0).exp();
 
@@ -1645,6 +1718,14 @@ fn without_window(c: &mut Command) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_goes_before_what_waits() {
+        assert!(!waits(false, false, false), "nothing is before it");
+        assert!(waits(true, false, false));
+        assert!(waits(false, true, false), "in the order they were said");
+        assert!(!waits(false, true, true), "the AI asked something");
+    }
 
     #[test]
     fn the_rest_waits_for_the_commands_before_it() {
