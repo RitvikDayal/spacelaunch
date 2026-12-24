@@ -107,7 +107,7 @@ A name counts after *use, using, ask, with, via, let, have* or *tell*. Without o
 
 Known names: `claude`, `chatgpt` or `codex`, `gemini`, `grok`, `cursor`, `copilot`, `opencode` (these start that AI's own app, which must be installed and signed in) and `deepseek` (needs a key). Once you save a key for ChatGPT, Gemini or Grok, that name uses the key instead of the app.
 
-**Hands-free.** With "Hands-free" in the settings, one press of the shortcut or a long press on the orb starts listening, and the next one stops it, as does saying "stop listening". A request ends when you pause for about a second and a half. The orb stays blue while the microphone is open. It takes what anyone near it says as a request, also in a call or a video, and single words are ignored. It does not listen while it reads an answer aloud.
+**Hands-free.** With "Hands-free" in the settings, one press of the shortcut or a long press on the orb starts listening, and the next one stops it, as does saying "stop listening". A request ends when you pause for about a second and a half. While the microphone is open the orb is blue, or has a blue dot at its side when it shows something else. It takes what anyone near it says as a request, also in a call or a video, and single words are ignored. A "no" to a question counts, but a "yes" takes a click. Esc twice also stops the listening, and so do 25 seconds without a pause. It does not listen while it reads an answer aloud.
 
 **How it looks.** In the settings under Orb: small, medium or large, with or without movement, and whether it shrinks to a small dot while idle.
 

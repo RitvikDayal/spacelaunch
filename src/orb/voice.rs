@@ -307,7 +307,7 @@ fn stay_open(
     mic: Option<&str>,
     model: &mut Option<OfflineRecognizer>,
     level: &Arc<AtomicU32>,
-    deaf: &AtomicBool,
+    deaf: &Arc<AtomicBool>,
     say: &impl Fn(Heard),
 ) -> Result<(), String> {
     if let Err(local) = by
@@ -374,11 +374,10 @@ impl Parts {
 }
 
 /// Keep an open recording short: without what was handed over, without silence,
-/// and only the end of talk or noise that never pauses.
-fn trim(tape: &mut Vec<f32>, parts: &mut Parts, rate: usize) {
+/// False: it is talk or noise that never pauses.
+fn trim(tape: &mut Vec<f32>, parts: &mut Parts, rate: usize) -> bool {
     let quiet = tape.len() > rate * 3 && loudest(tape, rate) < SILENCE;
     let gone = match parts.done {
-        _ if tape.len() > rate * LONGEST_PART => tape.len() - rate * LONGEST_PART / 2,
         0 if quiet => tape.len() - rate,
         done => done,
     };
@@ -386,6 +385,7 @@ fn trim(tape: &mut Vec<f32>, parts: &mut Parts, rate: usize) {
         tape.drain(..gone);
         (parts.done, parts.read) = (0, (0, false));
     }
+    tape.len() <= rate * LONGEST_PART
 }
 
 /// Where the last word ended, when a pause follows it, and the tenths it lasts.
@@ -435,7 +435,7 @@ fn record(
 
     holds: &Receiver<Hold>,
     level: &Arc<AtomicU32>,
-    open: Option<&AtomicBool>,
+    open: Option<&Arc<AtomicBool>>,
     say: &impl Fn(Heard),
     now: &mut dyn FnMut(&[f32], usize, bool) -> bool,
 ) -> Result<Option<(usize, Vec<f32>, usize)>, String> {
@@ -450,6 +450,7 @@ fn record(
         tape: tape.clone(),
         level: level.clone(),
         first,
+        deaf: open.cloned(),
     };
     let stream = match config.sample_format() {
         SampleFormat::F32 => input.stream::<f32>(),
@@ -472,15 +473,10 @@ fn record(
     let end = loop {
         match holds.recv_timeout(Duration::from_millis(50)) {
             Err(RecvTimeoutError::Timeout) if open.is_some() => {
-                let deaf = open.is_some_and(|d| d.load(Relaxed));
-                if !deaf {
-                    parts.find(&tape, rate, now);
-                }
-                if let Ok(mut t) = tape.lock() {
-                    if deaf {
-                        parts.done = t.len();
-                    }
-                    trim(&mut t, &mut parts, rate);
+                parts.find(&tape, rate, now);
+                if tape.lock().is_ok_and(|mut t| !trim(&mut t, &mut parts, rate)) {
+                    level.store(0, Relaxed);
+                    return Err("I heard no pause for 25 seconds, so I stopped listening.".into());
                 }
             }
             Err(RecvTimeoutError::Timeout) if started.elapsed().as_secs() < MAX_SECONDS as u64 => {
@@ -501,6 +497,7 @@ struct Input<'a> {
     tape: Arc<Mutex<Vec<f32>>>,
     level: Arc<AtomicU32>,
     first: Sender<()>,
+    deaf: Option<Arc<AtomicBool>>,
 }
 
 impl Input<'_> {
@@ -510,7 +507,7 @@ impl Input<'_> {
     {
         let channels = self.config.channels.max(1) as usize;
         let most = self.config.sample_rate as usize * MAX_SECONDS;
-        let (tape, level, first) = (self.tape, self.level, self.first);
+        let (tape, level, first, deaf) = (self.tape, self.level, self.first, self.deaf);
         self.device.build_input_stream(
             self.config,
             move |data: &[T], _: &_| {
@@ -519,7 +516,8 @@ impl Input<'_> {
                     .map(|f| f.iter().map(|s| f32::from_sample_(*s)).sum::<f32>() / channels as f32)
                     .collect();
                 level.store((rms(&mono) * 9.0).min(1.0).to_bits(), Relaxed);
-                if let Ok(mut t) = tape.lock() {
+                let hears = deaf.as_ref().is_none_or(|d| !d.load(Relaxed));
+                if hears && let Ok(mut t) = tape.lock() {
                     let room = most.saturating_sub(t.len());
                     t.extend(mono.iter().take(room));
                 }
@@ -723,14 +721,13 @@ mod tests {
                 read: (done, true),
                 ..Default::default()
             };
-            trim(&mut tape, &mut parts, RATE);
+            assert_eq!(trim(&mut tape, &mut parts, RATE), seconds <= LONGEST_PART);
             (tape.len(), parts.done, parts.read.0)
         };
         assert_eq!(after(10, 0.0, 0), (RATE, 0, 0), "silence");
         assert_eq!(after(10, 0.2, 0), (10 * RATE, 0, 0), "words that are not done");
         assert_eq!(after(10, 0.2, 4000), (6 * RATE, 0, 0), "words after a request");
-        let half = RATE * LONGEST_PART / 2;
-        assert_eq!(after(LONGEST_PART + 1, 0.2, 0), (half, 0, 0), "talk without an end");
+        after(LONGEST_PART + 1, 0.2, 0);
     }
 
     #[test]
