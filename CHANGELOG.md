@@ -1,0 +1,132 @@
+# Changelog
+
+What changed for users, newest first. A pull request that users notice adds a line under "Unreleased".
+
+## Unreleased
+
+**New**
+- The first time it starts, the orb shows you around: it checks your microphone, asks which AI should do the thinking and when to ask you first, and lets you try it in Notepad. See it again with "Show me how it works" in the orb's menu.
+- "Start with Windows", at the end of that tour and in the settings under Voice.
+
+**Better**
+- Typing where the keyboard already is, such as in Notepad, no longer asks first. Web pages still ask.
+
+## 0.4.0 (2026-12-24)
+
+SpaceLaunch 0.4.0 installs with a double click on Windows, works with a ChatGPT plan, and understands 25 European languages.
+
+**New**
+- An installer for Windows: `spacelaunch-setup-x64.exe`. It installs for you only and needs no administrator.
+- Use a ChatGPT plan through Codex: run `npm install -g @agentclientprotocol/codex-acp`, then say "use codex to ...". OpenCode works too. Gemini, Grok, Cursor and Copilot are set up the same way.
+- 25 European languages for your voice, turned into text on your computer. Commands that need no AI stay English only.
+- Standing instructions that every AI gets, on the Memory page of the settings.
+- Answers read aloud, with the voice of Windows. Off by default.
+- A backup AI that steps in when the default one is down or used up.
+
+**Fixed**
+- "search for ..." on an open YouTube page works with the mouse on the list of suggestions.
+- The orb opens without a black window beside it.
+- The question before sharing an app no longer says screenshots leave your computer when the AI runs on it.
+
+**Good to know**
+- Windows 11, and Linux with X11 (it needs `libasound2`). There is no macOS version yet. Spoken answers are Windows only.
+- An AI app such as Codex has tools of its own. SpaceLaunch switches them off where it can and closes an app that reports using one. An app that uses one without a word cannot be caught.
+- Not tried yet: Gemini, Grok, Cursor and Copilot, a plan that is really used up, and languages other than English and French.
+- The installer was tried on one Windows 11 computer. It is not signed, so Windows may warn you the first time.
+
+## 0.3.1 (2026-12-24)
+
+SpaceLaunch 0.3.1 fixes scrolling by voice, comes with skills for common apps, and can show you where things are.
+
+**Fixed**
+- Scrolling did not work while you held Ctrl+Space, because a browser zooms when Ctrl is down. It now waits until you let go.
+- Keys could go to a tooltip or to the "press F11 to exit" bubble instead of the browser.
+- What it had learned about Excel, Word and PowerPoint was never found again.
+- Many apps ignored keys sent while they were in the background. An app in front now gets the real keyboard.
+
+**New**
+- Skills for common apps that need no AI, such as "next tab", "mute", "new slide" and "go to cell C7". They cover browsers, YouTube, Office, File Explorer, VS Code, VLC and more, and work at any window size. Your own saved way is used first.
+- About 50 websites by name: "open YouTube", "search Amazon for a desk lamp". Folders too: "open downloads".
+- Ask "where do I save this?" and it points there, with a ring and a few words. It presses nothing.
+- "undo that" takes back what it just typed or drew, and "dictate ..." types your words where the cursor is.
+- Say yes or no when it asks you something.
+- It uses an app's own shortcuts, such as Ctrl+S.
+- It learns from any AI: steps that worked twice become a task that needs no AI.
+- Drawing in Word, roughly: Word keeps only the rough shape of a stroke. Paint is better for pictures.
+
+**Good to know**
+- Windows 11, and Linux with X11 (it needs `libasound2`). There is no macOS version yet.
+- The new skills, shortcuts, "undo that" and drawing need Windows.
+- The skills were tried in Edge, YouTube, File Explorer, VS Code, VLC, Word, Excel and PowerPoint. Those for Netflix, Prime Video, Gmail, Google Docs, Firefox, Zen, Notepad, Slack, Discord, Teams, Zoom, Spotify and Obsidian have not been tried in the real apps yet.
+- "search for ..." on an open YouTube page stops before Enter if your mouse pointer rests on the list of suggestions. Move the pointer away, or say "search YouTube for ...".
+- When an app ignores drawing by pen, it takes your real mouse for a few seconds and gives it back when you touch it.
+- "undo that", dictation and spoken yes or no were tested with typed text and recordings, not yet with many real voices. Voice is English only.
+- Of the online services besides Claude, only OpenAI was tested with a real key.
+- The Windows program is not signed, so Windows may warn you the first time.
+
+## 0.3.0 (2026-12-24)
+
+SpaceLaunch 0.3.0 starts on your request while you are still talking, hears better, and connects to many more AIs.
+
+**New**
+- It starts while you speak. "Open ..." and "scroll ..." run at your first short pause, and Claude gets each part of a longer request as you say it. Set `"live": false` to have Claude wait until you finish.
+- A settings window for AIs and their keys, voice, permissions and memory: right-click the orb and choose Settings. On Windows each key is encrypted, tied to one server and never shown again.
+- 20 AIs in Settings, including OpenAI's newest models. Other services can be added in the settings file.
+- It draws in Paint and similar apps, on Windows.
+- The app it works in comes to the front. Set `"front": false` to leave it where it is.
+
+**Better**
+- Speech recognition got 186 of 220 test recordings right, up from 153. The first use downloads about 660 MB.
+- Fewer rounds with the AI, so most tasks finish sooner.
+- Local models are more reliable: they are told what is further down a page, and when nothing has been done yet.
+- Pages of Windows Settings open by name.
+- SSH keys and access tokens ask before they are used, like other secrets.
+
+**Fixed**
+- A web page that is still loading no longer counts as empty.
+- A black square could cover the orb.
+
+**Good to know**
+- Windows 11, and Linux with X11 (it needs `libasound2`). There is no macOS version yet.
+- Starting while you speak was tested with recordings and typed text, not yet with many real voices. Claude is told to wait with sending, buying and deleting until you finish, but that is an instruction, not a lock.
+- Voice is English only, and names are still often misheard.
+- Of the online services besides Claude, only OpenAI was tested with a real key.
+- Drawing does not work in Word, and shortcuts such as Ctrl+S are not possible yet.
+- The Windows program is not signed, so Windows may warn you the first time.
+
+## 0.2.0 (2026-12-24)
+
+SpaceLaunch now has a voice. Hold the orb or Ctrl+Space, say what you want, and it does that in the app in front.
+
+**New**
+- The orb: `spacelaunch orb`. Your speech becomes text on your own computer (English). The first use downloads about 160 MB.
+- On Windows, scrolling, going back, pressing a named button and opening an app happen at once, without an AI.
+- It remembers. Steps that worked in an app are saved as text you can read and edit, and it asks you when it is stuck.
+- `no-ask` and `dry-run` modes. With `no-ask` it can send, buy and delete on its own.
+
+**Fixed**
+- Drop-down lists on web pages open by name.
+- An open folder is no longer confused with the taskbar.
+- A key or a scroll that the app ignored is reported, not called done.
+
+**Good to know**
+- Windows 11 and Linux with X11 (it needs the `libasound2` package, which most desktops have). There is no macOS version yet.
+- Voice often mishears names and some accents, and can repeat a very short word. You can type to the orb instead. A better speech model is next.
+- Local models are not reliable yet.
+- Tested with Claude Code. Other AIs follow their documentation and are not tested by us.
+- The Windows program is not signed, so Windows may warn you the first time.
+
+## 0.1.0 (2026-12-23)
+
+SpaceLaunch lets the AI you already use see and use one desktop app at a time, on Windows and Linux. It asks before sharing an app and before anything risky.
+
+**Install:** download the file for your system, unpack it, and follow the setup table in the [README](https://github.com/RitvikDayal/spacelaunch#readme).
+
+- Works inside AI apps that support MCP, or directly with a model through Ollama, llama.cpp or an OpenAI-style API.
+- Works in the background: your pointer and the window you are typing in stay yours.
+- Three modes: `ask` (default), `no-ask` and `dry-run`.
+- Esc twice stops it. Passwords are never read, and password managers are never shared.
+
+**Known limits:** no macOS version yet, no voice yet, no Ctrl/Alt shortcuts, and Linux on Wayland is untested. The README lists what has been tested with which AI.
+
+Check your download with `SHA256SUMS`, or with `gh attestation verify FILE --repo RitvikDayal/spacelaunch`.

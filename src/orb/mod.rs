@@ -34,9 +34,9 @@ use guide::{Go, Guide, Step};
 use paint::{Liquid, Mood, NOWHERE, Pose};
 use voice::{Heard, Voice};
 
-const SIZE: Vec2 = vec2(430.0, 560.0);
+const SIZE: Vec2 = vec2(430.0, 585.0);
 /// From the orb's middle to the window's bottom, or to its top when the orb is high on the screen.
-const EDGE: f32 = 125.0;
+const EDGE: f32 = 150.0;
 const TEXT_WIDTH: f32 = 380.0;
 /// More text than this does not fit above the orb with its buttons.
 const TALLEST: f32 = 240.0;
@@ -497,6 +497,9 @@ impl Orb {
         let level = self.voice.level();
         let Some(g) = &mut self.guide else { return };
         if g.hear(level, dt) {
+            // It may have failed, or be open and hear only silence.
+            g.mic = None;
+            self.voice.cancel();
             self.voice.try_out(TRY);
         }
         let quiet = self.state == State::Idle && self.text.is_empty() && !self.talk.on;
