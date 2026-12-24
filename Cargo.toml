@@ -2,7 +2,7 @@
 name = "spacelaunch"
 version = "0.5.2"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 license = "MIT"
 description = "Lets an AI app see and use one desktop app at a time"
 publish = false

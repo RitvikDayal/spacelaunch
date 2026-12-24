@@ -3,6 +3,7 @@
 pub mod acp;
 pub mod agent;
 pub mod config;
+pub mod crew;
 pub mod draw;
 pub mod hand;
 pub mod instant;

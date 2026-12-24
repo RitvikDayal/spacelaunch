@@ -23,6 +23,7 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
 use crate::agent::Model;
 use crate::config::{self, Agent, Config};
+use crate::crew;
 use crate::hand::Consent;
 use crate::instant::{self, Overheard, PEEK, Plan};
 use crate::keys;
@@ -180,6 +181,12 @@ struct Request {
     learned: String,
 }
 
+/// From the other AI sessions on this computer.
+enum Crew {
+    Answer(Result<String, String>),
+    News(String),
+}
+
 struct Orb {
     liquid: Liquid,
     mood: Mood,
@@ -227,6 +234,10 @@ struct Orb {
     /// How many were started.
     brains: u64,
     answers: (Sender<Answer>, Receiver<Answer>),
+    /// What orders to sessions came to, and what sessions have to say.
+    crew: (Sender<Crew>, Receiver<Crew>),
+    /// Shown once nothing else is.
+    crew_news: VecDeque<String>,
     keys: Receiver<GlobalHotKeyEvent>,
     /// Dropping it would give the shortcut back.
     _manager: Option<GlobalHotKeyManager>,
@@ -360,6 +371,15 @@ impl Orb {
             let _ = tx.send(e);
             wake.request_repaint();
         }));
+        let crew: (Sender<Crew>, _) = channel();
+        let (news_to, repaint) = (crew.0.clone(), cc.egui_ctx.clone());
+        std::thread::spawn(move || {
+            crew::watch(|n| {
+                let heard = news_to.send(Crew::News(n)).is_ok();
+                repaint.request_repaint();
+                heard
+            });
+        });
         let manager = hotkey.parse::<HotKey>().ok().and_then(|key| {
             let m = GlobalHotKeyManager::new().ok()?;
             m.register(key).ok()?;
@@ -406,6 +426,8 @@ impl Orb {
             unheard: Vec::new(),
             brains: 0,
             answers: channel(),
+            crew,
+            crew_news: VecDeque::new(),
             keys,
             _manager: manager,
             pressed: None,
@@ -738,6 +760,10 @@ impl Orb {
     /// False when it could not be handed over.
     fn submit(&mut self, request: &str) -> bool {
         self.speaker.hush();
+        // Sessions need no screen, so this never waits for what is on it.
+        if self.order(request) {
+            return true;
+        }
         if !self.must_wait(request) {
             return self.run(request);
         }
@@ -748,6 +774,52 @@ impl Orb {
         self.next.push_back((request.into(), self.front));
         self.show(State::Thinking, format!("After this: {request}"));
         true
+    }
+
+    /// Whether this was for the other AI sessions; it is on its way then.
+    fn order(&mut self, request: &str) -> bool {
+        let Ok(settings) = config::load() else { return false };
+        let Some(order) = crew::heard(request, &settings) else {
+            return false;
+        };
+        self.typing = None;
+        self.show(State::Thinking, request);
+        let (to, ctx) = (self.crew.0.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            platform::let_others_show();
+            let _ = to.send(Crew::Answer(crew::run(&order, &settings)));
+            ctx.request_repaint();
+        });
+        true
+    }
+
+    /// Show what came from the other sessions, and never over something else.
+    fn hear_crew(&mut self) {
+        while let Ok(c) = self.crew.1.try_recv() {
+            match c {
+                Crew::News(n) => self.crew_news.push_back(n),
+                Crew::Answer(a) if self.working() => {
+                    self.crew_news.push_back(a.unwrap_or_else(|e| e));
+                }
+                Crew::Answer(Ok(a)) => self.say(&a),
+                Crew::Answer(Err(e)) => self.show(State::Stopped, shorten(&e)),
+            }
+        }
+        let calm = self.state == State::Idle && self.text.is_empty() && self.typing.is_none();
+        if self.crew_news.is_empty() || !calm || self.working() || self.talk.on || self.talk.reading {
+            return;
+        }
+        if self.questions.is_empty() && self.guide.is_none() {
+            let news: Vec<_> = self.crew_news.drain(..).collect();
+            self.say(&news.join("\n"));
+        }
+    }
+
+    fn say(&mut self, what: &str) {
+        self.show(State::Done, shorten(what));
+        if !self.talk.on && config::load().is_ok_and(|c| c.speak) {
+            self.speaker.say(what);
+        }
     }
 
     /// The next request that waits, once the answer before it was there to read.
@@ -1120,6 +1192,7 @@ impl Orb {
         while let Ok(n) = self.news.try_recv() {
             self.hear(n);
         }
+        self.hear_crew();
         while let Ok((id, said)) = self.answers.1.try_recv() {
             let (answer, taken) = match said {
                 Said::Last(answer, taken) => (answer, taken),
@@ -1202,7 +1275,7 @@ impl Orb {
             if can && self.wake_quick().and_then(|q| q.ask(&message)).is_ok() {
                 self.given = Some(request);
                 self.early.running = true;
-            } else if !self.part(request) {
+            } else if crew::may_begin(&said) || !self.part(request) {
                 self.early.left.push(said);
             }
         }
@@ -1856,7 +1929,7 @@ fn reading_time(text: &str) -> Duration {
     Duration::from_millis(3000 + 60 * text.chars().count() as u64)
 }
 
-fn without_window(c: &mut Command) {
+pub(crate) fn without_window(c: &mut Command) {
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;

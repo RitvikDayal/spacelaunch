@@ -151,6 +151,7 @@ const RETRY: Duration = Duration::from_secs(1);
 pub fn chat<'a>(
     model: &Model,
     images: &'a Cell<bool>,
+    sessions: bool,
 ) -> Result<impl FnMut(&Value) -> Result<Reply, String> + use<'a>, String> {
     let local = check_url(&model.url)?;
     // A local model can take minutes for its first answer.
@@ -173,7 +174,7 @@ pub fn chat<'a>(
     let mut wants_thoughts = false;
     Ok(move |messages: &Value| {
         let mut messages = std::borrow::Cow::Borrowed(messages);
-        let functions: Vec<Value> = tools()
+        let functions: Vec<Value> = tools(sessions)
             .as_array()
             .into_iter()
             .flatten()
@@ -455,9 +456,12 @@ pub fn start(task: &str, images: bool, model: &Model, mut session: Session) -> R
         json!({ "role": "user", "content": task }),
     ];
     let images = Cell::new(images);
-    run(&mut messages, images.get(), chat(model, &images)?, |what| {
-        use_it(&mut session, images.get(), what)
-    })
+    run(
+        &mut messages,
+        images.get(),
+        chat(model, &images, session.sessions)?,
+        |what| use_it(&mut session, images.get(), what),
+    )
 }
 
 /// Where each request starts; screenshots are user messages too, but not text.
@@ -510,7 +514,7 @@ pub fn talk(
 ) -> Result<(), String> {
     session.thousandths = model.thousandths;
     let images = Cell::new(images);
-    let mut chat = chat(model, &images)?;
+    let mut chat = chat(model, &images, session.sessions)?;
     let mut messages = vec![json!({ "role": "system", "content": computer_use(instructions) })];
     let mut asked = false;
     for line in input.lines() {
@@ -632,7 +636,7 @@ mod tests {
             thousandths: false,
         };
         let pictures = Cell::new(true);
-        let mut ask = chat(&model, &pictures).unwrap();
+        let mut ask = chat(&model, &pictures, false).unwrap();
         for _ in 0..2 {
             let picture = json!([
                 { "role": "user", "content": [{ "type": "image_url" }] },
@@ -723,11 +727,11 @@ mod tests {
                 c.write_all((head + body).as_bytes()).unwrap();
             }
         });
-        let mut reply = chat(&model(&url), &Cell::new(true)).unwrap()(&json!([])).unwrap();
+        let mut reply = chat(&model(&url), &Cell::new(true), false).unwrap()(&json!([])).unwrap();
         assert_eq!(reply.message().unwrap()["content"], "hi");
         serving.join().unwrap();
         // The server is gone now.
-        let Err(e) = chat(&model(&url), &Cell::new(true)).unwrap()(&json!([])) else {
+        let Err(e) = chat(&model(&url), &Cell::new(true), false).unwrap()(&json!([])) else {
             panic!("no server, yet an answer")
         };
         assert!(e.contains("Is the model's program running"), "{e}");

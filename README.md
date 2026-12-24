@@ -25,7 +25,7 @@ What is new in each version: [CHANGELOG.md](CHANGELOG.md).
 gh attestation verify spacelaunch-windows-x64.zip --repo RitvikDayal/spacelaunch
 ```
 
-**Or build it** with [Rust](https://rustup.rs) 1.88 or newer:
+**Or build it** with [Rust](https://rustup.rs) 1.89 or newer:
 
 ```
 cargo install --locked --git https://github.com/RitvikDayal/spacelaunch
