@@ -41,16 +41,18 @@ const OPENAI: &str = "https://api.openai.com/v1";
 enum Page {
     Ais,
     Voice,
+    Orb,
     Permissions,
     Memory,
     About,
 }
-const PAGES: [(Page, &str, Key); 5] = [
+const PAGES: [(Page, &str, Key); 6] = [
     (Page::Ais, "AIs", Key::Num1),
     (Page::Voice, "Voice", Key::Num2),
-    (Page::Permissions, "Permissions", Key::Num3),
-    (Page::Memory, "Memory", Key::Num4),
-    (Page::About, "About", Key::Num5),
+    (Page::Orb, "Orb", Key::Num3),
+    (Page::Permissions, "Permissions", Key::Num4),
+    (Page::Memory, "Memory", Key::Num5),
+    (Page::About, "About", Key::Num6),
 ];
 
 #[derive(Clone, Copy)]
@@ -752,7 +754,7 @@ impl Window {
     }
 
     fn voice(&mut self, ui: &mut Ui) {
-        let how = "Hold the shortcut or the orb, speak, let go. Changes here apply when the orb starts again.";
+        let how = "How you talk to the orb. A new microphone, shortcut or language applies when the orb starts again.";
         head(ui, "Voice", how);
         let mic = self.settings["mic"].as_str().unwrap_or_default().to_lowercase();
         let mics = self.mics.clone();
@@ -813,6 +815,32 @@ impl Window {
             let how = "To use OpenAI's, save a ChatGPT key on the AIs page first.";
             line(ui, WIDE_LABEL, "", |ui| soft(ui, how));
         }
+    }
+
+    fn orb(&mut self, ui: &mut Ui) {
+        head(ui, "Orb", "How it looks. Changes show at once.");
+        let all = [("small", "Small"), ("medium", "Medium"), ("large", "Large")];
+        let now = self.settings["size"].as_str().unwrap_or("medium").to_string();
+        if let Some(s) = line(ui, WIDE_LABEL, "Size", |ui| choose(ui, "size", &now, &all)) {
+            self.set("size", json!(s));
+        }
+        for (key, label, text, usual) in [
+            ("animation", "Movement", "Orbits and a moving surface", true),
+            (
+                "shrink",
+                "When idle",
+                "Shrink to a small dot; point at it to bring it back",
+                false,
+            ),
+        ] {
+            let mut on = self.settings[key].as_bool().unwrap_or(usual);
+            if line(ui, WIDE_LABEL, label, |ui| ui.checkbox(&mut on, text)).changed() {
+                self.set(key, json!(on));
+            }
+        }
+        let colours =
+            "The colour says what it does, also as a dot: blue listens, purple works, yellow asks you, green is done.";
+        soft(ui, colours);
     }
 
     fn permissions(&mut self, ui: &mut Ui) {
@@ -935,7 +963,8 @@ impl eframe::App for Window {
         let glad = self.glad.is_some_and(|t| t > Instant::now());
         let state = if glad { State::Done } else { State::Idle };
         let dt = ctx.input(|i| i.stable_dt).min(0.1);
-        self.mood.step(state, 0.0, dt, orb::is_calm());
+        let pace = if orb::is_calm() { 0.15 } else { 1.0 };
+        self.mood.step(state, 0.0, dt, pace);
         for (page, _, key) in PAGES {
             if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, key)) {
                 self.go(ctx, page);
@@ -953,6 +982,7 @@ impl eframe::App for Window {
                 match self.page {
                     Page::Ais => return self.ais(ui),
                     Page::Voice => self.voice(ui),
+                    Page::Orb => self.orb(ui),
                     Page::Permissions => self.permissions(ui),
                     Page::Memory => self.memory(ui),
                     Page::About => self.about(ui),
