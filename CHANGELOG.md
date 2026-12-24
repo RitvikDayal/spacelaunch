@@ -11,6 +11,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 - Choose how the orb looks, in the settings under Orb: small, medium or large, with or without movement, and whether it shrinks to a small dot while idle.
 
 **Better**
+- The orb's words are plain white on a dark, slightly see-through panel, without the outline that made them hard to read.
 - Typing where the keyboard already is, such as in Notepad, no longer asks first. Web pages still ask.
 
 **Fixed**
