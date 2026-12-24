@@ -4,6 +4,10 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+## 0.5.0 (2026-12-24)
+
+SpaceLaunch 0.5.0 shows new users around, can listen hands-free, and looks the way you like it.
+
 **New**
 - The first time it starts, the orb shows you around: it checks your microphone, asks which AI should do the thinking and when to ask you first, and lets you try it in Notepad. See it again with "Show me how it works" in the orb's menu.
 - Start with Windows: tick it at the end of that tour, or in the settings under Permissions.
@@ -17,6 +21,13 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 **Fixed**
 - Only one orb can be open at a time on Windows, also when a second copy of SpaceLaunch is started from another folder.
+
+**Good to know**
+- Windows 11, and Linux with X11 (it needs `libasound2`). There is no macOS version yet. The guide's practice, Start with Windows and the limit of one orb are for Windows.
+- Hands-free was tested with a pretend AI and typed words, not yet with real speech. In "Don't ask" mode it acts on whatever it hears, so choose "Ask" with it.
+- The first run was walked through on one Windows 11 computer. A blocked microphone was not tried.
+- An orb of version 0.4.0 or older that is still open is not always noticed. Close it before you update.
+- The program is not signed, so Windows may warn you the first time.
 
 ## 0.4.0 (2026-12-24)
 
