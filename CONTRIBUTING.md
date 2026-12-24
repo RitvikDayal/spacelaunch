@@ -10,7 +10,7 @@ For a code change:
 
 A change to what asks, what is refused or what is sent needs a test that fails without it. Keep changes small, one topic for each pull request, and add a line to `CHANGELOG.md` when users notice it. Prefer little code, and do not add a dependency for a few lines of code.
 
-Wanted most: a macOS backend (`src/platform/`), tests on Wayland, and setup reports for the AI apps marked "no" in the README.
+Wanted most: reports from Macs, tests on Wayland, and setup reports for the AI apps marked "no" in the README.
 
 Code in `vendor/freefall/` comes from [Freefall](https://github.com/walidboulanouar/freefall). List any change there in its README.
 
