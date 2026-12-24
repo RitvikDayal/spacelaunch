@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use freefall_client_core::privacy::is_password_manager;
+use spacelaunch_client_core::privacy::is_password_manager;
 
 use crate::config::{self, Agent};
 use crate::hand::{Consent, Hand, Look, MAX_LINES, Shown, has_fixed_place};

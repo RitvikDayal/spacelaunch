@@ -1,8 +1,8 @@
 use std::process::{Child, Command, Stdio};
 
-use freefall_client_core::privacy::is_password_manager;
-use freefall_client_core::protocol::Mode;
-use freefall_linux::atspi_dbus::DbusSource;
+use spacelaunch_client_core::privacy::is_password_manager;
+use spacelaunch_client_core::protocol::Mode;
+use spacelaunch_linux::atspi_dbus::DbusSource;
 
 use super::{ASK_SECONDS, Opened};
 
@@ -47,19 +47,19 @@ pub fn find(_: &str) -> Result<(), String> {
 /// What the app of a process is called: its program and its accessibility name.
 pub fn names(pid: u32) -> Vec<String> {
     let apps = DbusSource::connect().map(|mut d| d.app_names()).unwrap_or_default();
-    let mut out = freefall_linux::proc::names(pid);
+    let mut out = spacelaunch_linux::proc::names(pid);
     out.extend(apps.into_iter().filter(|(p, _)| *p == pid).map(|(_, n)| n));
     out
 }
 
 pub fn open(app: &str) -> Result<Opened, String> {
-    let real = freefall_linux::real_backends(Mode::Background, Some(app))?;
-    let monitor = freefall_linux::require_monitor(Mode::Background, real.monitor)
-        .map_err(|e| freefall_linux::with_cause(e, real.monitor_error))?;
+    let real = spacelaunch_linux::real_backends(Mode::Background, Some(app))?;
+    let monitor = spacelaunch_linux::require_monitor(Mode::Background, real.monitor)
+        .map_err(|e| spacelaunch_linux::with_cause(e, real.monitor_error))?;
     Ok(Opened {
         backends: real.backends,
         target: real.target.ok_or("no app was bound")?,
-        monitor: freefall_linux::user_monitor(monitor),
+        monitor: spacelaunch_linux::user_monitor(monitor),
         pen: Box::new(|_, _, _| Err("drawing works on Windows only so far".into())),
         // shortcut: not known here; it matters once the orb takes a key here.
         holding: Box::new(|| false),
