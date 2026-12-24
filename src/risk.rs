@@ -64,6 +64,22 @@ pub fn takes_text(el: &AxElement) -> bool {
     matches!(el.role.as_str(), "field" | "document" | "combobox" | "terminal")
 }
 
+static SEARCH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(search|find|filter)\b").unwrap());
+
+/// Return in these opens what was typed, which can carry text out.
+static ADDRESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(address|url|web ?site|link)\b").unwrap());
+
+/// Whether its name says it only looks something up.
+pub fn searches(el: &AxElement) -> bool {
+    let has = |r: &Regex| names(el).iter().any(|n| r.is_match(n));
+    reason(el).is_none() && has(&SEARCH) && !has(&ADDRESS)
+}
+
+/// A field where Return only looks something up.
+pub fn is_search(el: &AxElement) -> bool {
+    takes_text(el) && searches(el)
+}
+
 /// The reason for a word from `always_ask`, which asks in every mode.
 pub const OWN_WORD: &str = "your settings say to ask about it";
 

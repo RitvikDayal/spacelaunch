@@ -3,11 +3,13 @@
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus};
 
+use global_hotkey::hotkey::HotKey;
 use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::agent::Model;
 use crate::hand::Consent;
+use crate::skills::{Memory, computer_use};
 
 pub enum Agent {
     /// The AI's own app, started in this terminal with the request.
@@ -22,6 +24,16 @@ pub struct Config {
     pub always_ask: Vec<String>,
     pub never_apps: Vec<String>,
     pub mode: Consent,
+    /// The folder it writes what it learned to.
+    skills: Option<PathBuf>,
+    /// The user's own notes, such as an Obsidian vault. Only read.
+    notes: Option<PathBuf>,
+    /// A speech service; None is the model on this computer.
+    pub speech: Option<Model>,
+    /// Part of the microphone's name; None is the system's default.
+    pub mic: Option<String>,
+    /// Held to talk to the orb, and the Windows number of its key.
+    pub hotkey: (String, i32),
 }
 
 /// AIs that work without a settings file once their app or key is there.
@@ -81,7 +93,18 @@ fn words(v: &Value, key: &str) -> Result<Vec<String>, String> {
 /// would be worse than not starting.
 fn parse(text: &str) -> Result<Config, String> {
     let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
-    let known_keys = ["default", "agents", "always_ask", "never_apps", "mode"];
+    let known_keys = [
+        "default",
+        "agents",
+        "always_ask",
+        "never_apps",
+        "mode",
+        "speech",
+        "mic",
+        "skills",
+        "notes",
+        "hotkey",
+    ];
     let top = v.as_object().ok_or("the settings must be an object")?;
     if let Some(k) = top.keys().find(|k| !known_keys.contains(&k.as_str())) {
         return Err(format!("unknown setting {k:?}; there is {}", known_keys.join(", ")));
@@ -117,13 +140,60 @@ fn parse(text: &str) -> Result<Config, String> {
             _ => return Err("\"mode\" must be \"ask\", \"no-ask\" or \"dry-run\"".into()),
         },
     };
+    let speech = match &v["speech"] {
+        Value::Null => None,
+        s => match read_agent(s).map_err(|e| format!("\"speech\": {e}"))? {
+            Agent::Model { model, .. } => Some(model),
+            Agent::App(_) => return Err("\"speech\" needs \"url\" and \"model\"".into()),
+        },
+    };
+    let mic = match &v["mic"] {
+        Value::Null => None,
+        m => Some(
+            m.as_str()
+                .filter(|m| !m.trim().is_empty())
+                .ok_or("\"mic\" must be a microphone's name")?,
+        ),
+    };
+    let mic = mic.map(str::to_lowercase);
+    let hotkey = match &v["hotkey"] {
+        Value::Null => "Ctrl+Space",
+        h => h.as_str().ok_or("\"hotkey\" must be text")?,
+    };
+    let key = key_number(hotkey).map_err(|e| format!("\"hotkey\": {e}"))?;
+    let folder = |key: &str| match &v[key] {
+        Value::Null => Ok(None),
+        f => f
+            .as_str()
+            .map(PathBuf::from)
+            .filter(|f| f.is_absolute())
+            .map(Some)
+            .ok_or(format!("{key:?} must be the full path of a folder")),
+    };
     Ok(Config {
+        skills: folder("skills")?,
+        notes: folder("notes")?,
         mode,
+        speech,
+        mic,
+        hotkey: (hotkey.into(), key),
         default,
         agents,
         always_ask: words(&v["always_ask"], "always_ask")?,
         never_apps: words(&v["never_apps"], "never_apps")?,
     })
+}
+
+/// Only keys whose number is sure: a wrong one would leave the microphone open.
+fn key_number(hotkey: &str) -> Result<i32, String> {
+    let key = hotkey.parse::<HotKey>().map_err(|e| e.to_string())?.key.to_string();
+    let last = key.bytes().last().unwrap_or_default() as i32;
+    match (key.as_str(), key.strip_prefix('F').and_then(|n| n.parse::<i32>().ok())) {
+        ("Space", _) => Ok(0x20),
+        (_, Some(n @ 1..=24)) => Ok(0x6f + n),
+        (k, _) if k.starts_with("Key") || k.starts_with("Digit") => Ok(last),
+        _ => Err("the key must be Space, a letter, a digit or F1 to F24".into()),
+    }
 }
 
 fn read_agent(a: &Value) -> Result<Agent, String> {
@@ -166,6 +236,27 @@ fn read_agent(a: &Value) -> Result<Agent, String> {
 }
 
 impl Config {
+    pub fn memory(&self) -> Memory {
+        let ours = || path().map(|p| p.with_file_name("skills"));
+        Memory {
+            skills: self.skills.clone().or_else(ours),
+            notes: self.notes.clone(),
+        }
+    }
+
+    /// The request as its agent should hear it: "use claude to search" is
+    /// "search" for claude, which would otherwise start another claude.
+    pub fn addressed(request: &str, name: &str) -> String {
+        let to = format!(
+            r"(?is)^\s*(?:please\s+)?(?:use|ask|let|have|tell)\s+{}\s+(?:to\s+)?(\S.*)$",
+            regex::escape(name)
+        );
+        let said = Regex::new(&to)
+            .ok()
+            .and_then(|r| Some(r.captures(request)?[1].to_string()));
+        said.unwrap_or_else(|| request.into())
+    }
+
     /// The agent the request names, else the default. A name counts only after
     /// a word like "use", so "notes on the Gemini program" does not pick one.
     /// "use qwen-local" means qwen-local even when there is also a qwen.
@@ -182,8 +273,12 @@ impl Config {
                 found = Some((m.start(), name.as_str()));
             }
         }
-        let name = found.map_or(self.default.as_str(), |(_, n)| n);
-        let (_, settings) = self.agents.iter().find(|(n, _)| n == name).ok_or("no such agent")?;
+        self.agent(found.map_or(self.default.as_str(), |(_, n)| n))
+    }
+
+    /// The agent with this name.
+    pub fn agent(&self, name: &str) -> Result<(&str, Agent), String> {
+        let (name, settings) = self.agents.iter().find(|(n, _)| n == name).ok_or("no such agent")?;
         let agent = read_agent(settings)?;
         if let (Agent::Model { model, .. }, Some(var)) = (&agent, settings["key_env"].as_str())
             && model.key.is_none()
@@ -213,6 +308,89 @@ fn find_program(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// What Claude Code needs to have these tools without any setup. SpaceLaunch
+/// asks the user itself, so Claude need not ask before each call.
+fn claude_options() -> Result<[String; 2], String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let file = path().ok_or("no settings folder")?.with_file_name("claude-mcp.json");
+    let tools = json!({ "mcpServers": { "spacelaunch": { "command": exe } } });
+    file.parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&file, tools.to_string()))
+        .map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok([
+        format!("--mcp-config={}", file.display()),
+        "--allowedTools=mcp__spacelaunch".into(),
+    ])
+}
+
+/// Start a request's AI in a terminal window of its own.
+pub fn open_window(request: &str) -> Result<(), String> {
+    let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+    // One argument with a space in it is a request, so a single word gets one.
+    c.arg(format!("{} ", request.trim()));
+    if let Some(home) = std::env::home_dir() {
+        c.current_dir(home);
+    }
+    in_a_terminal(c)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("No terminal: {e}"))
+}
+
+/// The program that answers the orb for this agent, or None when that AI only
+/// has a terminal app.
+pub fn assistant(name: &str, agent: &Agent) -> Result<Option<Command>, String> {
+    let mut c = match agent {
+        Agent::Model { .. } => {
+            let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+            c.args(["talk", name]);
+            c
+        }
+        Agent::App(run) => {
+            let (program, args) = run.split_first().ok_or("no command")?;
+            let found = find_program(program).ok_or_else(|| format!("{program} is not installed"))?;
+            if found.file_stem().is_none_or(|n| n != "claude") {
+                return Ok(None);
+            }
+            let mut c = Command::new(found);
+            c.env("NoDefaultCurrentDirectoryInExePath", "1");
+            c.args(args).args(["-p", "--verbose"]);
+            c.args(["--input-format=stream-json", "--output-format=stream-json"]);
+            // These tools and nothing else: no shell, files, web, or plugins of the user's.
+            c.args(claude_options()?)
+                .args(["--strict-mcp-config", "--tools=", "--setting-sources="]);
+            c.arg("--no-session-persistence")
+                .arg(format!("--system-prompt={}", computer_use()));
+            c
+        }
+    };
+    if let Some(home) = std::env::home_dir() {
+        c.current_dir(home);
+    }
+    Ok(Some(c))
+}
+
+#[cfg(windows)]
+fn in_a_terminal(mut c: Command) -> Command {
+    const CREATE_NEW_CONSOLE: u32 = 0x10;
+    // Stopping the AI that asked for this window must not close it.
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    let flags = CREATE_NEW_CONSOLE | CREATE_BREAKAWAY_FROM_JOB;
+    std::os::windows::process::CommandExt::creation_flags(&mut c, flags);
+    c
+}
+
+#[cfg(not(windows))]
+fn in_a_terminal(c: Command) -> Command {
+    let mut t = Command::new("x-terminal-emulator");
+    t.arg("-e").arg(c.get_program()).args(c.get_args());
+    if let Some(d) = c.get_current_dir() {
+        t.current_dir(d);
+    }
+    t
+}
+
 /// Start the AI's own app here, with the request as its first message.
 pub fn open(run: &[String], request: &str) -> Result<ExitStatus, String> {
     // A request that looks like an option could change how the app runs.
@@ -221,10 +399,16 @@ pub fn open(run: &[String], request: &str) -> Result<ExitStatus, String> {
     }
     let (program, args) = run.split_first().ok_or("no command")?;
     let found = find_program(program).ok_or_else(|| format!("{program} is not installed"))?;
+    let ours = if found.file_stem().is_some_and(|n| n == "claude") {
+        claude_options()?.to_vec()
+    } else {
+        Vec::new()
+    };
     Command::new(found)
         // cmd.exe, which runs .cmd files, looks in the current folder first.
         .env("NoDefaultCurrentDirectoryInExePath", "1")
         .args(args)
+        .args(ours)
         .arg(request)
         .status()
         .map_err(|e| format!("{program}: {e}"))
@@ -233,6 +417,19 @@ pub fn open(run: &[String], request: &str) -> Result<ExitStatus, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ai_does_not_hear_its_own_name() {
+        for (said, heard) in [
+            ("Use Claude to search for x", "search for x"),
+            ("ask claude what this is", "what this is"),
+            ("search for claude", "search for claude"),
+            ("use claude's page", "use claude's page"),
+            ("use claude", "use claude"),
+        ] {
+            assert_eq!(super::Config::addressed(said, "claude"), heard);
+        }
+    }
 
     #[test]
     fn the_request_picks_the_agent() {
@@ -263,6 +460,19 @@ mod tests {
     }
 
     #[test]
+    fn knows_the_number_of_the_hotkey() {
+        for (h, n) in [
+            ("Ctrl+Space", 0x20),
+            ("Alt+A", 0x41),
+            ("Ctrl+Shift+7", 0x37),
+            ("F9", 0x78),
+            ("Ctrl+F24", 0x87),
+        ] {
+            assert_eq!(key_number(h), Ok(n), "{h}");
+        }
+    }
+
+    #[test]
     fn asking_is_the_default() {
         assert_eq!(parse("{}").unwrap().mode, Consent::Ask);
         assert_eq!(parse(r#"{"mode":"no-ask"}"#).unwrap().mode, Consent::NoAsk);
@@ -288,6 +498,12 @@ mod tests {
             r#"{"default":5}"#,
             r#"{"mode":"yolo"}"#,
             r#"{"mode":true}"#,
+            r#"{"speech":{"run":["x"]}}"#,
+            r#"{"speech":{"url":"http://x"}}"#,
+            r#"{"mic":""}"#,
+            r#"{"notes":"relative/folder"}"#,
+            r#"{"hotkey":"banana"}"#,
+            r#"{"hotkey":"Ctrl+Home"}"#,
             r#"{"agents":{"a":{"url":"http://x","model":"m","key_env":5}}}"#,
             "[]",
         ] {

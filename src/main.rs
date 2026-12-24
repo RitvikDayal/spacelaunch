@@ -4,10 +4,11 @@ use spacelaunch::agent::{self, Model};
 use spacelaunch::config::{self, Agent};
 use spacelaunch::hand::Consent;
 use spacelaunch::mcp::Session;
-use spacelaunch::{mcp, platform, risk};
+use spacelaunch::{instant, mcp, orb, platform, risk};
 
 const USAGE: &str = "usage:
   spacelaunch \"use gemini to prepare notes on X\"        start the AI you name with your request
+  spacelaunch orb                                        the orb: hold it and say what you want
   spacelaunch [--text]                                   tools for an AI app (MCP over stdio)
   spacelaunch run --model NAME [--url URL] [--text] TASK  use a model directly
 
@@ -47,12 +48,29 @@ fn main() {
         (false, true) => Consent::DryRun,
         (false, false) => settings.mode,
     };
-    let session = Session::new(settings.never_apps.clone(), consent);
+    let session = Session::new(settings.never_apps.clone(), consent, settings.memory());
     let answer = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] | ["--text"] => {
             or_fail(platform::init());
             let (input, output) = (std::io::stdin().lock(), std::io::stdout().lock());
             return or_fail(mcp::serve(input, output, args.is_empty(), session).map_err(|e| e.to_string()));
+        }
+        ["orb"] if no_ask || dry_run => or_fail(Err("the orb takes \"mode\" from the settings".into())),
+        ["orb"] => return or_fail(orb::run(&settings)),
+        // The orb starts these two: for what needs no AI, and for a model that has no program of its own.
+        ["instant"] => {
+            or_fail(platform::init());
+            let (input, output) = (std::io::stdin().lock(), std::io::stdout().lock());
+            return or_fail(instant::serve(input, output, session.direct()));
+        }
+        ["talk", name] => {
+            let (_, chosen) = or_fail(settings.agent(name));
+            let Agent::Model { model, images } = chosen else {
+                usage()
+            };
+            or_fail(platform::init());
+            let (input, output) = (std::io::stdin().lock(), std::io::stdout().lock());
+            return or_fail(agent::talk(input, output, images, &model, session));
         }
         ["run", ref rest @ ..] => {
             let (mut images, mut name, mut task) = (true, None, None);

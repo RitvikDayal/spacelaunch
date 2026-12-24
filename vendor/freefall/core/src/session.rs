@@ -829,6 +829,9 @@ impl<T: Transport> Client<T> {
         let action = match line {
             Line::PressElement { .. } => AxAction::Press,
             Line::FocusElement { .. } => AxAction::Focus,
+            Line::TypeElement {
+                text, replace: true, ..
+            } => AxAction::Replace(text.clone()),
             Line::TypeElement { text, .. } => AxAction::Insert(text.clone()),
             _ => unreachable!(),
         };
@@ -849,8 +852,7 @@ impl<T: Transport> Client<T> {
         }
         if self.cfg.mode == Mode::Background
             && (matches!(action, AxAction::Focus)
-                || (matches!(action, AxAction::Press)
-                    && matches!(current.role.as_str(), "field" | "combobox" | "document")))
+                || (matches!(action, AxAction::Press) && matches!(current.role.as_str(), "field" | "document")))
         {
             return Err(
                 "background_focus: focusing would steal the foreground in Background mode; use coordinates or Drive mode"
@@ -862,12 +864,12 @@ impl<T: Transport> Client<T> {
             let verb = match action {
                 AxAction::Press => "press",
                 AxAction::Focus => "focus",
-                AxAction::Insert(_) => "insert",
+                AxAction::Insert(_) | AxAction::Replace(_) => "insert",
             };
             return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
         }
         let secure = current.role == privacy::SECURE_ROLE;
-        if secure && let AxAction::Insert(text) = &action {
+        if secure && let AxAction::Insert(text) | AxAction::Replace(text) = &action {
             // Never typed into without the user's yes on this line. With it:
             // AX focus, then the keys (a password field's value is never read
             // or set through accessibility).

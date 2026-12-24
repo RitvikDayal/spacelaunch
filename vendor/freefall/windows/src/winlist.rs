@@ -148,10 +148,16 @@ impl RawWindow {
 
 /// Visible windows (not cloaked, not minimized) with their owning app
 /// instance; windows whose process start time cannot be read are left out
-/// (they can never match a binding). Order kept: topmost first.
+/// (they can never match a binding). Order kept: topmost first. While a folder
+/// window is open the desktop and the taskbars are left out, as in
+/// [`ax_windows`]: the taskbar is above every folder, so it would be taken for
+/// File Explorer.
 pub fn window_infos(raws: &[RawWindow], start_time: &dyn Fn(u32) -> Option<u64>) -> Vec<(isize, WindowInfo)> {
+    let folder = raws
+        .iter()
+        .any(|w| w.on_screen() && FOLDER_CLASSES.contains(&w.class.as_str()));
     raws.iter()
-        .filter(|w| w.visible)
+        .filter(|w| w.visible && !(folder && is_shell_window(&w.class)))
         .filter_map(|w| {
             let (pid, _) = owner(w);
             let start_time = start_time(pid)?;
@@ -567,6 +573,28 @@ mod tests {
             paint_order(&list, host).is_empty(),
             "the frame host owns no attributed frame"
         );
+    }
+
+    #[test]
+    fn the_taskbar_is_not_taken_for_an_open_folder() {
+        let shell = |class: &str, hwnd, pid| RawWindow {
+            class: class.into(),
+            ..raw(hwnd, pid, [0, 0, 400, 300])
+        };
+        let mut raws = vec![
+            shell("Shell_TrayWnd", 1, 7),
+            shell("CabinetWClass", 2, 8),
+            shell("Progman", 3, 7),
+        ];
+        let hwnds = |raws: &[RawWindow]| -> Vec<isize> {
+            window_infos(raws, &|p| Some(p as u64))
+                .iter()
+                .map(|(h, _)| *h)
+                .collect()
+        };
+        assert_eq!(hwnds(&raws), [2]);
+        raws.remove(1);
+        assert_eq!(hwnds(&raws), [1, 3], "only the desktop: it can still be used");
     }
 
     /// The desktop from public #1240: Store Notepad and Store Calculator,

@@ -95,6 +95,14 @@ fn wheel_window(h: HWND, target: TargetBinding) -> HWND {
     if owned_by(around, target) { around } else { h }
 }
 
+/// Edge, Chrome and Electron apps take a posted key and do nothing with it
+/// while another app is in front.
+fn drops_keys(h: HWND, target: TargetBinding) -> bool {
+    // SAFETY: a plain query.
+    let front = unsafe { GetForegroundWindow() };
+    probe::class_name(h).starts_with("Chrome_") && probe::owner_of(front).0 != target.pid
+}
+
 fn post(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
     // SAFETY: PostMessageW copies the values; the window was checked to be the target's.
     unsafe { PostMessageW(Some(h), msg, WPARAM(wparam), LPARAM(lparam)) }.map_err(err("post"))
@@ -142,6 +150,9 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                     Some(h) => h,
                     None => *focus.insert(focus_window(target)?),
                 };
+                if drops_keys(h, target) {
+                    return Err("key_behind".into());
+                }
                 // SAFETY: a pure mapping call.
                 let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) };
                 let extended = keys::EXTENDED_VKS.contains(&vk);

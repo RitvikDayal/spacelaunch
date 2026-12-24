@@ -1,4 +1,4 @@
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use freefall_client_core::privacy::is_password_manager;
 use freefall_client_core::protocol::Mode;
@@ -11,6 +11,25 @@ pub const STOP_HINT: &str = "Press Esc twice (X11) or the stop shortcut (Wayland
 
 pub fn init() -> Result<(), String> {
     Ok(())
+}
+
+/// A process and all it starts. Dropping this ends them.
+pub struct Family(u32);
+
+impl Family {
+    /// The child must have been started with `process_group(0)`.
+    pub fn of(child: &Child) -> Result<Family, String> {
+        Ok(Family(child.id()))
+    }
+}
+
+impl Drop for Family {
+    fn drop(&mut self) {
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &format!("-{}", self.0)])
+            .stderr(Stdio::null())
+            .status();
+    }
 }
 
 pub fn apps() -> Result<Vec<String>, String> {
@@ -57,4 +76,20 @@ pub fn ask(question: &str) -> bool {
         .status()
         .inspect_err(|e| eprintln!("spacelaunch: install zenity, so it can ask you; until then the answer is no ({e})"))
         .is_ok_and(|s| s.success())
+}
+
+/// Apps that can be started, as name and system id.
+pub fn installed() -> Result<Vec<(String, String)>, String> {
+    Err("starting apps works on Windows only so far; ask the user to open it".into())
+}
+pub fn launch(_: &str) -> Result<(), String> {
+    installed().map(|_| ())
+}
+
+/// shortcut: Windows only; without it the AI asks which app is meant.
+pub fn app_of(_: isize) -> Option<String> {
+    None
+}
+pub fn title(_: &str) -> Option<String> {
+    None
 }

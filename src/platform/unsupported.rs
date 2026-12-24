@@ -7,6 +7,12 @@ const WHY: &str = "SpaceLaunch has no backend for this system yet (Windows and L
 pub fn init() -> Result<(), String> {
     Err(WHY.into())
 }
+pub struct Family;
+impl Family {
+    pub fn of(_: &std::process::Child) -> Result<Family, String> {
+        Err(WHY.into())
+    }
+}
 pub fn apps() -> Result<Vec<String>, String> {
     Err(WHY.into())
 }
@@ -21,4 +27,20 @@ pub fn open(_: &str) -> Result<Opened, String> {
 }
 pub fn ask(_: &str) -> bool {
     false
+}
+
+/// Apps that can be started, as name and system id.
+pub fn installed() -> Result<Vec<(String, String)>, String> {
+    Err("starting apps works on Windows only so far; ask the user to open it".into())
+}
+pub fn launch(_: &str) -> Result<(), String> {
+    installed().map(|_| ())
+}
+
+/// shortcut: Windows only; without it the AI asks which app is meant.
+pub fn app_of(_: isize) -> Option<String> {
+    None
+}
+pub fn title(_: &str) -> Option<String> {
+    None
 }

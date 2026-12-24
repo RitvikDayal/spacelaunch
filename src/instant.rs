@@ -1,0 +1,392 @@
+//! Requests that need no AI: plain commands, and tasks it learned as lines.
+//! Anything it is not sure about goes to the AI.
+
+use std::io::{BufRead, Write};
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
+
+use freefall_lines::keys::normalize_key;
+use regex::Regex;
+use serde_json::{Value, json};
+
+use crate::agent::said_in;
+use crate::hand::{MAX_LINES, SAID_NO, STOPPED, Shown, needs_no_look};
+use crate::mcp::{Session, open_exactly};
+use crate::platform;
+
+/// "again" means the last scroll for this long.
+const AGAIN: Duration = Duration::from_secs(15);
+/// How long a page may take to list its controls after the first look.
+const LISTED: Duration = Duration::from_millis(1200);
+const LONGEST_NAME: usize = 60;
+const NOT_DONE: &str = "I did not do it.";
+
+#[derive(Debug, PartialEq)]
+pub enum Plan {
+    /// Parts of the app's height; up is negative.
+    Scroll(f32),
+    /// The last scroll again, times this.
+    Again(f32),
+    /// The first of these names that exactly one control has.
+    Press(Vec<String>),
+    Open(String),
+    Lines(Vec<String>),
+}
+
+fn re(s: &str) -> Regex {
+    Regex::new(&format!("(?i){s}")).unwrap()
+}
+
+static POLITE: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^(?:(?:please|now|okay|ok|hey|spacelaunch|can you|could you)[\s,]+)+"));
+static PLEASE: LazyLock<Regex> = LazyLock::new(|| re(r"[\s,]+(?:please|instead)$"));
+static SCROLL: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^(?:scroll|page) (up|down)(?: (?:by )?(?:(a (?:little )?bit|a little|slightly)|(a lot)|(half) a page|(a|one|two|three|four|five|[1-9]) (?:full )?(?:pages?|times)))?$",
+    )
+});
+static AGAIN_MORE: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^(?:(a (?:little|bit) more)|again|once more|more|keep (?:going|scrolling))$"));
+static PRESS: LazyLock<Regex> = LazyLock::new(|| re(r"^(click|press|tap)(?: on)?(?: the)? (.+)$"));
+static POINTING: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:it|this|that|these|those|here|there|ones?)\b"));
+static OPEN: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:open|launch|start)(?: the)? (.+?)(?: app)?$"));
+/// The same button is called differently from app to app.
+static BUTTONS: LazyLock<[(Regex, &[&str]); 4]> = LazyLock::new(|| {
+    [
+        (re("^(?:go )?back$"), &["Back"]),
+        (re("^go forward$"), &["Forward"]),
+        (
+            re("^(?:reload|refresh)(?: (?:the|this) page)?$"),
+            &["Refresh", "Reload", "Reload this page"],
+        ),
+        (re("^(?:open )?(?:a )?new tab$"), &["New Tab", "Open a new tab"]),
+    ]
+});
+static SEARCH: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:search(?: for)?|look (?:for|up)|find)\b"));
+/// "find out who", "search again": not words to search for.
+static NOT_WORDS: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:at|out|again|me|who|what|where|when|why|how|whether)\b"));
+/// "search for a title": what comes before the last words stays the same.
+static TASK: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^(.+?) (?:(?:a|an|some|the) \w+(?: \w+)?|something|someone|<[^<>]+>)$"));
+static BLANK: LazyLock<Regex> = LazyLock::new(|| re("<[^<>]+>"));
+/// More than a name: another step, another app, or something said before.
+static MORE_THAN_A_NAME: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"[,;:?\n]|\b(?:and|then|but|or|after|before|until|it|this|that|these|those|ones?|same|my|our|his|her|their|",
+        r"first|second|third|last|next|previous|others?|another|something|anything|on|in|using|with|from|if|not)\b"
+    ))
+});
+
+/// What to do without asking an AI; None when it takes one.
+pub fn plan(request: &str, learned: &str) -> Option<Plan> {
+    let said = request.trim().trim_end_matches(['.', '!']).trim();
+    let said = POLITE.replace(said, "");
+    let said = PLEASE
+        .replace(&said, "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if let Some(c) = SCROLL.captures(&said) {
+        let times = c.get(5).map(|n| {
+            let n = n.as_str().to_lowercase();
+            let words = ["a", "one", "two", "three", "four", "five"];
+            words
+                .iter()
+                .position(|w| *w == n)
+                .map_or_else(|| n.parse().unwrap_or(1.0), |i| i.max(1) as f32)
+        });
+        // A little less than a page, so the last lines stay in sight.
+        let pages = match (c.get(2), c.get(3), c.get(4), times) {
+            (Some(_), ..) => 0.25,
+            (_, Some(_), ..) => 2.0,
+            (_, _, Some(_), _) => 0.5,
+            (.., Some(n)) => 0.85 * n,
+            _ => 0.6,
+        };
+        return Some(Plan::Scroll(if c[1].eq_ignore_ascii_case("up") {
+            -pages
+        } else {
+            pages
+        }));
+    }
+    if let Some(c) = AGAIN_MORE.captures(&said) {
+        return Some(Plan::Again(if c.get(1).is_some() { 0.5 } else { 1.0 }));
+    }
+    // What was learned about this app knows better than the general rules.
+    if let Some(lines) = task(&said, learned) {
+        return Some(Plan::Lines(lines));
+    }
+    if let Some((_, names)) = BUTTONS.iter().find(|(r, _)| r.is_match(&said)) {
+        return Some(Plan::Press(names.iter().map(|n| n.to_string()).collect()));
+    }
+    let short = |n: &str| n.chars().count() <= LONGEST_NAME;
+    if let Some(c) = PRESS.captures(&said) {
+        let name = &c[2];
+        // "press home" can mean the key.
+        let key = c[1].eq_ignore_ascii_case("press") && normalize_key(name, cfg!(windows)).is_some();
+        if key || !short(name) || POINTING.is_match(name) {
+            return None;
+        }
+        // It can be called "Radio button", so the whole name goes first.
+        let mut names = vec![name.to_string()];
+        names.extend(name.strip_suffix(" button").map(String::from));
+        return Some(Plan::Press(names));
+    }
+    let name = OPEN.captures(&said)?[1].to_string();
+    (short(&name) && !MORE_THAN_A_NAME.is_match(&name)).then_some(Plan::Open(name))
+}
+
+/// The lines of the one learned task this asks for, when it is only lines.
+fn task(said: &str, learned: &str) -> Option<Vec<String>> {
+    let mut found = learned.split("\n## ").skip(1).filter_map(|section| {
+        let (heading, steps) = section.split_once('\n')?;
+        // The next app's notes can follow the last section.
+        let steps = steps.split("\nWhat you learned before about ").next()?;
+        lines_for(said, heading.trim(), steps)
+    });
+    let one = found.next()?;
+    found.next().is_none().then_some(one)
+}
+
+fn lines_for(said: &str, heading: &str, steps: &str) -> Option<Vec<String>> {
+    let mut lines: Vec<&str> = steps.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    while lines.last().is_some_and(|l| l.starts_with("wait")) {
+        lines.pop();
+    }
+    if lines.is_empty() || lines.len() > MAX_LINES || !lines.iter().all(|l| needs_no_look(l)) {
+        return None;
+    }
+    let mut blanks: Vec<&str> = lines
+        .iter()
+        .flat_map(|l| BLANK.find_iter(l))
+        .map(|m| m.as_str())
+        .collect();
+    blanks.sort_unstable();
+    blanks.dedup();
+    let blank = match blanks[..] {
+        [] => {
+            let same = said.eq_ignore_ascii_case(heading);
+            return same.then(|| lines.iter().map(|l| l.to_string()).collect());
+        }
+        [one] => one,
+        _ => return None,
+    };
+    let verb = |s: &str| SEARCH.replace(s, "search for").to_lowercase();
+    let start = verb(&TASK.captures(heading)?[1]) + " ";
+    let said = SEARCH.replace(said, "search for");
+    let words = said
+        .get(start.len()..)
+        .filter(|_| said.to_lowercase().starts_with(&start))?
+        .trim();
+    if words.is_empty() || words.chars().count() > 100 || MORE_THAN_A_NAME.is_match(words) || NOT_WORDS.is_match(words)
+    {
+        return None;
+    }
+    // The lines hold their text in quotes, the way JSON does.
+    let quoted = json!(words).to_string();
+    let inner = &quoted[1..quoted.len() - 1];
+    Some(lines.iter().map(|l| l.replace(blank, inner)).collect())
+}
+
+struct Runner {
+    session: Session,
+    scrolled: Option<(f32, Instant)>,
+}
+
+impl Runner {
+    /// Ok: the answer for the user. Err: what the AI should know when it takes over.
+    fn run(&mut self, app: &str, plan: Plan) -> Result<String, String> {
+        // The app from last time can have another window in front, or its title
+        // can hold the name of the app that is in front now.
+        self.session.detach();
+        let scrolled = self.scrolled.take();
+        let pages = match plan {
+            Plan::Scroll(pages) => pages,
+            Plan::Again(times) => match scrolled {
+                Some((pages, at)) if at.elapsed() < AGAIN => pages * times,
+                _ => return Err(String::new()),
+            },
+            Plan::Press(names) => {
+                let name = self.on_screen(app, &names, |n| n == 1)?.ok_or("")?;
+                let line = format!("press {}", json!(name));
+                return self.act(app, &[line], format!("Pressed {name}."));
+            }
+            Plan::Open(name) => {
+                // "open settings" can also mean the button in this app.
+                match self.on_screen(app, std::slice::from_ref(&name), |n| n > 0) {
+                    Ok(Some(_)) => return Err(String::new()),
+                    Err(e) if e.contains(STOPPED) => return Err(e),
+                    // An app that cannot be read does not keep another from opening.
+                    _ => {}
+                }
+                return open_exactly(&mut self.session, &name);
+            }
+            Plan::Lines(lines) => return self.act(app, &lines, "Done.".into()),
+        };
+        let done = self.session.attach(app)?.scroll(pages);
+        self.scrolled = Some((pages, Instant::now()));
+        self.outcome(done, if pages < 0.0 { "Scrolled up." } else { "Scrolled down." }.into())
+    }
+
+    /// The first of these names that the right number of controls have.
+    fn on_screen(&mut self, app: &str, names: &[String], fits: fn(usize) -> bool) -> Result<Option<String>, String> {
+        let hand = self.session.attach(app)?;
+        let until = Instant::now() + LISTED;
+        loop {
+            hand.look()?;
+            if let Some(n) = names.iter().find(|n| fits(hand.count(n))) {
+                return Ok(Some(n.clone()));
+            }
+            if Instant::now() > until {
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn act(&mut self, app: &str, lines: &[String], answer: String) -> Result<String, String> {
+        // Only names are used, so nothing depends on an older screen.
+        let done = self.session.attach(app)?.act(lines, Shown::Nothing);
+        self.outcome(done, answer)
+    }
+
+    fn outcome(&self, done: Result<String, String>, answer: String) -> Result<String, String> {
+        let out = done.unwrap_or_else(|e| e);
+        if self.session.is_dry() {
+            return Ok(out);
+        }
+        if out.contains(SAID_NO) {
+            return Ok(NOT_DONE.into());
+        }
+        let ok = |l: &str| l.starts_with("ok: ") || l.starts_with("not needed: ");
+        if out.lines().all(ok) { Ok(answer) } else { Err(out) }
+    }
+}
+
+/// `spacelaunch instant`: does what `plan` finds, for the orb. It speaks the
+/// same lines as the AI does; an error means the AI has to do it.
+pub fn serve(input: impl BufRead, mut output: impl Write, session: Session) -> Result<(), String> {
+    // Listing the installed apps takes a second, so it starts right away.
+    std::thread::spawn(platform::installed_once);
+    let mut runner = Runner {
+        session,
+        scrolled: None,
+    };
+    for line in input.lines() {
+        let line = line.map_err(|e| e.to_string())?;
+        let m: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+        let content = m["message"]["content"].as_str().unwrap_or_default();
+        let done = match said_in(content) {
+            Some((app, said, learned)) => match plan(said, learned) {
+                // After a stop nothing goes on, so the AI does not hear of it.
+                Some(p) => runner.run(app, p).or_else(|e| {
+                    if e.contains(STOPPED) {
+                        Ok(NOT_DONE.into())
+                    } else {
+                        Err(e)
+                    }
+                }),
+                None => Err(String::new()),
+            },
+            None => Err(String::new()),
+        };
+        let failed = done.is_err();
+        let said = done.unwrap_or_else(|e| e);
+        let result = json!({ "type": "result", "subtype": "success", "is_error": failed, "result": said });
+        writeln!(output, "{result}")
+            .and_then(|()| output.flush())
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LEARNED: &str = "\nWhat you learned before about prime-video:\n# Prime Video\n\nWritten by SpaceLaunch.\n\n\
+        ## search for a title\n\npress \"Search Prime Video\"\nfill \"Search\" \"<title>\"\npress Return\nwait 1500\n\n\
+        ## make the player full screen\n\npress \"Fullscreen\"\n\n\
+        ## play a title\n\nOpen its card, then press \"<title>\"\n\n\
+        ## close everything\n\npress \"Close\"\npress #4\n";
+
+    fn lines(l: &[&str]) -> Option<Plan> {
+        Some(Plan::Lines(l.iter().map(|l| l.to_string()).collect()))
+    }
+
+    #[test]
+    fn plain_commands_need_no_ai() {
+        let press = |n: &[&str]| Some(Plan::Press(n.iter().map(|n| n.to_string()).collect()));
+        for (said, want) in [
+            ("Scroll down.", Some(Plan::Scroll(0.6))),
+            ("please scroll up a little", Some(Plan::Scroll(-0.25))),
+            ("scroll down two pages", Some(Plan::Scroll(1.7))),
+            ("scroll down 3 times", Some(Plan::Scroll(0.85 * 3.0))),
+            ("again", Some(Plan::Again(1.0))),
+            ("Go back", press(&["Back"])),
+            (
+                "click on the Watch Later button",
+                press(&["Watch Later button", "Watch Later"]),
+            ),
+            ("click copy link", press(&["copy link"])),
+            ("click Home", press(&["Home"])),
+            ("Can you open Prime Video?", None), // a question mark may be a real question
+            ("Can you open Prime Video", Some(Plan::Open("Prime Video".into()))),
+        ] {
+            assert_eq!(plan(said, ""), want, "{said}");
+        }
+    }
+
+    #[test]
+    fn anything_with_more_to_it_goes_to_the_ai() {
+        for said in [
+            "scroll down until you see the price",
+            "open Notepad and write a poem",
+            "open the first one",
+            "open it",
+            "search for panchayat",
+            "go back to the inbox",
+            "click it",
+            "press home",
+            "press enter",
+            "what is on my screen",
+            "",
+        ] {
+            assert_eq!(plan(said, ""), None, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_learned_task_runs_with_the_new_words() {
+        let search = |w: &str| {
+            let fill = format!("fill \"Search\" \"{w}\"");
+            lines(&["press \"Search Prime Video\"", &fill, "press Return"])
+        };
+        assert_eq!(plan("search for Panchayat instead", LEARNED), search("Panchayat"));
+        assert_eq!(plan("Find apocalypse now", LEARNED), search("apocalypse now"));
+        assert_eq!(
+            plan("look up 12 \"angry\" men", LEARNED),
+            search("12 \\\"angry\\\" men")
+        );
+        assert_eq!(
+            plan("make the player full screen", LEARNED),
+            lines(&["press \"Fullscreen\""])
+        );
+        for said in [
+            "search for Panchayat and play it",
+            "search for it",
+            "search for Panchayat on Netflix",
+            "search",
+            "search again",
+            "look at the reviews",
+            "look again",
+            "find out who directed",
+            "play Panchayat",   // its steps are prose
+            "close everything", // its steps need a screen
+        ] {
+            assert_eq!(plan(said, LEARNED), None, "{said}");
+        }
+        let twice = format!("{LEARNED}{LEARNED}");
+        assert_eq!(plan("search for Panchayat", &twice), None, "which app is meant?");
+    }
+}

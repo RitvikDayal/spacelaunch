@@ -3,7 +3,7 @@
 //! a cache request scoped to the target's top-level windows) and hands them
 //! here, so the mapping and the privacy rules are tested on any OS.
 
-use freefall_client_core::backend::AxAction;
+use freefall_client_core::backend::{AxAction, may_replace};
 use freefall_client_core::privacy::{AxNode, SECURE_BACKGROUND_FOCUS, SECURE_ROLE, TargetBinding};
 use freefall_client_core::protocol::AxElement;
 
@@ -138,8 +138,26 @@ fn state(e: &UiaElement) -> Option<&'static str> {
 }
 
 /// A field value as the table holds it: at most MAX_VALUE_CHARS characters.
+/// SpaceLaunch: a longer one keeps its end too, where typed text lands.
 pub fn clip_value(v: &str) -> String {
-    v.chars().take(MAX_VALUE_CHARS).collect()
+    let chars: Vec<char> = v.chars().collect();
+    if chars.len() <= MAX_VALUE_CHARS {
+        return v.into();
+    }
+    let half = MAX_VALUE_CHARS / 2;
+    let end = &chars[chars.len() - (half - 1)..];
+    chars[..half].iter().chain(&['…']).chain(end).collect()
+}
+
+/// SpaceLaunch: is this a text editor's own area (Notepad, Word), and not a
+/// web page? Its text is read in short pieces, however long it is.
+pub fn is_editor(e: &UiaElement) -> bool {
+    e.control_type == control::DOCUMENT
+        && !e.is_password
+        && e.native_window != 0
+        && !["Chrome_", "Moz", "Internet Explorer"]
+            .iter()
+            .any(|c| e.class_name.starts_with(c))
 }
 
 /// The control patterns an element supports, asked at act time.
@@ -369,8 +387,12 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
         let wants_focus = match action {
             AxAction::Focus => true,
             // Press on a field plans to Focus (below): same refusal.
-            AxAction::Press => matches!(role(e.control_type), "field" | "combobox" | "document"),
-            AxAction::Insert(_) => false,
+            // A drop-down that can be opened does not need the focus for it.
+            AxAction::Press => match role(e.control_type) {
+                "combobox" => !e.patterns.expand_collapse,
+                r => matches!(r, "field" | "document"),
+            },
+            AxAction::Insert(_) | AxAction::Replace(_) => false,
         };
         if wants_focus {
             return Err("background_focus: focusing would steal the foreground in Background mode; use coordinates or Drive mode".into());
@@ -379,7 +401,9 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
     if e.is_password {
         return match action {
             AxAction::Focus | AxAction::Press => Ok(UiaAct::Focus),
-            AxAction::Insert(_) => Err("bad_command: secure text fields are never read or typed by element".into()),
+            AxAction::Insert(_) | AxAction::Replace(_) => {
+                Err("bad_command: secure text fields are never read or typed by element".into())
+            }
         };
     }
     let p = e.patterns;
@@ -399,7 +423,11 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
             let current = current.ok_or("bad_command: could not read the current field value")?;
             UiaAct::SetValue(format!("{current}{text}"))
         }
-        AxAction::Insert(_) => return Err("bad_command: element takes no text".into()),
+        AxAction::Replace(text) if p.value => {
+            may_replace(role(e.control_type), current)?;
+            UiaAct::SetValue(text.clone())
+        }
+        AxAction::Insert(_) | AxAction::Replace(_) => return Err("bad_command: element takes no text".into()),
     })
 }
 
@@ -719,7 +747,18 @@ mod tests {
         assert!(!reads_value(control::EDIT, false, true), "under a password field");
         assert!(!reads_value(control::BUTTON, false, false));
         assert!(!reads_value(control::DOCUMENT, false, false), "documents can be huge");
-        assert_eq!(clip_value(&"x".repeat(500)).len(), MAX_VALUE_CHARS);
+        let long = clip_value(&format!("start{}end", "x".repeat(500)));
+        assert_eq!(long.chars().count(), MAX_VALUE_CHARS);
+        assert!(long.starts_with("start") && long.ends_with("end"));
+        let mut e = UiaElement {
+            control_type: control::DOCUMENT,
+            native_window: 7,
+            class_name: "RichEditD2DPT".into(),
+            ..Default::default()
+        };
+        assert!(is_editor(&e));
+        e.class_name = "Chrome_RenderWidgetHostHWND".into();
+        assert!(!is_editor(&e), "a web page");
         assert!(
             !property::CACHED.contains(&30045) && !property::DIALOG.contains(&30045),
             "the value is never in the cache request"

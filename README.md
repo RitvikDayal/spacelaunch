@@ -2,13 +2,14 @@
 
 **Your AI sees one app. Not your screen.**
 
-Computer use for Claude Code and other AI apps on Windows and Linux. You pick the app, approve it, and SpaceLaunch asks again before anything risky. One Rust program: no background service, no account, no telemetry.
+Computer use for Windows and Linux, by voice or from the AI app you already have. You approve each app, and SpaceLaunch asks again before anything risky. One Rust program: no background service, no account, no telemetry.
 
-It works in three ways:
+It works in four ways:
 
-1. **Inside your AI app** (Claude Code, Codex, Cursor and others): the app gets tools to see and use a window. You stay on the plan you already pay for.
-2. **With a model directly**: Ollama, llama.cpp, LM Studio, DeepSeek, xAI or OpenAI, over their chat API.
-3. **By name**: `spacelaunch "use gemini to prepare notes on tides"` starts that AI with your request.
+1. **The orb**: hold it, say "search for tides" or "scroll down", and it does that in the app in front.
+2. **Inside your AI app** (Claude Code, Codex, Cursor and others): the app gets tools to see and use a window. You stay on the plan you already pay for.
+3. **With a model directly**: Ollama, llama.cpp, LM Studio, DeepSeek, xAI or OpenAI, over their chat API.
+4. **By name**: `spacelaunch "use gemini to prepare notes on tides"` starts that AI with your request.
 
 SpaceLaunch never reads or reuses the sign-in of another app. With a plan, that AI's own app does the talking.
 
@@ -28,12 +29,32 @@ cargo install --locked --git https://github.com/RitvikDayal/spacelaunch
 
 Below, `PATH` is the full path of the program.
 
-| System | State in 0.1 |
+| System | State in 0.2 |
 |---|---|
 | Windows 11 | Works; see "Tested" |
-| Linux, X11 | Works through controls only, no clicks by coordinates. Needs `zenity` |
+| Linux, X11 | Works through controls only, no clicks by coordinates. Needs `zenity`. The orb opens and takes requests, but needs the AI for each of them |
 | Linux, Wayland | Not tested. Build with `--features wayland` |
 | macOS | Not written yet; it says so and exits |
+
+## The orb
+
+```
+spacelaunch orb
+```
+
+Hold the orb or **Ctrl+Space**, say what you want, and let go. A short click opens a text box instead. It works on the app that is in front.
+
+| Request | How it is done |
+|---|---|
+| "scroll down a bit", "again", "go back", "click Settings", "open Calculator" | At once, without an AI (Windows only so far) |
+| Something it learned before, such as "search for tides" | At once, when the saved steps are only lines to send |
+| Anything else | By your AI: `claude` unless the settings name another |
+
+**It learns.** The first time a kind of task works in an app, the steps are saved as a small text file you can read and change. When it is stuck it asks you how you do it, and remembers the answer.
+
+**Your voice** is turned into text on this computer by a Whisper model, English only. The first time, it downloads about 160 MB and checks it. The microphone is open only while you hold. With `speech` in the settings, the audio goes to the service you name instead.
+
+**What Claude costs.** The orb starts your own Claude Code, signed in as you left it. If `ANTHROPIC_API_KEY` is set, Claude Code bills that key and not your plan. Check that your plan's terms allow this use.
 
 ## Use it inside your AI app
 
@@ -54,8 +75,6 @@ Below, `PATH` is the full path of the program.
 "no" means the setup follows that app's documentation and has not been run by us. For a model that cannot read images, add `--text` after `PATH`.
 
 Then ask: "use spacelaunch to fill in the form open in Chrome".
-
-**Talking instead of typing** is up to your AI app; SpaceLaunch never opens the microphone. In Claude Code, `/voice tap` turns it on (needs a claude.ai sign-in; the audio goes to Anthropic).
 
 ## Use a model directly
 
@@ -93,10 +112,20 @@ Optional. `%APPDATA%\spacelaunch\config.json` on Windows, `~/.config/spacelaunch
   },
   "always_ask": ["archive", "merge"],
   "never_apps": ["slack", "outlook"],
-  "mode": "ask"
+  "mode": "ask",
+  "hotkey": "Ctrl+Space",
+  "mic": "realtek",
+  "speech": { "url": "https://api.openai.com/v1", "model": "MODEL", "key_env": "OPENAI_API_KEY" },
+  "skills": "C:/Users/me/notes/app-skills",
+  "notes": "C:/Users/me/notes"
 }
 ```
 
+- `default`: the AI the orb uses, and the one started when you name none.
+- `hotkey`: held to talk. `mic`: part of a microphone's name; without it, the system's default.
+- `speech`: an online speech service. Leave it out to keep your voice on this computer.
+- `skills`: the folder for what it learned; without it, a `skills` folder beside the settings.
+- `notes`: a folder of your own notes the AI may search, for example an Obsidian vault. Without it, it has none.
 - `always_ask`: controls whose name contains one of these always need your yes.
 - `never_apps`: apps that can never be shared, by the name `apps` lists.
 - `mode`: how much it asks. `--no-ask` and `--dry-run` on the command line set it for one run.
@@ -116,9 +145,10 @@ In the default mode:
 - You approve each app in a system dialog before the AI sees it. Only that app's windows are captured. No answer in 40 seconds is a no, and a no holds for two minutes.
 - It asks again before a control that may send, delete, pay, sign in or close, before one it cannot read, and before Enter or a drag.
 - Password fields are never read or typed into. Password managers are not listed. Dangerous shell text is refused, also when typed in pieces.
-- Your pointer and focus are left alone. Esc twice stops everything until you share the app again.
+- Your pointer is left alone, and no app is brought to the front. In the app you are using, filling a field also puts the cursor there. Esc twice stops everything until you share the app again.
 - It refuses to press a control that moved, changed or now belongs to another question.
-- After typing it checks that new text arrived, and says so when it did not.
+- After typing or scrolling it checks that something changed, and says so when nothing did.
+- A model that gets no picture cannot click by coordinates, only by name. After four failed tries in a row it asks you.
 
 **This is not a guarantee.** The risk check goes by names, mostly in English: a harmless-looking button can still do harm. Do not leave it alone with anything you cannot undo.
 
@@ -126,8 +156,9 @@ Screenshots go to the AI you use, and that app may keep copies.
 
 ## Limits
 
-- No Ctrl/Alt/Shift/Win shortcuts, and it cannot start apps.
-- `type #N` adds to a field; it cannot replace what is there.
+- No Ctrl/Alt/Shift/Win shortcuts.
+- One app and one request at a time.
+- Edge, Chrome and apps built on them ignore keys while another window is in front of them, and their drop-down lists may not open there. It says so; bring the app to the front.
 - It cannot use Windows Terminal, apps running as administrator, or minimized windows.
 - If the app moves to another monitor, share it again.
 - On Windows each share leaves one small system handle open until the program ends.
@@ -135,16 +166,19 @@ Screenshots go to the AI you use, and that app may keep copies.
 
 ## Tested
 
+On one Windows 11 laptop with two monitors, unless it says otherwise.
+
 | What | Result |
 |---|---|
-| Windows 11, a Win32 test app, two monitors | Typing, pressing and clicking arrive; pointer and focus unchanged; a no blocks; Esc twice stops |
-| Windows 11, a web page in Edge | Two fields filled, a button pressed, "Send order" asked first |
-| 600 screenshots, then 30 shares | About 60 MB throughout, no growth |
-| Linux X11 (Debian 12 container), a GTK app | Typing and pressing arrive |
-| Claude Code on a Max plan | Completed a small task |
-| llama.cpp with a 35B Qwen model | Completed a small task, with and without images |
+| Claude Code on a Max plan, one task each in Calculator, a web form in Edge, File Explorer, Settings and Notepad | 5 of 5 done, 6 to 15 seconds each, checked in the app itself |
+| The orb on a video site in Edge | A learned search about 2 to 4 seconds, a scroll 1 to 2 |
+| llama.cpp with local models | They do some of the same 5 tasks and fail others; not ready for daily use |
+| Speech | A computer voice was understood; tests with people are still to come |
+| Asking first | A "Send order" button asked; a no blocks; Esc twice stops (0.1) |
+| 600 screenshots, then 30 shares | About 60 MB throughout, no growth (0.1) |
+| Linux X11 (Debian 12 container) | The orb opens and takes typed text; typing and pressing arrive in a GTK app (0.1) |
 
-Not tested: Ollama, DeepSeek, xAI, OpenAI, Gemini, Codex, Cursor, Grok, Wayland, and most everyday apps. Reports are welcome.
+Not tested: Ollama, DeepSeek, xAI, OpenAI, Gemini, Codex, Cursor, Grok, online speech, Wayland, and most everyday apps. Reports are welcome.
 
 ## Code
 
@@ -155,6 +189,9 @@ Not tested: Ollama, DeepSeek, xAI, OpenAI, Gemini, Codex, Cursor, Grok, Wayland,
 | `src/config.rs` | Settings, and picking an AI by name |
 | `src/hand.rs` | Looks at the app and acts on it |
 | `src/risk.rs` | Decides what needs your yes |
+| `src/orb/` | The orb: drawing, microphone, speech, and the AI behind it |
+| `src/instant.rs` | Requests that need no AI |
+| `src/skills.rs` | What it learned about each app; the AI's guide is `skills/computer-use/` |
 | `src/platform/` | What differs per system |
 | `vendor/freefall/` | Screen capture, input and control lists, from [Freefall](https://github.com/walidboulanouar/freefall) (MIT) with fixes from its open pull requests, credited in [its README](vendor/freefall/README.md) |
 

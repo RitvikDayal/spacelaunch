@@ -514,6 +514,7 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
                     value: n.value.clone(),
                     enabled: (!n.enabled).then_some(false),
                     dialog,
+                    focused: n.focused,
                     x: n.rect[0],
                     y: n.rect[1],
                     w: n.rect[2],

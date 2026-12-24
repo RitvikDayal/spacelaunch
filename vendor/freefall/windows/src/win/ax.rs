@@ -28,15 +28,18 @@ use windows::Win32::UI::Accessibility::{
     CUIAutomation8, ExpandCollapseState_Expanded, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest,
     IUIAutomationElement, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
     IUIAutomationLegacyIAccessiblePattern, IUIAutomationScrollPattern, IUIAutomationSelectionItemPattern,
-    IUIAutomationTogglePattern, IUIAutomationTreeWalker, IUIAutomationValuePattern, TreeScope_Subtree,
+    IUIAutomationTextPattern, IUIAutomationTogglePattern, IUIAutomationTreeWalker, IUIAutomationValuePattern,
+    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character, TreeScope_Subtree,
     UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
     UIA_E_TIMEOUT, UIA_ExpandCollapsePatternId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId,
     UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId,
     UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID,
-    UIA_ProcessIdPropertyId, UIA_ScrollPatternId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
-    UIA_WindowIsModalPropertyId,
+    UIA_ProcessIdPropertyId, UIA_ScrollPatternId, UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId,
+    UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
-use windows::Win32::UI::WindowsAndMessaging::{SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETTEXTLENGTH};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETTEXTLENGTH,
+};
 use windows::core::{BSTR, Interface};
 
 // The pure module's ids are the SDK's: checked when this compiles for Windows.
@@ -230,6 +233,9 @@ impl WinAx {
             {
                 out.value = Some(uia::clip_value(&v.to_string()));
             }
+            if !under_password && uia::is_editor(&out) {
+                out.value = editor_text(e).ok();
+            }
             if depth < MAX_DEPTH
                 && self.store.len() < MAX_NODES
                 && let Ok(children) = e.GetCachedChildren()
@@ -277,6 +283,27 @@ impl WinAx {
     }
 }
 
+/// SpaceLaunch: a text area's start, and the text before the caret, where
+/// typing lands. Bounded reads: a document can be huge.
+unsafe fn editor_text(e: &IUIAutomationElement) -> windows::core::Result<String> {
+    let most = uia::MAX_VALUE_CHARS as i32;
+    // SAFETY: text pattern calls on a live element; ranges are its own.
+    unsafe {
+        let p = e.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)?;
+        let whole = p.DocumentRange()?.GetText(most + 1)?.to_string();
+        let text = if whole.encode_utf16().count() <= most as usize {
+            whole
+        } else {
+            let caret = p.GetSelection()?.GetElement(0)?;
+            caret.MoveEndpointByRange(TextPatternRangeEndpoint_End, &caret, TextPatternRangeEndpoint_Start)?;
+            caret.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, 1 - most / 2)?;
+            let start: String = whole.chars().take(most as usize / 2).collect();
+            format!("{start}…{}", caret.GetText(most / 2 - 1)?)
+        };
+        Ok(text.replace("\r\n", "\n").replace('\r', "\n"))
+    }
+}
+
 /// The element's own window, when it is a classic edit control of the target.
 fn edit_window(e: &IUIAutomationElement, target: TargetBinding) -> Option<HWND> {
     // SAFETY: a property read on a live element; 0 means no window of its own.
@@ -307,12 +334,13 @@ fn send(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<usize, String
     Ok(out)
 }
 
-/// Appends `text`, as SetValue would: caret to the end, then each
+/// Appends or replaces with `text`, as SetValue would: caret to the end, then each
 /// character (Return and Tab as key messages, as in background typing).
-fn type_into(h: HWND, text: &str) -> Result<(), String> {
+fn type_into(h: HWND, text: &str, replace: bool) -> Result<(), String> {
     const EM_SETSEL: u32 = 0x00B1;
     let end = send(h, WM_GETTEXTLENGTH, 0, 0)?;
-    send(h, EM_SETSEL, end, end as isize)?;
+    // SpaceLaunch: with everything selected, the first character replaces it.
+    send(h, EM_SETSEL, if replace { 0 } else { end }, end as isize)?;
     for m in background::messages(&[PlannedEvent::Unicode { text: text.into() }])? {
         match m {
             Msg::Char { unit } => send(h, background::WM_CHAR, unit as usize, 1)?,
@@ -350,6 +378,18 @@ unsafe fn perform(live: &IUIAutomationElement, act: &UiaAct) -> windows::core::R
             UiaAct::SetValue(v) => live
                 .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
                 .and_then(|p| p.SetValue(&BSTR::from(v.as_str()))),
+        }
+    }
+}
+
+/// Setting a value leaves the keyboard where it was, so a Return after it
+/// would miss the field. Only while the app is in front: focusing would bring
+/// it there. A field that refuses is found out before the next key.
+fn take_keyboard(live: &IUIAutomationElement, target: TargetBinding) {
+    // SAFETY: a plain query, and a call on a live element of the target.
+    unsafe {
+        if probe::owner_of(GetForegroundWindow()).0 == target.pid {
+            let _ = live.SetFocus();
         }
     }
 }
@@ -415,7 +455,7 @@ impl Accessibility for WinAx {
         e.patterns = Self::patterns(&live);
         // The current text, to append to (never read for a password field:
         // plan_act refuses those before anything is read or written).
-        let current = if matches!(action, AxAction::Insert(_)) && !e.is_password {
+        let current = if matches!(action, AxAction::Insert(_) | AxAction::Replace(_)) && !e.is_password {
             // SAFETY: ValuePattern on a live, non-password element of the target.
             unsafe {
                 let p = live
@@ -436,10 +476,11 @@ impl Accessibility for WinAx {
         // own window as messages, which leave the foreground alone; SetValue
         // would bring the app to the front (#747).
         if self.background
-            && let (UiaAct::SetValue(_), AxAction::Insert(text)) = (&act, action)
+            && let (UiaAct::SetValue(_), AxAction::Insert(text) | AxAction::Replace(text)) = (&act, action)
             && let Some(h) = edit_window(&live, target)
         {
-            type_into(h, text)?;
+            type_into(h, text, matches!(action, AxAction::Replace(_)))?;
+            take_keyboard(&live, target);
             return Ok("ax-insert");
         }
         if matches!(act, UiaAct::Invoke | UiaAct::DefaultAction)
@@ -449,6 +490,9 @@ impl Accessibility for WinAx {
         }
         // SAFETY: a live element of the bound target.
         unsafe { perform(&live, &act) }.map_err(err("act"))?;
+        if matches!(act, UiaAct::SetValue(_)) {
+            take_keyboard(&live, target);
+        }
         Ok(act.via())
     }
 }
@@ -620,7 +664,21 @@ impl AtPoint {
                 return Ok(None);
             };
             p.SetScrollPercent(h, v).map_err(err("scroll"))?;
-            Ok(Some("ax-value"))
+            // A page under an open box takes the call and stays where it is.
+            let at = || (p.CurrentHorizontalScrollPercent(), p.CurrentVerticalScrollPercent());
+            let moved = |to: f64, from: f64, now: windows::core::Result<f64>| {
+                to == surface::NO_SCROLL || (to - from).abs() < 0.5 || now.is_ok_and(|n| (n - from).abs() > 0.01)
+            };
+            for _ in 0..10 {
+                let (x, y) = at();
+                if moved(h, horizontal.percent, x) && moved(v, vertical.percent, y) {
+                    return Ok(Some("ax-value"));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(surface::refused(
+                "it did not scroll; something open in the app may hold it",
+            ))
         }
     }
 }

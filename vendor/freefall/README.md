@@ -25,3 +25,10 @@ Changed here:
 
 - Windows and Linux: pointer moves and button or key releases are no longer queued. While an app was shared but idle they piled up in memory.
 - Windows: the graphics device and the answer to `GraphicsCaptureSession::IsSupported` are kept per process. Asking again for every session left memory and a system handle behind.
+- Two commands on one line are refused. The second one was dropped, or typed as text.
+- `fill #N "text"` replaces what a field holds.
+- Windows: the text of editors such as Notepad is read, in short pieces, so that typing there can be confirmed. A long value keeps its start and its end.
+- Windows: a drop-down opens without taking the focus.
+- Windows: after a field was filled in the app in front, the keyboard goes to that field. A key for Edge, Chrome or Electron behind another window is refused, because it would be dropped.
+- Windows: a scroll that moved nothing is reported as such.
+- Windows: an open folder is taken for File Explorer, not the taskbar.

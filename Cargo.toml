@@ -1,6 +1,6 @@
 [package]
 name = "spacelaunch"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -16,13 +16,20 @@ wayland = ["freefall-linux/pipewire"]
 freefall-client-core.workspace = true
 freefall-gate.workspace = true
 freefall-lines.workspace = true
+cpal = "=0.18.2"
+eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+getrandom.workspace = true
+global-hotkey = "=0.11.0"
 regex = { version = "=1.13.2", default-features = false, features = ["std", "unicode", "perf"] }
+serde.workspace = true
 serde_json = "=1.0.157"
+sha2 = "=0.10.9"
+sherpa-onnx = "=2.0.4"
 ureq = "=3.6.0"
 
 [target.'cfg(windows)'.dependencies]
 freefall-windows = { path = "vendor/freefall/windows" }
-windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 freefall-linux = { path = "vendor/freefall/linux" }

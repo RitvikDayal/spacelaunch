@@ -46,6 +46,8 @@ pub enum AxAction {
     Press,
     Focus,
     Insert(String),
+    /// SpaceLaunch: the whole new text of a field.
+    Replace(String),
 }
 
 pub trait Accessibility {
@@ -97,4 +99,15 @@ pub struct Backends {
     pub ax: Box<dyn Accessibility>,
     pub input: Box<dyn Input>,
     pub probe: Box<dyn ProcessProbe>,
+}
+
+/// Whether `Replace` may drop what a control holds right now: a few words in
+/// a field, never someone's whole text, and never text that could not be read.
+pub fn may_replace(role: &str, holds: Option<&str>) -> Result<(), String> {
+    let holds = holds.ok_or("bad_command: could not read what the field holds, so it was not replaced")?;
+    let short = holds.chars().count() < 200 && !holds.trim_end().contains(['\n', '\r']);
+    if holds.is_empty() || role != "document" && short {
+        return Ok(());
+    }
+    Err("bad_command: it holds a longer text, which `fill` never replaces; use `type` to add to it".into())
 }
