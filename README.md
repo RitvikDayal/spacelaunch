@@ -164,7 +164,7 @@ In the default mode:
 - You approve each app in a system dialog before the AI sees it. Only that app's windows are captured. No answer in 40 seconds is a no, and a no holds for two minutes.
 - It asks again before a control that may send, delete, pay, sign in or close, before one it cannot read, and before Enter or a drag.
 - Password fields are never read or typed into. Password managers are not listed. Dangerous shell text is refused, also when typed in pieces.
-- Your pointer is left alone. On Windows an app comes to the front when the AI starts to use it; set `"front": false` to leave it where it is. In the app you are using, filling a field also puts the cursor there. Esc twice stops everything until you share the app again.
+- Your pointer is left alone, with one exception on Windows: when an app takes a drag or a drawing only from the real mouse, SpaceLaunch uses yours for that moment. It stops as soon as you move or press anything, and puts the pointer back when done. On Windows an app comes to the front when the AI starts to use it; set `"front": false` to leave it where it is and never use your mouse; shortcuts then do not work. In the app you are using, filling a field also puts the cursor there. Esc twice stops everything until you share the app again.
 - It refuses to press a control that moved, changed or now belongs to another question.
 - After typing or scrolling it checks that something changed, and says so when nothing did.
 - A model that gets no picture cannot click by coordinates, only by name. After four failed tries in a row it asks you.
@@ -175,8 +175,8 @@ Screenshots go to the AI you use, and that app may keep copies.
 
 ## Limits
 
-- No Ctrl/Alt/Shift/Win shortcuts.
-- Drawing with the pen (`draw`, `curve`) works on Windows only, not in Word, and the app has to be in front while it draws.
+- No shortcuts that reach beyond the app, such as Win keys or Alt+Tab. Other shortcuts need the app in front on Windows.
+- Drawing with the pen (`draw`, `curve`) works on Windows only, and the app has to be in front while it draws.
 - One app and one request at a time.
 - Edge, Chrome and apps built on them ignore keys while another window is in front of them, and their drop-down lists may not open there. It says so.
 - It cannot use Windows Terminal, or apps running as administrator. A minimized window has to be opened by you on Linux, or with `"front": false`.

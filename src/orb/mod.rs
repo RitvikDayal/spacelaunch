@@ -26,6 +26,7 @@ use crate::instant::{self, PEEK, Plan};
 use crate::keys;
 use crate::link::{self, News, State};
 use crate::platform::{self, ASK_SECONDS};
+use crate::practice::{Doing, Practice};
 use brain::{Answer, Brain, Said};
 use paint::{Liquid, Mood, NOWHERE, Pose};
 use voice::{Heard, Voice};
@@ -193,6 +194,9 @@ struct Orb {
     early: Early,
     /// What it did that the AI has not heard of.
     unheard: Vec<String>,
+    /// What the AI is at, to learn from.
+    doing: Option<Doing>,
+    practice: Practice,
     /// How many were started.
     brains: u64,
     answers: (Sender<Answer>, Receiver<Answer>),
@@ -323,6 +327,8 @@ impl Orb {
             peeking: None,
             peeked: None,
             early: Early::default(),
+            doing: None,
+            practice: Practice::open(),
             unheard: Vec::new(),
             brains: 0,
             answers: channel(),
@@ -525,9 +531,26 @@ impl Orb {
         self.hand_over(request, "")
     }
 
+    /// Learn from what the AI does for this request, and tell it what worked before.
+    fn watch(&mut self, said: &str, app: Option<&str>, learned: &mut String, is_part: bool) {
+        // Part of a request, one more on top, or the answer to a question is no task.
+        let mixed = is_part || self.doing.is_some() || self.answer.contains('?');
+        let Some(app) = app else { return self.doing = None };
+        let title = platform::title(app).unwrap_or_default();
+        let mut doing = Doing::new(said, app, &title, learned);
+        if mixed {
+            doing.mix();
+        }
+        self.doing = Some(doing);
+        self.practice.is_wrong(said);
+        let memory = config::load().map(|c| c.memory()).unwrap_or_default();
+        *learned += &self.practice.hint(&memory, said, app, &title);
+    }
+
     /// Tell the AI that runs. `note` says how far the user is.
     fn hand_over(&mut self, request: Request, note: &str) -> Result<(), String> {
         let Request { said, app, mut learned } = request;
+        self.watch(&said, app.as_deref(), &mut learned, !note.is_empty());
         if !self.unheard.is_empty() {
             learned += &format!(
                 "\nDone without you since your last answer:\n{}\n",
@@ -581,7 +604,7 @@ impl Orb {
             self.voice.cancel();
         }
         // Dropping it ends it, and with it the sharing.
-        self.brain = None;
+        (self.brain, self.doing) = (None, None);
         if self.quick.as_ref().is_some_and(|q| q.busy) {
             self.quick = None;
         }
@@ -679,10 +702,15 @@ impl Orb {
                 Ok(a) => {
                     self.goal = None;
                     self.show(State::Done, shorten(&a));
+                    if let Some(doing) = self.doing.take().filter(|_| !a.contains('?')) {
+                        let memory = config::load().map(|c| c.memory()).unwrap_or_default();
+                        self.practice.done(&memory, doing);
+                    }
                     self.answer = a;
                 }
                 Err(e) => {
                     self.brain = None;
+                    self.doing = None;
                     if asked {
                         self.goal = None;
                         self.show(State::Stopped, shorten(&e));
@@ -789,6 +817,12 @@ impl Orb {
 
     /// What a session says.
     fn hear(&mut self, n: News) {
+        if !n.did.is_empty() {
+            if let Some(d) = &mut self.doing {
+                d.did(&n.text, n.did);
+            }
+            return;
+        }
         if let Some(reply) = n.reply {
             let now = Instant::now();
             return self.questions.push_back(Question {

@@ -83,15 +83,17 @@ pub fn is_clear(said: &str) -> bool {
     matches!(plan(said, ""), Some(Plan::Scroll(_) | Plan::Open(_)))
 }
 
-/// What to do without asking an AI; None when it takes one.
-pub fn plan(request: &str, learned: &str) -> Option<Plan> {
+/// The request without what is only politeness.
+pub fn plain(request: &str) -> String {
     let said = request.trim().trim_end_matches(['.', '!']).trim();
     let said = POLITE.replace(said, "");
-    let said = PLEASE
-        .replace(&said, "")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let words = PLEASE.replace(&said, "");
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// What to do without asking an AI; None when it takes one.
+pub fn plan(request: &str, learned: &str) -> Option<Plan> {
+    let said = plain(request);
     if let Some(c) = SCROLL.captures(&said) {
         let times = c.get(5).map(|n| {
             let n = n.as_str().to_lowercase();
@@ -146,17 +148,27 @@ pub fn plan(request: &str, learned: &str) -> Option<Plan> {
 
 /// The lines of the one learned task this asks for, when it is only lines.
 fn task(said: &str, learned: &str) -> Option<Vec<String>> {
-    let mut found = learned.split("\n## ").skip(1).filter_map(|section| {
+    let mut found = tasks(said, learned);
+    let (_, one) = found.next()?;
+    found.all(|(_, other)| other == one).then_some(one)
+}
+
+/// The name of a learned task this asks for.
+pub fn known(said: &str, learned: &str) -> Option<String> {
+    tasks(said, learned).next().map(|(heading, _)| heading.into())
+}
+
+fn tasks<'a>(said: &'a str, learned: &'a str) -> impl Iterator<Item = (&'a str, Vec<String>)> {
+    learned.split("\n## ").skip(1).filter_map(|section| {
         let (heading, steps) = section.split_once('\n')?;
         // The next app's notes can follow the last section.
         let steps = steps.split("\nWhat you learned before about ").next()?;
-        lines_for(said, heading.trim(), steps)
-    });
-    let one = found.next()?;
-    found.next().is_none().then_some(one)
+        Some((heading.trim(), lines_for(said, heading.trim(), steps)?))
+    })
 }
 
-fn lines_for(said: &str, heading: &str, steps: &str) -> Option<Vec<String>> {
+/// The lines of a task with the words of this request, when it asks for that task.
+pub fn lines_for(said: &str, heading: &str, steps: &str) -> Option<Vec<String>> {
     let mut lines: Vec<&str> = steps.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     while lines.last().is_some_and(|l| l.starts_with("wait")) {
         lines.pop();
@@ -441,7 +453,10 @@ mod tests {
         ] {
             assert_eq!(plan(said, LEARNED), None, "{said}");
         }
-        let twice = format!("{LEARNED}{LEARNED}");
-        assert_eq!(plan("search for Panchayat", &twice), None, "which app is meant?");
+        let other = LEARNED.replace("press Return", "press \"Go\"");
+        let two = format!("{LEARNED}{other}");
+        assert_eq!(plan("search for Panchayat", &two), None, "which way is meant?");
+        let same = format!("{LEARNED}{LEARNED}");
+        assert!(plan("search for Panchayat", &same).is_some(), "both say the same");
     }
 }

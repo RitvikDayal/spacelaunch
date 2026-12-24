@@ -94,7 +94,7 @@ fn rig_mode(yes: bool, change: impl Fn(&mut AxNode) + 'static, consent: Consent)
         backends,
         target: FAKE_TARGET,
         monitor: Box::new(move || u.borrow_mut().drain(..).collect()),
-        pen: Box::new(move |strokes, go_on| {
+        pen: Box::new(move |strokes, _, go_on| {
             go_on()?;
             d.borrow_mut().extend_from_slice(strokes);
             Ok(())
@@ -193,7 +193,7 @@ fn some_things_never_run_even_with_a_yes() {
             .iter()
             .any(|(_, e)| format!("{e:?}").contains("hunter2"))
     );
-    for bad in ["press ctrl+w", "hold shift", "open \"calc\"", "nonsense"] {
+    for bad in ["press win+w", "hold shift", "open \"calc\"", "nonsense"] {
         assert!(
             act(&mut r, &["click 150 110", bad])
                 .unwrap_err()
@@ -820,9 +820,13 @@ fn strokes_stay_on_the_canvas_and_ask() {
     assert!(out.contains("outside the app"), "{out}");
     assert!(r.drawn.borrow().is_empty());
     // The fake picture never changes, so it says that nothing was drawn.
+    // With the pen, and then with the real mouse.
     let out = act(&mut r, &[on]).unwrap();
     assert!(out.contains("nothing changed in the app"), "{out}");
-    assert_eq!(r.drawn.borrow().len(), 2);
+    assert_eq!(r.drawn.borrow().len(), 4);
+    r.hand.front = false;
+    act(&mut r, &[on]).unwrap();
+    assert_eq!(r.drawn.borrow().len(), 6, "the user keeps the mouse");
     for shown in [Shown::Nothing, Shown::Controls] {
         assert!(
             r.hand
@@ -853,4 +857,42 @@ fn a_number_after_a_name_means_the_control_it_had() {
     r.hand.look().unwrap();
     let e = act(&mut r, &["press \"Other\"", &format!("press {bold}")]).unwrap_err();
     assert!(e.contains("no longer fit"), "{e}");
+}
+
+#[cfg(windows)]
+#[test]
+fn only_a_shortcut_uses_the_real_keyboard() {
+    use freefall_client_core::plan::PlannedEvent;
+    use freefall_client_core::protocol::Mode;
+    let mut r = rig_mode(true, |_| (), Consent::NoAsk);
+    let out = act(&mut r, &["press ctrl+s", "press Down"]).unwrap();
+    assert_eq!(out.matches("ok:").count(), 2, "{out}");
+    let posted = r.fake.posted.borrow().clone();
+    let real = |e: &PlannedEvent| posted.iter().any(|(m, p)| *m == Mode::Drive && p == e);
+    assert!(real(&PlannedEvent::KeyDown { key: "s".into() }), "{posted:?}");
+    assert!(!real(&PlannedEvent::KeyDown { key: "down".into() }), "{posted:?}");
+
+    r.fake.posted.borrow_mut().clear();
+    for bad in [
+        "win+r",
+        "rightwin+e",
+        "alt+tab",
+        "ctrl+escape",
+        "ctrl+shift+escape",
+        "ctrl+alt+delete",
+    ] {
+        let e = act(&mut r, &["press Down", &format!("press {bad}")]).unwrap_err();
+        assert!(e.contains("outside the app"), "{bad}: {e}");
+    }
+    let mut no = rig(false);
+    let out = act(&mut no, &["press ctrl+w"]).unwrap();
+    assert!(
+        out.contains("the user said no") && no.fake.posted.borrow().is_empty(),
+        "{out}"
+    );
+
+    r.hand.front = false;
+    let out = act(&mut r, &["press ctrl+s"]).unwrap();
+    assert!(out.contains("out of the front"), "{out}");
+    assert!(r.fake.posted.borrow().is_empty());
 }

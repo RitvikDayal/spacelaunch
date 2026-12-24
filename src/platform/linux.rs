@@ -60,7 +60,7 @@ pub fn open(app: &str) -> Result<Opened, String> {
         backends: real.backends,
         target: real.target.ok_or("no app was bound")?,
         monitor: freefall_linux::user_monitor(monitor),
-        pen: Box::new(|_, _| Err("drawing works on Windows only so far".into())),
+        pen: Box::new(|_, _, _| Err("drawing works on Windows only so far".into())),
     })
 }
 

@@ -24,7 +24,7 @@ pub fn tools() -> Value {
          (a name is looked up when its line runs and waited for, so it can be in a menu or page that an earlier line opens; use names for several steps in one call; it scrolls to one further down by itself), \
          `double #N` or `double \"Name\"` (opens a file or folder in a list), \
          `type #N \"text\"` or `type \"Field name\" \"text\"` (adds to what the field holds), `click X Y [right] [x2]`, `double X Y`, `scroll X Y DX DY` (positive DY scrolls down), \
-         `type \"text\"` (after clicking a text field), `press Enter` or another key (no Ctrl/Alt/Shift shortcuts), `drag X1 Y1 X2 Y2`, `wait MS`, \
+         `type \"text\"` (after clicking a text field), `press Enter` or another key, `press ctrl+s` or another shortcut of the app (not the Windows key or Alt+Tab), `drag X1 Y1 X2 Y2`, `wait MS`, \
          `draw X Y X Y ... | X Y X Y ...` (straight pen strokes on a canvas, `|` before the next stroke, up to 60) and `curve` (the same, smooth through the points; end where you start for a closed shape); one point alone is a tap, as the fill tool needs. \
          The user is asked before anything that may send, delete, pay, sign in or close."
     );
@@ -304,6 +304,7 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
     names.iter().try_for_each(|n| not_us(n))?;
     let mut h = Hand::new(app, opened, Box::new(link::ask), s.consent)?;
     h.thousandths = s.thousandths;
+    h.front = s.front;
     h.look()?;
     s.hand = Some(h);
     Ok(true)
@@ -356,7 +357,12 @@ fn act(
         (_, true) => Shown::Picture,
         _ => Shown::Controls,
     };
-    let done = match run(hand, seen) {
+    let ran = run(hand, seen);
+    let did = std::mem::take(&mut hand.did);
+    if !did.is_empty() {
+        link::did(hand.app(), &did);
+    }
+    let done = match ran {
         Err(e) if new => e,
         done => done?,
     };
@@ -411,6 +417,7 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
             if s.is_dry() {
                 return Ok(vec![text(format!("DRY RUN: would open {name:?}"))]);
             }
+            link::did(&name, &["open".into()]);
             let until = Instant::now() + Duration::from_secs(3);
             while platform::apps()? == before && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(100));

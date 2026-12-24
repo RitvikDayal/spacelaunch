@@ -822,17 +822,14 @@ impl Window {
     }
 
     fn memory(&mut self, ui: &mut Ui) {
-        let how = "What it learned about your apps. It uses these steps next time without asking.";
+        let how = "What it learned about your apps, whichever AI did it. When the same steps have worked twice, it does the task without an AI.";
         head(ui, "Memory", how);
         let Some(dir) = config::load().ok().and_then(|c| c.memory().skills) else {
             return;
         };
         let found = learned(&dir);
         if found.is_empty() {
-            soft(
-                ui,
-                "Nothing yet. It writes down what worked the first time it does something.",
-            );
+            soft(ui, "Nothing yet. It keeps what works while you use it.");
         }
         for (app, tasks) in found {
             let count = if tasks == 1 {
