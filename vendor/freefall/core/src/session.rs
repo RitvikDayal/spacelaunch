@@ -850,7 +850,9 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode == Mode::Background && secure_row {
             return Err(privacy::SECURE_BACKGROUND_FOCUS.into());
         }
+        // On macOS a field can have the focus without its app coming to the front.
         if self.cfg.mode == Mode::Background
+            && self.cfg.platform.as_deref() != Some("macos")
             && (matches!(action, AxAction::Focus)
                 || (matches!(action, AxAction::Press) && matches!(current.role.as_str(), "field" | "document")))
         {

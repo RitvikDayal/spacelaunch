@@ -100,6 +100,10 @@ pub const PASSWORD_MANAGER_APPS: &[&str] = &[
     "seahorse",
     "gcrprompter",
     "kwalletmanager",
+    // macOS: Passwords, Keychain Access and the system's password prompt.
+    "passwords",
+    "keychainaccess",
+    "securityagent",
 ];
 
 /// System password windows owned by a general process, by the exact window
@@ -436,9 +440,9 @@ pub const SECURE_FIELD: &str = "secure_field";
 /// would focus the field and bring the app to the front. A click into the
 /// field (Background keys follow it) and then a confirmed `type` work.
 pub const SECURE_BACKGROUND_FOCUS: &str = "background_focus: a password field is focused before typing, which would steal the foreground in Background mode; click it, then type";
-const CONTROLS: [&str; 13] = [
-    "button", "field", "link", "tab", "menuitem", "cell", "row", "checkbox", "radio", "combobox", "slider", "document",
-    "terminal",
+const CONTROLS: [&str; 14] = [
+    "button", "field", "link", "tab", "menubar", "menuitem", "cell", "row", "checkbox", "radio", "combobox", "slider",
+    "document", "terminal",
 ];
 const CONTENT: [&str; 2] = ["text", "image"];
 
@@ -464,7 +468,8 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
             return; // the whole subtree
         }
         let (cx, cy) = (n.rect[0] + n.rect[2] / 2, n.rect[1] + n.rect[3] / 2);
-        let inside = cx >= 0 && cy >= 0 && cx < frame[0] as i64 && cy < frame[1] as i64;
+        // The menu bar of a Mac app is at the top of the screen, outside its windows.
+        let inside = n.role == "menubar" || cx >= 0 && cy >= 0 && cx < frame[0] as i64 && cy < frame[1] as i64;
         if n.secure {
             if inside && n.rect[2] > 1 && n.rect[3] > 1 {
                 out.push((if n.enabled { 0 } else { 1 }, n, None));
@@ -866,6 +871,9 @@ mod tests {
             "/usr/bin/seahorse",
             "/usr/libexec/gcr-prompter",
             "/usr/bin/kwalletmanager5",
+            "/System/Applications/Passwords.app/Contents/MacOS/Passwords",
+            "Keychain Access",
+            "SecurityAgent",
         ] {
             assert!(is_password_manager(exe, ""), "{exe}");
         }
