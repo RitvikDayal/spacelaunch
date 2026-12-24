@@ -58,6 +58,7 @@ const SITES: &[Site] = &[
     (&["perplexity"], "https://www.perplexity.ai/", "https://www.perplexity.ai/search?q="),
     (&["notion"], "https://www.notion.so/", ""),
     (&["figma"], "https://www.figma.com/", ""),
+    (&["excalidraw", "excalidraw whiteboard"], "https://excalidraw.com/", ""),
     (&["canva"], "https://www.canva.com/", ""),
     (&["npm"], "https://www.npmjs.com/", "https://www.npmjs.com/search?q="),
     (&["pypi"], "https://pypi.org/", "https://pypi.org/search/?q="),
@@ -232,6 +233,7 @@ mod tests {
             ),
             ("youtube - Google Search - Google Chrome", Some("google")),
             ("Home / X - Brave", Some("x")),
+            ("Excalidraw Whiteboard - Personal - Microsoft Edge", Some("excalidraw")),
             ("New Tab - Google Chrome", None),
         ] {
             assert_eq!(shown(title), name, "{title}");

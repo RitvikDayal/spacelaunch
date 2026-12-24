@@ -4,6 +4,9 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**New**
+- Excalidraw: "open Excalidraw" needs no AI, and the AI knows the quick way to make a flowchart there.
+
 **Fixed**
 - Dragging the orb after a short pause moves it. It used to start listening instead.
 - The AI no longer opens the Save window for something made on a website unless you ask, and closes windows it opened on the way.
