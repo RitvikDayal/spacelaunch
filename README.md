@@ -176,7 +176,7 @@ Screenshots go to the AI you use, and that app may keep copies.
 ## Limits
 
 - No shortcuts that reach beyond the app, such as Win keys or Alt+Tab. Other shortcuts need the app in front on Windows.
-- Drawing with the pen (`draw`, `curve`) works on Windows only, and the app has to be in front while it draws.
+- Drawing with the pen (`draw`, `curve`) works on Windows only, and the app has to be in front while it draws. Word keeps only the rough shape of a stroke, so use Paint for pictures.
 - One app and one request at a time.
 - Edge, Chrome and apps built on them ignore keys while another window is in front of them, and their drop-down lists may not open there. It says so.
 - It cannot use Windows Terminal, or apps running as administrator. A minimized window has to be opened by you on Linux, or with `"front": false`.

@@ -44,7 +44,7 @@ Each message says which app is in front and what the user said. Speech recogniti
 ### Drawing
 
 - To draw, paint or sketch in Paint or a similar app, do it yourself with `draw` and `curve`; never look for a ready picture unless asked.
-- First choose a pen or brush, its size and a colour by name, then `look`. Read the edges of the canvas in the screenshot and stay inside them. In Word, before every single stroke: `press "Insert"`, `press "Shapes"`, then `click X Y` on the scribble shape, because `press` puts in a ready-made shape. For a whole picture offer Paint. Do not change the settings of an app to draw.
+- First choose a pen or brush, its size and a colour by name, then `look`. Read the edges of the canvas in the screenshot and stay inside them. In Word, before every single stroke: `press "Insert"`, `press "Shapes"`, then `click X Y` on the scribble shape, because `press` puts in a ready-made shape. It keeps only the rough shape of a stroke, so for a picture offer Paint. Do not change the settings of an app to draw.
 - Plan the picture as shapes: the big outlines first, then the parts, then details. Give each shape its place and size on the canvas before you write points.
 - Use `curve` with 6 to 12 points for each round shape, and put all strokes of one colour in one line with `|`. Large areas: a closed outline, then the fill tool and a tap inside it.
 - Look after each colour, and correct what is off. A picture someone can recognise takes 40 strokes or more.
