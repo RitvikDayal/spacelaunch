@@ -10,7 +10,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::agent::said_in;
-use crate::hand::{MAX_LINES, SAID_NO, STOPPED, Shown, needs_no_look};
+use crate::hand::{MAX_LINES, SAID_NO, STOPPED, Shown, named, needs_no_look};
 use crate::link;
 use crate::mcp::{Session, is_installed, open_exactly, visit};
 use crate::platform;
@@ -100,7 +100,7 @@ static MORE_THAN_A_NAME: LazyLock<Regex> = LazyLock::new(|| {
 /// pause, because "help Mom remember this" is something else.
 static TEACH: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
-        r"(?:^|([.!?]\s*|\s(?:and|then)\s+)|[,;]\s*)",
+        r"(?:^|([.!?]\s*|,?\s(?:and|then)\s+)|[,;]\s*(please\s)?)",
         r"(?:(?:and|then|also|please|now|can you|could you|i want you to|make sure(?: that)? you|make sure to)\s+)*",
         r"(?:remember|learn|memori[sz]e)\s+",
         r"(?:(how to do (?:this|that|it))|how(?: (?:you did|i did) (?:this|that|it))?|this|that|it|(?:this|these|the|those) (?:task|steps?))",
@@ -117,8 +117,10 @@ pub fn taught(said: &str) -> Option<&str> {
     let said = said.trim();
     let c = TEACH.captures(said)?;
     let task = said[..c.get(0)?.start()].trim_end();
-    let is_sure = c.get(1).is_some() && c.get(2).is_some();
-    (is_sure || !WITH_WORDS.is_match(&plain(task))).then_some(task)
+    let is_sure = c.get(1).is_some() && c.get(3).is_some();
+    // "WhatsApp Sam, please remember this" is for Sam.
+    let is_message = c.get(2).is_some() || WITH_WORDS.is_match(&plain(task));
+    (is_sure || !is_message).then_some(task)
 }
 
 /// "The Last of Us": its small words are part of a name.
@@ -369,6 +371,15 @@ pub const PEEK: &str = "\u{1}controls";
 /// More names than this cost the AI more time to read than a look.
 const MOST_NAMES: usize = 6000;
 
+/// Apps that show the buttons of one tab at a time.
+const RIBBON: [&str; 3] = ["EXCEL", "WINWORD", "POWERPNT"];
+
+/// Steps learned on the Home tab, when another tab is open now.
+fn from_home(lines: &[String], count: impl Fn(&str) -> usize) -> Option<Vec<String>> {
+    let is_hidden = count(&named(lines.first()?)?) == 0;
+    (is_hidden && count("Home") == 1).then(|| [&["press \"Home\"".to_string()], lines].concat())
+}
+
 struct Runner {
     session: Session,
     scrolled: Option<(f32, Instant)>,
@@ -454,7 +465,9 @@ impl Runner {
     fn act(&mut self, app: &str, lines: &[String], answer: String) -> Result<String, String> {
         // Only names are used, so nothing depends on an older screen.
         let hand = self.session.attach(app)?;
-        let done = hand.act(lines, Shown::Nothing);
+        let ribbon = RIBBON.iter().any(|r| app.eq_ignore_ascii_case(r)) && hand.look().is_ok();
+        let from_home = ribbon.then(|| from_home(lines, |n| hand.count(n))).flatten();
+        let done = hand.act(from_home.as_deref().unwrap_or(lines), Shown::Nothing);
         let did = std::mem::take(&mut hand.did);
         if !did.is_empty() {
             link::did(app, &did);
@@ -566,6 +579,17 @@ mod tests {
     }
 
     #[test]
+    fn goes_home_only_when_the_first_button_is_hidden() {
+        let sort = ["press \"Sort\"".to_string(), "press Return".into()];
+        let on = |shown: &'static [&str]| move |n: &str| shown.iter().filter(|s| **s == n).count();
+        let went = from_home(&sort, on(&["Home", "Data"])).unwrap();
+        assert_eq!(went, ["press \"Home\"", "press \"Sort\"", "press Return"]);
+        assert_eq!(from_home(&sort, on(&["Home", "Sort"])), None);
+        assert_eq!(from_home(&sort, on(&["Data"])), None);
+        assert_eq!(from_home(&["press ctrl+b".into()], on(&["Home"])), None);
+    }
+
+    #[test]
     fn hears_when_it_is_taught() {
         for (said, task) in [
             ("biggest sale first, and remember how to do this", "biggest sale first"),
@@ -578,12 +602,14 @@ mod tests {
             ),
             ("sort by price and remember how to do that please", "sort by price"),
             ("Remember how you did that.", ""),
+            ("search for tides, and remember how to do this", "search for tides"),
         ] {
             assert_eq!(taught(said), Some(task), "{said}");
         }
         for said in [
             "Play Remember This",
             "Text Sam, please remember this",
+            "WhatsApp Sam, please remember this",
             "text Sam please remember this",
             "help Mom remember how to do this",
             "show me a video so I can learn how to do this",

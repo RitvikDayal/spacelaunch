@@ -11,6 +11,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 - What you taught it often still went to the AI the next time, because the AI saved the steps under a title of its own. They are now saved under your words.
 - Titles such as "The Last of Us" or "Pride and Prejudice", written with capitals, no longer send a learned search to the AI.
 - Words in the middle of a search can change too: after "look up Pune on the map" worked twice, "look up Goa on the map" needs no AI.
+- Learned steps in Excel, Word and PowerPoint also work when another tab of the ribbon is open.
 - "Duplicate the slide" in PowerPoint said "Done" when nothing had happened. The AI does it now.
 - "No, that was wrong" right after a task was saved takes it back.
 - Steps that differ only in how long the AI waited now count as the same.
