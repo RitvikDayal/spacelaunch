@@ -141,6 +141,7 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
   "mode": "ask",
   "front": true,
   "live": true,
+  "speak": false,
   "hotkey": "Ctrl+Space",
   "mic": "realtek",
   "languages": "english",
@@ -162,6 +163,7 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
 - `never_apps`: apps that can never be shared, by the name `apps` lists.
 - `front`: bring an app to the front when starting to use it. Windows only.
 - `live`: with Claude, start on clear parts of a request at a short pause, before you let go. It is told to leave sending, buying and deleting until you are done.
+- `speak`: read the AI's answers aloud with the voice of Windows. It stops when you speak to the orb, type to it, or press Esc twice. Windows only.
 - `mode`: how much it asks. `--no-ask` and `--dry-run` on the command line set it for one run.
 
 | Mode | What it does |
