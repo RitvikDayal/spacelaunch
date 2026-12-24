@@ -21,7 +21,7 @@ use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
 use crate::agent::Model;
-use crate::config::{self, Config};
+use crate::config::{self, Agent, Config};
 use crate::hand::Consent;
 use crate::instant::{self, PEEK, Plan};
 use crate::keys;
@@ -198,6 +198,8 @@ struct Orb {
     early: Early,
     /// What it did that the AI has not heard of.
     unheard: Vec<String>,
+    /// What the AI was asked, until it has done something in an app: another AI could still take over.
+    untouched: Option<String>,
     /// What the AI is at, to learn from.
     doing: Option<Doing>,
     practice: Practice,
@@ -340,6 +342,7 @@ impl Orb {
             peeking: None,
             peeked: None,
             early: Early::default(),
+            untouched: None,
             doing: None,
             practice: Practice::open(),
             changed: None,
@@ -494,10 +497,14 @@ impl Orb {
             };
         }
         let (name, agent) = settings.pick(request)?;
+        self.wake_as(name, &agent, &settings.instructions)
+    }
+
+    fn wake_as(&mut self, name: &str, agent: &Agent, instructions: &str) -> Result<bool, String> {
         if self.brain.as_ref().is_some_and(|b| b.name == name) {
             return Ok(true);
         }
-        let Some((program, steers)) = config::assistant(name, &agent, &settings.instructions)? else {
+        let Some((program, steers)) = config::assistant(name, agent, instructions)? else {
             return Ok(false);
         };
         self.brain = None;
@@ -583,7 +590,36 @@ impl Orb {
         if !self.wake(&request.said)? {
             return config::open_window(&request.said);
         }
-        self.hand_over(request, "")
+        let said = request.said.clone();
+        // One more request while it works: the first may have been acted on.
+        let alone = !self.working();
+        self.hand_over(request, "")?;
+        self.untouched = alone.then_some(said);
+        Ok(())
+    }
+
+    /// Let the backup AI do what `failed` could not. False: there is none, or
+    /// something was already done, which another AI might do twice.
+    fn step_in(&mut self, failed: &str, why: &str) -> bool {
+        let Some(said) = self.untouched.take().filter(|_| brain::is_down(why)) else {
+            return false;
+        };
+        let Ok(settings) = config::load() else { return false };
+        let Some(name) = settings.backup(&said, failed) else {
+            return false;
+        };
+        let started = settings
+            .agent(name)
+            .and_then(|(name, agent)| self.wake_as(name, &agent, &settings.instructions));
+        let request = self.look_at(&said);
+        if !started.unwrap_or(false) || self.hand_over(request, "").is_err() {
+            return false;
+        }
+        self.show(
+            State::Thinking,
+            format!("{failed} is not available now, so {name} does this."),
+        );
+        true
     }
 
     /// Learn from what the AI does for this request, and tell it what worked before.
@@ -604,6 +640,7 @@ impl Orb {
 
     /// Tell the AI that runs. `note` says how far the user is.
     fn hand_over(&mut self, request: Request, note: &str) -> Result<(), String> {
+        self.untouched = None;
         let Request { said, app, mut learned } = request;
         self.watch(&said, app.as_deref(), &mut learned, !note.is_empty());
         if !self.unheard.is_empty() {
@@ -659,7 +696,7 @@ impl Orb {
             self.voice.cancel();
         }
         // Dropping it ends it, and with it the sharing.
-        (self.brain, self.doing) = (None, None);
+        (self.brain, self.doing, self.untouched) = (None, None, None);
         if self.quick.as_ref().is_some_and(|q| q.busy) {
             self.quick = None;
         }
@@ -773,9 +810,9 @@ impl Orb {
                     self.answer = a;
                 }
                 Err(e) => {
-                    self.brain = None;
+                    let failed = self.brain.take().map(|b| b.name.clone()).unwrap_or_default();
                     self.doing = None;
-                    if asked {
+                    if asked && !self.step_in(&failed, &e) {
                         self.goal = None;
                         self.show(State::Stopped, shorten(&e));
                     }
@@ -882,6 +919,7 @@ impl Orb {
     /// What a session says.
     fn hear(&mut self, n: News) {
         if !n.did.is_empty() {
+            self.untouched = None;
             for line in &n.did {
                 let (verb, rest) = line.split_once(' ').unwrap_or((line, ""));
                 let text = match verb {
@@ -910,6 +948,7 @@ impl Orb {
         }
         match n.state {
             State::Acting => {
+                self.untouched = None;
                 self.tap = 1.0;
                 self.goal = n.at.map(|[x, y]| vec2(x, y)).or(self.goal);
                 self.ring = n.ring.map(|r| (r, Instant::now()));

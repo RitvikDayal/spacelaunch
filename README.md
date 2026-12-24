@@ -131,6 +131,7 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
 ```json
 {
   "default": "local",
+  "backup": "openai",
   "agents": {
     "local": { "url": "http://127.0.0.1:11434/v1", "model": "qwen3", "images": false },
     "openai": { "url": "https://api.openai.com/v1", "model": "MODEL", "key_env": "OPENAI_API_KEY" },
@@ -163,6 +164,7 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
 - `never_apps`: apps that can never be shared, by the name `apps` lists.
 - `front`: bring an app to the front when starting to use it. Windows only.
 - `live`: with Claude, start on clear parts of a request at a short pause, before you let go. It is told to leave sending, buying and deleting until you are done.
+- `backup`: the AI that takes over a request when the default one is down or its quota is used up. It then gets your request and, like any AI, asks before it sees an app. It does not take over once something was done in an app, when you named an AI, or when the request was started while you were still speaking. It does not know the talk so far.
 - `speak`: read the AI's answers aloud with the voice of Windows. It stops when you speak to the orb, type to it, or press Esc twice. Windows only.
 - `mode`: how much it asks. `--no-ask` and `--dry-run` on the command line set it for one run.
 

@@ -709,6 +709,15 @@ impl Window {
                 soft(ui, "Answers when you don't name an AI");
             } else if ui.add_enabled(ready, Button::new("Answer by default")).clicked() {
                 self.set("default", json!(ai.name));
+            } else {
+                let mut backup = self.settings["backup"] == ai.name;
+                let text = "Step in when the default AI is down or used up";
+                if ui
+                    .add_enabled(ready || backup, egui::Checkbox::new(&mut backup, text))
+                    .changed()
+                {
+                    self.set("backup", if backup { json!(ai.name) } else { Value::Null });
+                }
             }
             if let How::Key(url, _) = ai.how
                 && self.rows[i].has_key
