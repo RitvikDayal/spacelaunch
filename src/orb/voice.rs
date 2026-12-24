@@ -121,6 +121,8 @@ const OLD_FILES: [&str; 3] = [
 enum Hold {
     /// The number of the take.
     On(u64),
+    /// Only say how loud it is, until the next one.
+    Try(u64),
     Off,
     /// Let go, and forget what was said.
     Cancel,
@@ -164,6 +166,17 @@ impl Voice {
                             Err(e) => say(Heard::Failed(e)),
                         }
                     }
+                    Ok(Hold::Try(take)) => {
+                        let say = |h| {
+                            let _ = tx.send((take, h));
+                            wake();
+                        };
+                        let tried = microphone(mic.as_deref())
+                            .and_then(|(d, _)| record(&d, &holds, &loud, &say, &mut |_, _, _| false));
+                        if let Err(e) = tried {
+                            say(Heard::Failed(e));
+                        }
+                    }
                     Ok(_) => {}
                     Err(RecvTimeoutError::Timeout) => model = None,
                     Err(RecvTimeoutError::Disconnected) => return,
@@ -175,6 +188,11 @@ impl Voice {
 
     pub fn start_take(&self, take: u64) {
         let _ = self.hold.send(Hold::On(take));
+    }
+
+    /// Find out whether the microphone hears the user. `cancel` ends it.
+    pub fn try_out(&self, take: u64) {
+        let _ = self.hold.send(Hold::Try(take));
     }
 
     pub fn end_take(&self) {
@@ -434,6 +452,30 @@ fn have_model(speech: &Speech) -> Result<bool, String> {
     let dir = model_dir(speech)?;
     let whole = |(name, size, _): &(&str, u64, &str)| dir.join(name).metadata().is_ok_and(|m| m.len() == *size);
     Ok(speech.files.iter().all(whole))
+}
+
+impl Speech {
+    pub fn megabytes(&self) -> u64 {
+        self.files.iter().map(|f| f.1).sum::<u64>() / 1_000_000
+    }
+}
+
+/// Get the model before the user first speaks. Counts the percent that is
+/// here, and goes above 100 when it failed.
+pub fn prepare(speech: &'static Speech) -> Arc<AtomicU32> {
+    let got = Arc::new(AtomicU32::new(0));
+    let count = got.clone();
+    std::thread::spawn(move || {
+        let say = |h: Heard| {
+            if let Heard::Loading(n) = h {
+                // 100 means that all of it was checked too.
+                count.store((n as u32).min(99), Relaxed);
+            }
+        };
+        let done = have_model(speech).and_then(|have| if have { Ok(()) } else { fetch_model(speech, &say) });
+        count.store(if done.is_ok() { 100 } else { 101 }, Relaxed);
+    });
+    got
 }
 
 fn fetch_model(speech: &Speech, say: &impl Fn(Heard)) -> Result<(), String> {

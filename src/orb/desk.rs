@@ -10,12 +10,16 @@ mod os {
     use windows::Win32::System::Console::{
         FreeConsole, GetConsoleProcessList, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
     };
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW,
+        RegSetKeyValueW,
+    };
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::{
         FindWindowW, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, SPI_GETCLIENTAREAANIMATION,
         SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, SystemParametersInfoW,
     };
-    use windows::core::HSTRING;
+    use windows::core::{HSTRING, w};
 
     /// Where the user's pointer is, in pixels.
     pub fn pointer() -> Option<[f32; 2]> {
@@ -118,6 +122,73 @@ mod os {
         read.is_ok() && on == 0
     }
 
+    const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+    fn read(root: HKEY, key: &str, name: &str) -> Option<String> {
+        let mut text = [0u16; 512];
+        let mut size = size_of_val(&text) as u32;
+        // SAFETY: the size given is that of the buffer, which outlives the call.
+        let done = unsafe {
+            RegGetValueW(
+                root,
+                &HSTRING::from(key),
+                &HSTRING::from(name),
+                RRF_RT_REG_SZ,
+                None,
+                Some(text.as_mut_ptr().cast()),
+                Some(&mut size),
+            )
+        };
+        done.ok().ok()?;
+        let end = text.iter().position(|c| *c == 0)?;
+        Some(String::from_utf16_lossy(&text[..end]))
+    }
+
+    /// Windows keeps the microphone from desktop apps.
+    pub fn mic_blocked() -> bool {
+        const MIC: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
+        let apps = format!(r"{MIC}\NonPackaged");
+        [
+            (HKEY_LOCAL_MACHINE, MIC),
+            (HKEY_CURRENT_USER, MIC),
+            (HKEY_CURRENT_USER, &apps),
+        ]
+        .iter()
+        .any(|(root, key)| read(*root, key, "Value").is_some_and(|v| v == "Deny"))
+    }
+
+    /// The program that opens the orb without a console; not in every copy.
+    fn starter() -> Option<String> {
+        let path = std::env::current_exe().ok()?.with_file_name("spacelaunch-orb.exe");
+        path.is_file().then(|| format!("\"{}\"", path.display()))
+    }
+
+    /// Whether it opens when the user signs in. None when this copy cannot.
+    pub fn starts_with_system() -> Option<bool> {
+        let us = starter()?;
+        Some(read(HKEY_CURRENT_USER, RUN, "SpaceLaunch").is_some_and(|v| v == us))
+    }
+
+    pub fn start_with_system(on: bool) -> Result<(), String> {
+        let us = starter().ok_or("this copy has no program that starts the orb")?;
+        if starts_with_system() == Some(on) {
+            return Ok(());
+        }
+        let text: Vec<u16> = us.encode_utf16().chain([0]).collect();
+        let run = HSTRING::from(RUN);
+        // SAFETY: the size given is that of the text, which ends in a zero and outlives the call.
+        let done = unsafe {
+            if on {
+                let size = size_of_val(&text[..]) as u32;
+                let text = Some(text.as_ptr().cast());
+                RegSetKeyValueW(HKEY_CURRENT_USER, &run, w!("SpaceLaunch"), REG_SZ.0, text, size)
+            } else {
+                RegDeleteKeyValueW(HKEY_CURRENT_USER, &run, w!("SpaceLaunch"))
+            }
+        };
+        done.ok().map_err(|e| e.message())
+    }
+
     /// Close the console Windows opened just for us; keep the user's own.
     pub fn drop_console() {
         // SAFETY: plain calls; the list holds one entry.
@@ -163,6 +234,15 @@ mod os {
         false
     }
     pub fn drop_console() {}
+    pub fn mic_blocked() -> bool {
+        false
+    }
+    pub fn starts_with_system() -> Option<bool> {
+        None
+    }
+    pub fn start_with_system(_: bool) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 pub use os::*;

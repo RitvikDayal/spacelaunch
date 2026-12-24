@@ -1,0 +1,181 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>SpaceLaunch first run (mockup)</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden;font:16px/1.5 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;color:#eaf2ff;background:#0b0e14}
+:root{--ink:#eaf2ff;--soft:#a9bddb;--line:#3d547c;--ease:cubic-bezier(.2,.8,.2,1)}
+#wall{position:absolute;inset:0;background:radial-gradient(90% 80% at 15% 10%,#31465f,#0000 60%),radial-gradient(70% 90% at 90% 85%,#2a3a4a,#0000 60%),#10151d}
+#bar{position:absolute;left:0;right:0;bottom:0;height:46px;background:#0d1219d0}
+canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:4}
+#win{position:absolute;left:50%;top:47%;width:min(980px,94vw);height:min(620px,82vh);translate:-50% -50%;border-radius:12px;background:radial-gradient(75% 90% at 28% 42%,#2a3e61,#1c2a44 62%,#16213a);box-shadow:0 30px 80px #0009;overflow:hidden;transition:opacity .5s,scale .7s var(--ease);z-index:1}
+.away #win{opacity:0;scale:.9;pointer-events:none}
+#path{position:absolute;inset:0;width:100%;height:100%}#path path{fill:none;stroke:#7f9cc455;stroke-width:1.2}#path .went{stroke:var(--t);stroke-width:2;transition:stroke-dashoffset 1.1s var(--ease)}#path circle{fill:#1c2a44;stroke:#7f9cc4;stroke-width:1.4;transition:fill .5s .6s,stroke .5s .6s}#path circle.was{fill:var(--t);stroke:var(--t)}
+#say{position:absolute;z-index:5;transition:opacity .28s,translate .5s var(--ease)}#say.swap{opacity:0;translate:0 10px}
+h1{font:600 34px/1.15 "Segoe UI Variable Display","Segoe UI",sans-serif;letter-spacing:-.01em;margin:0 0 12px;text-wrap:balance}
+#say p{margin:0 0 18px;color:var(--soft);max-width:46ch}
+.opts{border-top:1px solid var(--line);margin:0 0 22px}
+.opts button{display:grid;grid-template-columns:22px 1fr auto;gap:0 12px;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--line);color:inherit;font:inherit;padding:11px 6px;cursor:pointer;transition:background .2s}
+.opts button:hover{background:#ffffff0d}.opts i{width:16px;height:16px;border-radius:50%;border:1.6px solid #7f9cc4;margin-top:4px;transition:box-shadow .3s,border-color .3s}.opts .on i{border-color:var(--t);box-shadow:inset 0 0 0 4px #1c2a44,inset 0 0 0 9px var(--t)}
+.opts b{font-weight:600}.opts span{grid-column:2;color:var(--soft);font-size:14px}.opts em{font-style:normal;font-size:13px;color:#7ee2ab;align-self:center}
+.go{font:600 15px inherit;font-family:inherit;border:0;border-radius:99px;padding:11px 24px;background:#eaf2ff;color:#16213a;cursor:pointer;transition:scale .15s}.go:active{scale:.97}.go[disabled]{opacity:.35;cursor:default}
+.back{font:inherit;font-size:15px;background:none;border:0;color:var(--soft);cursor:pointer;padding:11px 16px}.back:hover{color:#fff}
+button:focus-visible,label:focus-within{outline:2px solid #fff;outline-offset:3px}
+.note{font-size:14px;color:var(--soft)}label.t{display:flex;gap:10px;align-items:center;margin-bottom:20px;cursor:pointer}label.t input{width:18px;height:18px;accent-color:#0fc3e8}
+/* A: the orb flies through one window */
+.A #say{left:46%;right:6%;top:50%;transform:translateY(-54%)}.A.first #say,.A.last #say{left:10%;right:10%;top:56%;transform:none;text-align:center}.A.first #say p,.A.last #say p{margin-inline:auto}.A.last label.t{justify-content:center}
+/* B: no window, on the desktop itself */
+.B #win{background:none;box-shadow:none;overflow:visible}.B #path,.A #steps,.B #steps{display:none}.B #say{left:50%;width:min(520px,90vw);margin-left:calc(min(520px,90vw)/-2);bottom:-6px;padding:26px 30px;border-radius:14px;background:#16213aee;box-shadow:0 20px 50px #0007}
+/* C: steps beside the page */
+.C #path{display:none}.C #win{background:#1c2a44}.C #steps{position:absolute;left:0;top:0;bottom:0;width:250px;background:#223453;padding:34px 26px}.C #steps div{padding:7px 0 7px 26px;color:#7f9cc4;position:relative;transition:color .4s}.C #steps div::before{content:"";position:absolute;left:3px;top:15px;width:9px;height:9px;border-radius:50%;border:1.5px solid currentColor}.C #steps .was::before{background:currentColor}.C #steps .is{color:#fff}.C #say{left:310px;right:60px;top:50%;transform:translateY(-50%)}
+#note{position:absolute;left:50%;top:12%;width:min(620px,86vw);height:44vh;translate:-50% 30px;background:#fbfbfc;color:#1c2026;border-radius:10px;box-shadow:0 24px 60px #0008;opacity:0;pointer-events:none;transition:.6s var(--ease);z-index:2}
+.away #note{opacity:1;translate:-50% 0}#note header{display:flex;gap:22px;padding:10px 16px;font-size:13px;color:#59616c;border-bottom:1px solid #e9ebee}#note pre{font:17px/1.5 "Segoe UI",sans-serif;margin:18px;white-space:pre-wrap}#note pre::after{content:"";display:inline-block;width:1.5px;height:1.1em;background:#1c2026;vertical-align:-3px;animation:c 1s steps(2) infinite}@keyframes c{50%{opacity:0}}
+#hit{position:absolute;width:104px;height:104px;margin:-52px;border-radius:50%;border:0;background:none;cursor:grab;touch-action:none;z-index:6;display:none}.away #hit,.home #hit{display:block}
+#arrow{position:absolute;left:0;top:0;width:20px;height:24px;pointer-events:none;z-index:5;filter:drop-shadow(0 1px 3px #0009)}#arrow path{fill:#fff;stroke:#15181d;stroke-width:1.1;stroke-opacity:var(--o,0)}
+#cap{position:absolute;width:420px;margin-left:-210px;text-align:center;z-index:5;pointer-events:none;opacity:0;transition:opacity .3s;text-shadow:0 1px 8px #000c,0 0 2px #000a}.away #cap,.home #cap.on{opacity:1}#cap p{margin:0;font-size:19px;line-height:1.35}#cap small{display:block;color:var(--t);font-weight:600;font-size:13px}
+#cap .skip{pointer-events:auto;margin-top:8px}.home .skip{display:none}
+#ring{position:absolute;width:0;height:0;border-radius:50%;border:3px solid var(--t);translate:-50% -50%;opacity:0;transition:width .5s var(--ease),height .5s var(--ease),opacity .3s;z-index:5;pointer-events:none;box-shadow:0 0 0 2px #0005}#ring.on{width:64px;height:64px;opacity:1}
+#pick{position:absolute;z-index:9;left:14px;top:12px;display:flex;gap:6px;align-items:center;font-size:13px;flex-wrap:wrap;max-width:calc(100vw - 28px)}#pick button{font:13px inherit;font-family:inherit;color:#fff;background:#0007;border:1px solid #fff3;border-radius:6px;padding:6px 11px;cursor:pointer}#pick .on{background:#fff;color:#111}#pick span{margin:0 6px;color:#9fb0c8}
+@media(max-width:760px){.A #say{left:8%;right:8%;top:44%;transform:none}h1{font-size:26px}.C #steps{display:none}.C #say{left:24px;right:24px}}
+@media(prefers-reduced-motion:reduce){*{transition-duration:.01s!important;animation:none!important}}
+</style><body class="A first">
+<div id="wall"></div><div id="bar"></div>
+<section id="note" aria-label="Notepad"><header><span id="file">File</span><span>Edit</span><span>View</span></header><pre></pre></section>
+<main id="win"><svg id="path" viewBox="0 0 980 620" preserveAspectRatio="none"></svg><nav id="steps" aria-label="Steps"></nav><div id="say" aria-live="polite"></div></main>
+<canvas id="c"></canvas><canvas id="o"></canvas>
+<svg id="arrow" viewBox="0 0 20 24"><path d="M2 1.2c0-.9 1-1.4 1.7-.8l13.6 11.4c.8.7.4 1.9-.6 2l-5.3.6 3 6.2c.3.6 0 1.2-.5 1.5l-1.6.8c-.6.3-1.3 0-1.5-.6l-3-6.3-3.9 3.7c-.7.7-1.9.2-1.9-.8z"/></svg>
+<div id="ring"></div><button id="hit" aria-label="Hold to talk"></button>
+<div id="cap" aria-live="polite"><small></small><p></p><button class="back skip">Skip practice</button></div>
+<div id="pick" role="group" aria-label="Mockup controls"></div>
+<script>
+const $=q=>document.querySelector(q),B=document.body,still=matchMedia('(prefers-reduced-motion:reduce)').matches;
+// main, light, deep colour; wobble; flow speed
+const S={idle:['#7f9cc4','#eaf2ff','#1c2a44',.035,.25,''],listening:['#0fc3e8','#d6fbff','#044a78',.06,.9,'Listening'],thinking:['#8b4dff','#ffa8ec','#1f0c63',.075,1.7,'Thinking'],
+acting:['#ff3f7f','#ffc3a0','#6b0838',.05,1.2,'Working'],asking:['#ffae12','#fff2b8','#7a3a00',.03,.5,'Needs your yes'],done:['#1fcf74','#dcffe6','#03502f',.04,.5,'Done'],stopped:['#b3261e','#ff9b8f','#3a0503',.008,.08,'Stopped']};
+const rgb=h=>[1,3,5].map(i=>parseInt(h.substr(i,2),16)/255);
+let state='idle',now={a:rgb(S.idle[0]),b:rgb(S.idle[1]),d:rgb(S.idle[2]),w:.035,s:.25},phase=0,level=0,target=0;
+const cv=$('#c'),gl=cv.getContext('webgl',{alpha:true,premultipliedAlpha:true,antialias:false});
+const FS=`precision highp float;uniform vec2 R,O,D,V;uniform float T,W,L,P,r,q;uniform vec3 A,H,K;
+float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);}
+float fb(vec2 p){float s=0.,a=.5;for(int i=0;i<2;i++){s+=a*n(p);p=mat2(1.2,.9,-.9,1.2)*p;a*=.5;}return s;}
+float sm(float a,float b,float k){float x=max(k-abs(a-b),0.)/k;return min(a,b)-x*x*k*.25;}
+float shape(vec2 p){vec2 e=p-O;float v=length(V);if(v>.001){vec2 u=V/v;float s=1.+min(v*.012,.35);float al=dot(e,u);e=e-u*al+u*al/s;e+= (e-u*dot(e,u))*(s-1.);}
+ float l=length(e);vec2 u=e/max(l,.001);float w=n(u*1.7+T*.9)-.5+(n(u*3.5-T*1.6)-.5)*(.35+L*1.6);
+ return sm(l-r*(1.+w*(W+L*.16)*2.+L*.12),length(p-D)-q,r*.95);}
+void main(){vec2 p=vec2(gl_FragCoord.x,R.y-gl_FragCoord.y);float d=shape(p);
+ if(d>r*2.6){gl_FragColor=vec4(0);return;}
+ float in_=smoothstep(P,-P,d);vec2 c=distance(p,O)<distance(p,D)*1.0+r*.4?O:D;float rr=c==O?r:q*1.15;
+ vec2 e=p-c;float le=length(e);vec2 vv=e/max(le-d,1.);float z=sqrt(clamp(1.-dot(vv,vv),0.,1.));vec3 N=vec3(vv,z);
+ vec2 u=vv*(.75+.25*z);vec2 m=vec2(fb(u*.75+T*.3),fb(u*.75+9.-T*.26))-.37;float f=fb(u*.8+m*2.6+vec2(T*.12,-T*.2));float f2=fb(u*.9-m*2.2+4.+T*.16);
+ vec3 col=mix(K,A,smoothstep(.12,.5,f+z*.06));col=mix(col,H,smoothstep(.36,.72,f2)*.8);
+ float rim=pow(1.-z,2.2);col+=H*rim*.55+A*rim*.35;
+ vec3 l1=normalize(vec3(-.5,-.75,.7));float sp=pow(max(dot(N,normalize(l1+vec3(0,0,1))),0.),70.);col+=sp*.6;
+ col+=H*pow(max(dot(N,normalize(vec3(.55,.8,.35))),0.),5.)*.28;col*=.72+.4*z;
+ float glow=exp(-max(d,0.)/(r*(.34+L*.5)))*(.34+L*.45);float sh=exp(-max(d-r*.05,0.)/(r*.5))*.32;
+ vec4 back=vec4(A*glow,glow*.55+sh*(1.-glow));gl_FragColor=mix(back,vec4(col,1.),in_);}`;
+let U={};
+if(gl){const mk=(t,s)=>{const x=gl.createShader(t);gl.shaderSource(x,s);gl.compileShader(x);if(!gl.getShaderParameter(x,gl.COMPILE_STATUS))throw gl.getShaderInfoLog(x);return x};
+const pr=gl.createProgram();gl.attachShader(pr,mk(gl.VERTEX_SHADER,'attribute vec2 a;void main(){gl_Position=vec4(a,0,1);}'));gl.attachShader(pr,mk(gl.FRAGMENT_SHADER,FS));gl.linkProgram(pr);gl.useProgram(pr);
+gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);gl.enableVertexAttribArray(0);gl.bindAttribLocation(pr,0,'a');gl.vertexAttribPointer(gl.getAttribLocation(pr,'a'),2,gl.FLOAT,false,0,0);
+for(const k of['R','O','D','V','T','W','L','P','r','q','A','H','K'])U[k]=gl.getUniformLocation(pr,k)}
+// springs: orb follows its place, cursor follows its goal
+const spring=(x,y)=>({x,y,vx:0,vy:0});let W0=innerWidth,H0=innerHeight,place={x:W0/2,y:H0-150};
+const orb=spring(place.x,place.y),cur=spring(place.x,place.y);let goal=null,tap=0;
+function step(o,tx,ty,k,c,dt){o.vx+=((tx-o.x)*k-o.vx*c)*dt;o.vy+=((ty-o.y)*k-o.vy*c)*dt;o.x+=o.vx*dt;o.y+=o.vy*dt}
+let last=performance.now();
+function frame(t){let dt=Math.min((t-last)/1000,.05);last=t;const g=S[state],e=1-Math.exp(-dt*5);
+ [['a',0],['b',1],['d',2]].forEach(([k,i])=>{const c=rgb(g[i]);now[k]=now[k].map((v,j)=>v+(c[j]-v)*e)});now.w+=(g[3]-now.w)*e;now.s+=(g[4]-now.s)*e;phase+=dt*now.s*(still?.15:1);
+ readMic();level+=(target-level)*(1-Math.exp(-dt*(target>level?22:8)));
+ for(let i=0;i<4;i++){const s=dt/4;step(orb,place.x,place.y,170,17,s);const lean=goal||{x:orb.x,y:orb.y};step(cur,lean.x,lean.y,goal?95:150,goal?17:20,s)}
+ const dpr=Math.min(devicePixelRatio||1,2),w=innerWidth*dpr|0,h=innerHeight*dpr|0;if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;gl&&gl.viewport(0,0,w,h)}
+ const far=Math.hypot(cur.x-orb.x,cur.y-orb.y),out=Math.min(far/60,1);tap*=Math.exp(-dt*7);
+ const breathe=still?0:Math.sin(t/1000*(state==='asking'?4.2:1.4))*(state==='asking'?2.6:1);SZ+=(want-SZ)*(1-Math.exp(-dt*4));const rad=SZ+breathe*SZ/36-out*3;
+ if(gl){gl.uniform2f(U.R,w,h);gl.uniform2f(U.O,orb.x*dpr,orb.y*dpr);gl.uniform2f(U.D,cur.x*dpr,cur.y*dpr);gl.uniform2f(U.V,orb.vx*.02,orb.vy*.02);gl.uniform1f(U.T,phase);gl.uniform1f(U.W,now.w);gl.uniform1f(U.L,level);gl.uniform1f(U.P,dpr*.8);gl.uniform1f(U.r,rad*dpr);gl.uniform1f(U.q,(17-out*10+tap*7)*dpr);gl.uniform3fv(U.A,now.a);gl.uniform3fv(U.H,now.b);gl.uniform3fv(U.K,now.d);gl.drawArrays(gl.TRIANGLES,0,3)}
+ orbits(dt,rad,out,dpr);$('#arrow').style.setProperty('--o',out);$('#arrow').style.transform=`translate(${cur.x-8+out*7}px,${cur.y-10+out*9}px) scale(${1-tap*.2})`;
+ const hit=$('#hit').style;hit.left=orb.x+'px';hit.top=orb.y+'px';
+ const cap=$('#cap'),up=orb.y>innerHeight/2;cap.style.left=Math.max(185,Math.min(innerWidth-185,orb.x))+'px';cap.style.top=up?orb.y-SZ*2.5-cap.offsetHeight+'px':orb.y+92+'px';
+ const css=c=>`rgb(${c.map(v=>v*255|0)})`;B.style.setProperty('--c',css(now.a));B.style.setProperty('--t',css(now.b));requestAnimationFrame(frame)}
+// orbits: tilted rings with small molecules that pass behind and in front of the orb
+const oc=$('#o'),x2=oc.getContext('2d');
+// speed, spread, ring strength: how the molecules behave in each state
+const M={idle:[.45,1,.5],listening:[.9,1.08,.75],thinking:[2.6,.94,.95],acting:[1.5,1,.7],asking:[.12,1.12,1],done:[1,1.3,.55],stopped:[0,.82,.18]};
+const mo=[.45,1,.5];let spin=0,turn=0;
+// tilt, turn, radius, speed, atoms as [distance from centre, angle, size]
+const RINGS=[[.32,-.5,1.62,1,[[0,0,3.1],[7,.6,1.9]]],[.26,.62,1.86,-.74,[[0,0,2.5],[6,2.4,1.6],[6,4.2,1.6]]],[.4,1.62,2.1,.55,[[0,0,2.1]]]];
+function orbits(dt,rad,out,dpr){const g=M[state],e=1-Math.exp(-dt*4);g.forEach((v,i)=>mo[i]+=(v-mo[i])*e);const mv=still?.2:1;spin+=dt*mo[0]*mv;turn+=dt*(.06+(state==='thinking'?.55:0))*mv;
+ if(oc.width!==cv.width||oc.height!==cv.height){oc.width=cv.width;oc.height=cv.height}x2.setTransform(dpr,0,0,dpr,0,0);x2.clearRect(0,0,innerWidth,innerHeight);
+ const col=(c,a)=>`rgba(${c.map(v=>v*255|0)},${a})`,sx=orb.vx*.012,sy=orb.vy*.012;
+ RINGS.forEach(([tilt,rot,R,sp,atoms],n)=>{const a=rot+turn*(n%2?-1:1),rr=rad*R*mo[1]*(1+level*.22*(n+1)*.6),ca=Math.cos(a),sa=Math.sin(a);
+  const at=t=>{const u=Math.cos(t)*rr,v=Math.sin(t)*rr*tilt;return{x:orb.x+u*ca-v*sa-sx*(n+1),y:orb.y+u*sa+v*ca-sy*(n+1),z:Math.sin(t)}};
+  const hid=q=>q.z<0&&Math.hypot(q.x-orb.x,q.y-orb.y)<rad*.99;
+  x2.lineCap='butt';let p=at(0);for(let i=1;i<=96;i++){const q=at(i/96*6.2832);if(!hid(p)&&!hid(q)){x2.strokeStyle=col(now.b,(.13+.3*(q.z+1)/2)*mo[2]);x2.lineWidth=.8+.5*(q.z+1)/2;x2.beginPath();x2.moveTo(p.x,p.y);x2.lineTo(q.x,q.y);x2.stroke()}p=q}
+  const t=spin*sp*1.6+n*2.1;
+  // the first molecule leaves with the cursor
+  const go=n===0?out:0;
+  for(let k=6;k>0;k--){const q=at(t-Math.sign(sp)*k*.07*(.4+mo[0]*.5));if(go<.5&&!hid(q)){x2.fillStyle=col(now.b,.2*(1-k/7)*mo[2]*(1-go));x2.beginPath();x2.arc(q.x,q.y,1.8,0,7);x2.fill()}}
+  let c=at(t);const w=performance.now()/1000*(still?.3:2.6),esc={x:cur.x+Math.cos(w)*27,y:cur.y+Math.sin(w)*11,z:Math.sin(w)};
+  if(go){const k=go*go*(3-2*go);c={x:c.x+(esc.x-c.x)*k,y:c.y+(esc.y-c.y)*k,z:c.z+(esc.z-c.z)*k}}
+  if(go<.05&&hid(c))return;const depth=.72+.28*(c.z+1)/2,wob=spin*2+n;
+  const pts=atoms.map(([d,g,s])=>({x:c.x+Math.cos(g+wob)*d*depth,y:c.y+Math.sin(g+wob)*d*depth,s:s*depth}));
+  x2.strokeStyle=col(now.b,.75*depth);x2.lineWidth=1.1;for(const q of pts.slice(1)){x2.beginPath();x2.moveTo(pts[0].x,pts[0].y);x2.lineTo(q.x,q.y);x2.stroke()}
+  pts.forEach((q,i)=>{x2.shadowColor=col(now.a,1);x2.shadowBlur=9*dpr;x2.fillStyle=i?col(now.a,1):col(now.b.map(v=>v+(1-v)*.4),1);x2.beginPath();x2.arc(q.x,q.y,q.s,0,7);x2.fill()});x2.shadowBlur=0});if(at>0&&got>0&&got<660){x2.strokeStyle=col(now.b,.9);x2.lineWidth=3;x2.lineCap='round';x2.beginPath();x2.arc(orb.x,orb.y,rad*1.28,-1.5708,-1.5708+6.2832*got/660);x2.stroke()}}
+// microphone: only its loudness is read, here in the page; nothing is recorded or sent
+let mic=null,an,buf,talk=false;
+async function openMic(){try{mic=await navigator.mediaDevices.getUserMedia({audio:true});const ac=new AudioContext();an=ac.createAnalyser();an.fftSize=512;buf=new Float32Array(512);ac.createMediaStreamSource(mic).connect(an);if(!talk)shut()}catch{mic=null}}
+function shut(){mic&&mic.getTracks().forEach(t=>t.stop());mic=null;an=null}
+function readMic(){if(state==='listening'){if(an){an.getFloatTimeDomainData(buf);let s=0;for(const v of buf)s+=v*v;target=Math.min(Math.sqrt(s/512)*9,1)}else{const t=performance.now()/1000;target=.25+.35*Math.abs(Math.sin(t*5.1)*Math.sin(t*2.3))}}else target=state==='acting'?tap*.4:0}
+function set(s,text){state=s;B.classList.remove(...Object.keys(S));B.classList.add(s);$('#cap small').textContent=S[s][5];if(text!==undefined)$('#cap p').textContent=text;$('#cap').classList.toggle('on',s!=='idle')}
+// ---- the first run
+const LAY={A:'A. One window, the orb flies',B:'B. On your desktop, no window',C:'C. Steps beside the page'};let lay='A',at=0,brain=0,may=0,got=0,blocked=false,heard=false;
+const wait=ms=>new Promise(r=>setTimeout(r,ms));let gen=0;
+const row=(list,on)=>`<div class="opts" role="radiogroup">${list.map(([b,s,e],i)=>`<button role="radio" aria-checked="${i===on}" class="${i===on?'on':''}" data-i="${i}"><i></i><b>${b}</b><em>${e||''}</em><span>${s}</span></button>`).join('')}</div>`;
+const nav=(t='Continue',off)=>`<button class="go" ${off?'disabled':''}>${t}</button>${at?'<button class="back" data-back>Back</button>':''}`;
+const STEPS=[
+ {n:'Welcome',s:'idle',h:()=>`<h1>Hold me and say what you want</h1><p>I open, click and type in your apps, so you don’t have to. Setting up takes about two minutes.</p>${nav('Get started')}`},
+ {n:'Voice',s:'listening',h:()=>blocked?`<h1>Windows is blocking the microphone</h1><p>In Windows settings, turn on “Let desktop apps access your microphone”. I’ll notice when it’s on.</p><button class="go" data-fix>Open Windows settings</button><button class="back" data-back>Back</button>`
+  :`<h1>${heard?'I can hear you':'Say something'}</h1><p>${heard?'Your voice is turned into text on this computer. The recording is not kept.':'Anything will do. I listen only while you hold me, never in between.'}</p><p class="note" id="dl"></p>${nav('Continue',!heard)}`},
+ {n:'Thinking',s:'thinking',h:()=>`<h1>Who should do the thinking?</h1><p>Simple things need no AI. For the rest, I use one you already have.</p>${row([['Claude Code','Uses the plan you pay for','Found on this PC'],['An API key','OpenAI, DeepSeek, xAI, Gemini and others'],['A model on this PC','Ollama, LM Studio or llama.cpp','Ollama is running'],['No AI for now','Open apps, scroll, search sites, dictate']],brain)}${nav()}`},
+ {n:'Permission',s:'asking',h:()=>`<h1>When should I ask you first?</h1><p>I only see the app you are using, never the whole screen. Move the mouse and I stop.</p>${row([['Before anything risky','Sending, buying, deleting, and sharing a new app','Recommended'],['Never','I just do it. Best once you trust me'],['Only rehearse','I say what I would do, and touch nothing']],may)}${nav()}`},
+ {n:'Practice'},
+ {n:'Ready',s:'done',h:()=>`<h1>You’re ready</h1><p>I’ll wait at the bottom of your screen. Hold me, or hold Ctrl and Space, in any app.</p><label class="t"><input type="checkbox" checked>Start with Windows</label>${nav('Finish')}`}];
+const P='M46 548C240 600 640 612 934 556';
+$('#path').innerHTML=`<path d="${P}"/><path class="went" d="${P}"/>`;const went=$('#path .went'),LEN=went.getTotalLength();went.style.strokeDasharray=LEN;
+STEPS.forEach((_,i)=>{const q=went.getPointAtLength(LEN*i/5);$('#path').insertAdjacentHTML('beforeend',`<circle cx="${q.x}" cy="${q.y}" r="4.5"/>`)});
+$('#steps').innerHTML=STEPS.map(s=>`<div>${s.n}</div>`).join('');
+let SZ=36,want=36;
+function seat(){const r=$('#win').getBoundingClientRect(),dock={x:innerWidth/2,y:innerHeight-118};want=36;
+ if(B.classList.contains('away')||B.classList.contains('home'))place=dock;
+ else if(lay==='B'){place={x:innerWidth/2,y:r.top+r.height*(at===0||at===5?.36:.13)};want=at===0||at===5?58:36}
+ else if(lay==='C'){place={x:r.left+125,y:r.bottom-105};want=34}
+ else if(innerWidth<760){place={x:innerWidth/2,y:r.top+r.height*.2};want=40}
+ else{const mid=at===0||at===5;place={x:r.left+r.width*(mid?.5:.235),y:r.top+r.height*(mid?.31:.44)};want=mid?72:60}}
+addEventListener('resize',seat);
+async function show(i,fast){const me=++gen;at=i;const s=STEPS[i];$('#say').classList.add('swap');await wait(fast?0:260);if(me!==gen)return;
+ B.classList.toggle('first',i===0);B.classList.toggle('last',i===5);B.classList.toggle('away',i===4);B.classList.remove('home');goal=null;$('#ring').className='';
+ went.style.strokeDashoffset=LEN*(1-i/5);document.querySelectorAll('#path circle').forEach((c,n)=>c.classList.toggle('was',n<=i));document.querySelectorAll('#steps div').forEach((c,n)=>c.className=n<i?'was':n===i?'is':'');seat();
+ if(i===4)return practice(me);
+ set(s.s,'');if(i===2||i===3)still||(tap=.6);$('#say').innerHTML=s.h();$('#say').classList.remove('swap');
+ if(i===1&&!blocked&&!heard){await wait(2600);if(me===gen){heard=true;show(1)}}}
+$('#say').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.i!==undefined){if(at===2)brain=+b.dataset.i;else may=+b.dataset.i;document.querySelectorAll('.opts button').forEach((o,n)=>{o.classList.toggle('on',o===b);o.setAttribute('aria-checked',o===b)});tap=1;return}
+ if('back'in b.dataset)return show(at-1);if('fix'in b.dataset){blocked=false;draw();return show(1)}if(at<5)return show(at+1);home()};
+function home(){gen++;B.classList.add('home');$('#win').style.opacity=0;$('#win').style.pointerEvents='none';seat();set('done','I’m here when you need me');setTimeout(()=>{if(B.classList.contains('home'))set('idle','')},4200)}
+// ---- practice: three things, in the real Notepad
+const TASKS=[['Hold me and say “dictate hello from space”','dictate hello from space'],['Now say “undo that”','undo that'],['One more. Ask “where do I save this?”','where do I save this']];
+let task=0,held=false,busy=false;const pre=$('#note pre');
+function practice(me){task=0;busy=false;pre.textContent='';set('idle','');cue()}
+function cue(){$('#cap').classList.add('on');$('#cap small').textContent=`${task+1} of 3`;$('#cap p').textContent=TASKS[task][0]}
+async function hold(){if(held||busy||at!==4||B.classList.contains('home'))return;held=true;const me=gen,w=TASKS[task][1].split(' ');set('listening','');for(let i=1;i<=w.length&&held;i++){$('#cap p').textContent=w.slice(0,i).join(' ');await wait(230);if(me!==gen)return}}
+async function free(){if(!held)return;held=false;busy=true;const me=gen,ok=()=>me===gen,said=TASKS[task][1];set('acting',said);await wait(350);if(!ok())return;
+ if(task===0)for(const c of'Hello from space'){pre.textContent+=c;await wait(28);if(!ok())return}
+ if(task===1){await wait(250);pre.textContent=''}
+ if(task===2){const r=$('#file').getBoundingClientRect();goal={x:r.left+r.width/2,y:r.top+r.height/2};await wait(900);if(!ok())return;$('#ring').style.left=goal.x+'px';$('#ring').style.top=goal.y+'px';goal.x+=24;goal.y+=24;$('#ring').className='on'}
+ set('done',['That’s dictation. No AI needed.','Gone. That works right after I type or draw.','Here, under File. I only point; you click.'][task]);await wait(task===2?3600:2300);if(!ok())return;busy=false;$('#ring').className='';goal=null;
+ if(++task<3){set('idle','');cue()}else show(5)}
+const hit=$('#hit');hit.onpointerdown=e=>{hit.setPointerCapture(e.pointerId);hold()};hit.onpointerup=hit.onpointercancel=free;
+addEventListener('keydown',e=>{if(e.code==='Space'&&(e.ctrlKey||document.activeElement===hit)){e.preventDefault();hold()}});addEventListener('keyup',e=>{if(e.code==='Space'||e.key==='Control')free()});
+$('.skip').onclick=()=>show(5);
+// ---- mockup controls
+function draw(){$('#pick').innerHTML=Object.entries(LAY).map(([k,t])=>`<button data-l="${k}" class="${k===lay?'on':''}">${t}</button>`).join('')+`<span>Try:</span><button data-r>Start again</button><button data-b class="${blocked?'on':''}">Microphone blocked</button>`}
+$('#pick').onclick=e=>{const d=e.target.dataset;if(d.l){B.classList.remove(lay);lay=d.l;B.classList.add(lay)}else if('r'in d){heard=false;got=0;brain=may=0;at=0}else if('b'in d){blocked=!blocked;heard=false;at=1}else return;$('#win').style.opacity='';$('#win').style.pointerEvents='';draw();show(at,true)};
+setInterval(()=>{if(at>0&&got<660)got=Math.min(660,got+4);const d=$('#dl');if(d)d.textContent=got<660?`Fetching what I need to understand speech: ${got} of 660 MB. You can go on.`:'Everything I need to understand speech is here.'},120);
+const h=new URLSearchParams(location.hash.slice(1));if(LAY[h.get('l')]){B.classList.remove('A');lay=h.get('l');B.classList.add(lay)}blocked=h.has('blocked');heard=h.has('heard');
+draw();orb.y=cur.y=H0+120;show(+(h.get('s')||0),true);requestAnimationFrame(frame);
+</script></body></html>

@@ -1,0 +1,493 @@
+//! The first run: the orb introduces itself in the middle of the desktop, asks
+//! what it needs to know, and has the user try it in Notepad.
+//! The approved design this follows is design/first-run.html, layout B.
+
+use std::net::{Ipv4Addr, TcpStream};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    self, Align2, Button, Checkbox, Color32, CornerRadius, FontFamily, FontId, Pos2, Rect, Response, RichText, Sense,
+    Shape, Stroke, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
+};
+use serde_json::json;
+
+use super::{desk, voice};
+use crate::config;
+use crate::link::State;
+
+/// Large enough for the orb with the tallest page below it.
+pub const SIZE: Vec2 = vec2(560.0, 680.0);
+const WIDTH: f32 = 520.0;
+const INK: Color32 = Color32::from_rgb(0xea, 0xf2, 0xff);
+const SOFT: Color32 = Color32::from_rgb(0xa9, 0xbd, 0xdb);
+const LINE: Color32 = Color32::from_rgb(0x3d, 0x54, 0x7c);
+const DEEP: Color32 = Color32::from_rgb(0x16, 0x21, 0x3a);
+const GOOD: Color32 = Color32::from_rgb(0x7e, 0xe2, 0xab);
+/// As loud as this, for this many seconds, is a voice and not the room.
+const LOUD: (f32, f32) = (0.1, 0.3);
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Step {
+    Welcome,
+    Voice,
+    Thinking,
+    Permission,
+    Practice,
+    Ready,
+}
+use Step::*;
+const STEPS: [Step; 6] = [Welcome, Voice, Thinking, Permission, Practice, Ready];
+
+pub enum Go {
+    To(Step),
+    /// To Windows' own page for the microphone.
+    Unblock,
+    End,
+}
+
+/// An AI app that is installed: title, name in the settings, what it uses.
+type Found = (&'static str, &'static str, &'static str);
+/// By the program each one is found by.
+const APPS: [(&str, Found); 2] = [
+    ("claude", ("Claude Code", "claude", "Uses the plan you pay for")),
+    ("codex-acp", ("Codex", "codex", "Uses your ChatGPT plan")),
+];
+const MODES: [&str; 3] = ["ask", "no-ask", "dry-run"];
+
+pub struct Guide {
+    pub step: Step,
+    since: Instant,
+    /// Seconds of voice heard.
+    spoke: f32,
+    /// Why the microphone does not work.
+    pub mic: Option<String>,
+    blocked: bool,
+    looked: Instant,
+    /// Percent of the speech model that is here; more than 100 when it failed.
+    got: Arc<AtomicU32>,
+    /// Megabytes of it; None when a service is used.
+    size: Option<u64>,
+    found: Option<Found>,
+    /// A program with models that runs on this computer.
+    local: Arc<OnceLock<&'static str>>,
+    ai: usize,
+    mode: usize,
+    /// How many things worked in the practice.
+    task: usize,
+    /// None: this system or this copy cannot do it.
+    startup: Option<bool>,
+}
+
+impl Guide {
+    /// `speech`: the model on this computer, unless a service is used.
+    pub fn new(speech: Option<&'static voice::Speech>) -> Guide {
+        let found = APPS.iter().find(|(p, _)| config::find_program(p).is_some());
+        let found = found.map(|a| a.1);
+        let local = Arc::new(OnceLock::new());
+        let tell = local.clone();
+        std::thread::spawn(move || {
+            for (port, name) in [(11434, "Ollama"), (1234, "LM Studio")] {
+                let at = (Ipv4Addr::LOCALHOST, port).into();
+                if TcpStream::connect_timeout(&at, Duration::from_millis(300)).is_ok() {
+                    let _ = tell.set(name);
+                }
+            }
+        });
+        let now = config::raw().unwrap_or_default();
+        let is_new = now.as_object().is_none_or(|n| n.is_empty());
+        Guide {
+            step: Welcome,
+            since: Instant::now(),
+            spoke: 0.0,
+            mic: None,
+            blocked: false,
+            looked: Instant::now(),
+            got: speech.map_or_else(|| Arc::new(100.into()), voice::prepare),
+            size: speech.map(voice::Speech::megabytes),
+            ai: if found.is_some() { 0 } else { 1 },
+            found,
+            local,
+            mode: MODES.iter().position(|m| now["mode"] == *m).unwrap_or(0),
+            task: 0,
+            startup: desk::starts_with_system().map(|on| on || is_new),
+        }
+    }
+
+    pub fn turn(&mut self, to: Step) {
+        (self.step, self.since) = (to, Instant::now());
+        (self.spoke, self.mic, self.task) = (0.0, None, 0);
+        self.blocked = to == Voice && desk::mic_blocked();
+    }
+
+    /// How the orb looks on this page.
+    pub fn state(&self) -> Option<State> {
+        match self.step {
+            Welcome => Some(State::Idle),
+            Voice if self.blocked || self.mic.is_some() => Some(State::Stopped),
+            Voice => Some(State::Listening),
+            Thinking => Some(State::Thinking),
+            Permission => Some(State::Asking),
+            Practice => None,
+            Ready => Some(State::Done),
+        }
+    }
+
+    pub fn orb_size(&self) -> f32 {
+        if matches!(self.step, Welcome | Ready) {
+            58.0
+        } else {
+            36.0
+        }
+    }
+
+    /// Percent of the speech model, while it is on its way.
+    pub fn loading(&self) -> Option<u32> {
+        Some(self.got.load(Relaxed)).filter(|n| *n < 100)
+    }
+
+    /// Listen to how loud it is. True: the microphone was just allowed, so try it again.
+    pub fn hear(&mut self, level: f32, dt: f32) -> bool {
+        if self.step != Voice {
+            return false;
+        }
+        if level > LOUD.0 {
+            self.spoke += dt;
+        }
+        if !self.blocked || self.looked.elapsed().as_millis() < 700 {
+            return false;
+        }
+        self.looked = Instant::now();
+        self.blocked = desk::mic_blocked();
+        !self.blocked
+    }
+
+    /// What to try now, and which of how many it is. None: all is done.
+    pub fn cue(&self) -> Option<(String, &'static str)> {
+        let all = [
+            "Hold me and say \u{201c}dictate hello from space\u{201d}",
+            "Now say \u{201c}undo that\u{201d}",
+            "One more. Ask \u{201c}where do I save this?\u{201d}",
+        ];
+        // Only an AI can answer the last one.
+        let has_ai = self.ai == 0 && self.found.is_some();
+        let all = &all[..if has_ai { 3 } else { 2 }];
+        let cue = all.get(self.task)?;
+        Some((format!("{} of {}", self.task + 1, all.len()), cue))
+    }
+
+    /// Something worked. Gives what to say about it.
+    pub fn did(&mut self) -> Option<&'static str> {
+        self.task += 1;
+        match self.task {
+            1 => Some("That\u{2019}s dictation. No AI needed."),
+            2 => Some("Gone. That works right after I type or draw."),
+            _ => None,
+        }
+    }
+
+    /// Keep what was chosen on this page.
+    pub fn save(&self) -> Result<(), String> {
+        match self.step {
+            Thinking => match self.found.filter(|f| self.ai == 0 && f.1 != "claude") {
+                Some((_, name, _)) => config::change(|v| v["default"] = json!(name)),
+                None => Ok(()),
+            },
+            Permission => config::change(|v| v["mode"] = json!(MODES[self.mode])),
+            _ => Ok(()),
+        }
+    }
+
+    /// Leave a sign that this was not the first time, also when it was put off.
+    pub fn end(&self) -> Result<(), String> {
+        if let Some(on) = self.startup.filter(|_| self.step == Ready) {
+            desk::start_with_system(on)?;
+        }
+        config::change(|v| {
+            if v["mode"].is_null() {
+                v["mode"] = json!(MODES[self.mode]);
+            }
+        })
+    }
+
+    /// A key or a model is chosen in the settings window.
+    pub fn needs_settings(&self) -> bool {
+        self.step == Thinking && matches!(self.ai, 1 | 2)
+    }
+
+    fn next(&self, by: isize) -> Step {
+        let at = STEPS.iter().position(|s| *s == self.step).unwrap_or(0);
+        STEPS[at.saturating_add_signed(by).min(STEPS.len() - 1)]
+    }
+
+    /// The page under the orb: its place, and where the user goes from here.
+    pub fn page(&mut self, ui: &mut Ui, orb: Pos2, accent: Color32) -> (Rect, Option<Go>) {
+        let shown = (self.since.elapsed().as_secs_f32() / 0.3).min(1.0);
+        let gap = if self.orb_size() > 40.0 { 122.0 } else { 78.0 };
+        let top = orb.y + gap + (1.0 - shown) * 10.0;
+        let place = Rect::from_min_size(pos2(orb.x - WIDTH / 2.0, top), vec2(WIDTH, SIZE.y - top));
+        let mut go = None;
+        let back = ui.painter().add(Shape::Noop);
+        let inner = egui::UiBuilder::new().max_rect(place.shrink2(vec2(30.0, 24.0)));
+        let inside = ui.scope_builder(inner, |ui| {
+            ui.set_opacity(shown);
+            ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+            go = self.fill(ui, accent);
+        });
+        let bottom = inside.response.rect.bottom() + 24.0;
+        let sheet = Rect::from_min_max(place.min, pos2(place.right(), bottom));
+        let fill = Color32::from_rgba_unmultiplied(DEEP.r(), DEEP.g(), DEEP.b(), (243.0 * shown) as u8);
+        let shade = egui::Shadow {
+            offset: [0, 6],
+            blur: 18,
+            spread: 0,
+            color: Color32::from_black_alpha((110.0 * shown) as u8),
+        };
+        let round = CornerRadius::same(14);
+        let both = vec![
+            shade.as_shape(sheet, round).into(),
+            Shape::rect_filled(sheet, round, fill),
+        ];
+        ui.painter().set(back, Shape::Vec(both));
+        (sheet, go)
+    }
+
+    fn fill(&mut self, ui: &mut Ui, accent: Color32) -> Option<Go> {
+        match self.step {
+            Welcome => {
+                let text = "I open, click and type in your apps, so you don\u{2019}t have to. Setting up takes about two minutes.";
+                head(ui, "Hold me and say what you want", text);
+                self.ways(ui, "Get started", true, Go::To(self.next(1)))
+            }
+            Voice if self.blocked => {
+                let text = "In Windows settings, turn on \u{201c}Let desktop apps access your microphone\u{201d}. I\u{2019}ll notice when it\u{2019}s on.";
+                head(ui, "Windows is blocking the microphone", text);
+                self.ways(ui, "Open Windows settings", true, Go::Unblock)
+            }
+            Voice => {
+                let heard = self.spoke > LOUD.1;
+                let (title, text) = match &self.mic {
+                    Some(why) => ("I can\u{2019}t hear you", why.as_str()),
+                    None if heard => (
+                        "I can hear you",
+                        "Later I turn your voice into text, and do not keep the recording.",
+                    ),
+                    None => (
+                        "Say something",
+                        "Anything will do. After this page I listen only while you hold me.",
+                    ),
+                };
+                head(ui, title, text);
+                if let Some(size) = self.size {
+                    let text = match self.got.load(Relaxed) {
+                        n @ 0..100 => format!(
+                            "Fetching what I need to understand speech on this computer: {} of {size} MB. You can go on.",
+                            size * u64::from(n) / 100
+                        ),
+                        100 => "What I need to understand speech is on this computer.".into(),
+                        _ => "I could not fetch what I need to understand speech. I\u{2019}ll try again when you speak to me.".into(),
+                    };
+                    ui.label(RichText::new(text).size(14.0).color(SOFT));
+                    ui.add_space(18.0);
+                }
+                // Typing works without a microphone.
+                let can = heard || self.mic.is_some();
+                self.ways(ui, "Continue", can, Go::To(self.next(1)))
+            }
+            Thinking => {
+                let text = "Simple things need no AI. For the rest, I use one you already have.";
+                head(ui, "Who should do the thinking?", text);
+                let (title, _, uses) = self.found.unwrap_or(APPS[0].1);
+                let here = if self.found.is_some() {
+                    "Found on this computer"
+                } else {
+                    "Not installed"
+                };
+                let runs = self.local.get().map(|n| format!("{n} is running"));
+                let runs = runs.unwrap_or_default();
+                let rows = [
+                    (title, uses, here),
+                    ("An API key", "OpenAI, DeepSeek, xAI, Gemini and others", ""),
+                    (
+                        "A model on this computer",
+                        "Ollama, LM Studio or llama.cpp",
+                        runs.as_str(),
+                    ),
+                    ("No AI for now", "Open apps, scroll, search sites, dictate", ""),
+                ];
+                choices(ui, &rows, &mut self.ai, accent);
+                let can = self.ai != 0 || self.found.is_some();
+                self.ways(ui, "Continue", can, Go::To(self.next(1)))
+            }
+            Permission => {
+                let text = "I only see the app you are using, never the whole screen. Press Esc twice and I stop.";
+                head(ui, "When should I ask you first?", text);
+                let risky = "Sending, buying, deleting, and sharing a new app";
+                let rows = [
+                    ("Before anything risky", risky, "Recommended"),
+                    ("Never", "I just do it, sending and deleting too", ""),
+                    ("Only rehearse", "I say what I would do, and touch nothing", ""),
+                ];
+                choices(ui, &rows, &mut self.mode, accent);
+                self.ways(ui, "Continue", true, Go::To(self.next(1)))
+            }
+            Practice => None,
+            Ready => {
+                let text = "I\u{2019}ll wait at the bottom of your screen. Hold me in any app, or hold Ctrl and Space unless you chose another shortcut.";
+                head(ui, "You\u{2019}re ready", text);
+                if let Some(on) = &mut self.startup {
+                    let look = &mut ui.visuals_mut().widgets;
+                    for w in [&mut look.inactive, &mut look.hovered, &mut look.active] {
+                        (w.bg_fill, w.bg_stroke) = (LINE, Stroke::new(1.0_f32, SOFT));
+                        w.fg_stroke = Stroke::new(2.0_f32, INK);
+                    }
+                    ui.add(Checkbox::new(
+                        on,
+                        RichText::new("Start with Windows").size(16.0).color(INK),
+                    ));
+                    ui.add_space(20.0);
+                }
+                self.ways(ui, "Finish", true, Go::End)
+            }
+        }
+    }
+
+    /// The button to go on, and the quiet one beside it.
+    fn ways(&self, ui: &mut Ui, text: &str, can: bool, to: Go) -> Option<Go> {
+        let quiet = |text: &str| Button::new(RichText::new(text).size(15.0).color(SOFT)).frame(false);
+        let (other, way) = match self.step {
+            Welcome => ("Set up later", Go::End),
+            // Not into the practice again.
+            Ready => ("Back", Go::To(Permission)),
+            _ => ("Back", Go::To(self.next(-1))),
+        };
+        let both = ui.horizontal(|ui| {
+            let on = pill(ui, text, can).clicked();
+            (on, ui.add(quiet(other)).clicked())
+        });
+        match both.inner {
+            (true, _) => Some(to),
+            (_, true) => Some(way),
+            _ => None,
+        }
+    }
+}
+
+fn strong(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(super::STRONG.into()))
+}
+
+fn head(ui: &mut Ui, title: &str, text: &str) {
+    ui.label(RichText::new(title).font(strong(27.0)).color(INK));
+    ui.add_space(8.0);
+    ui.scope(|ui| {
+        ui.set_max_width(420.0);
+        ui.label(RichText::new(text).size(16.0).color(SOFT));
+    });
+    ui.add_space(16.0);
+}
+
+fn pill(ui: &mut Ui, text: &str, can: bool) -> Response {
+    let label = RichText::new(text).size(15.0).color(DEEP);
+    let button = Button::new(label)
+        .fill(INK)
+        .corner_radius(20)
+        .min_size(vec2(100.0, 40.0));
+    let r = ui.add_enabled(can, button);
+    ui.add_space(8.0);
+    r
+}
+
+fn choices(ui: &mut Ui, rows: &[(&str, &str, &str)], now: &mut usize, accent: Color32) {
+    let wide = ui.max_rect().x_range();
+    for (i, (title, text, note)) in rows.iter().enumerate() {
+        let (r, answer) = ui.allocate_exact_size(vec2(wide.span(), 58.0), Sense::click());
+        answer.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, i == *now, *title));
+        if answer.clicked() {
+            *now = i;
+        }
+        let p = ui.painter();
+        if answer.hovered() {
+            p.rect_filled(r, 0, Color32::from_white_alpha(10));
+        }
+        if answer.has_focus() {
+            p.rect_stroke(r, 2, Stroke::new(2.0_f32, INK), egui::StrokeKind::Inside);
+        }
+        p.hline(wide, r.top(), Stroke::new(1.0_f32, LINE));
+        let dot = pos2(r.left() + 14.0, r.top() + 20.0);
+        let chosen = i == *now;
+        p.circle_stroke(dot, 7.5, Stroke::new(1.6_f32, if chosen { accent } else { SOFT }));
+        if chosen {
+            p.circle_filled(dot, 4.0, accent);
+        }
+        let (left, plain) = (r.left() + 40.0, FontId::proportional);
+        p.text(pos2(left, r.top() + 9.0), Align2::LEFT_TOP, title, strong(16.0), INK);
+        p.text(pos2(left, r.top() + 31.0), Align2::LEFT_TOP, text, plain(14.0), SOFT);
+        let end = pos2(r.right() - 6.0, r.top() + 12.0);
+        let tint = if *note == "Not installed" { SOFT } else { GOOD };
+        p.text(end, Align2::RIGHT_TOP, note, plain(13.0), tint);
+    }
+    ui.painter().hline(wide, ui.cursor().top(), Stroke::new(1.0_f32, LINE));
+    ui.add_space(20.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn guide() -> Guide {
+        Guide {
+            step: Welcome,
+            since: Instant::now(),
+            spoke: 0.0,
+            mic: None,
+            blocked: false,
+            looked: Instant::now(),
+            got: Arc::new(100.into()),
+            size: None,
+            found: Some(APPS[0].1),
+            local: Arc::default(),
+            ai: 0,
+            mode: 0,
+            task: 0,
+            startup: None,
+        }
+    }
+
+    #[test]
+    fn goes_through_every_page_and_stops_at_the_ends() {
+        let mut g = guide();
+        for want in &STEPS[1..] {
+            g.step = g.next(1);
+            assert_eq!(g.step, *want);
+        }
+        assert_eq!(g.next(1), Ready);
+        g.step = Welcome;
+        assert_eq!(g.next(-1), Welcome);
+    }
+
+    #[test]
+    fn has_a_question_to_practise_only_with_an_ai() {
+        let count = |ai, found| {
+            let mut g = Guide { ai, found, ..guide() };
+            std::iter::from_fn(|| g.cue().map(|_| g.did())).count()
+        };
+        assert_eq!(count(0, Some(APPS[0].1)), 3);
+        assert_eq!(count(3, Some(APPS[0].1)), 2);
+        assert_eq!(count(0, None), 2);
+    }
+
+    #[test]
+    fn a_bump_is_not_a_voice() {
+        let mut g = guide();
+        g.step = Voice;
+        g.hear(0.9, 0.05);
+        g.hear(0.02, 5.0);
+        assert!(g.spoke < LOUD.1);
+        for _ in 0..10 {
+            g.hear(0.4, 0.04);
+        }
+        assert!(g.spoke > LOUD.1);
+    }
+}
