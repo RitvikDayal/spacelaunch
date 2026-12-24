@@ -60,6 +60,7 @@ pub fn open(app: &str) -> Result<Opened, String> {
         backends: real.backends,
         target: real.target.ok_or("no app was bound")?,
         monitor: freefall_linux::user_monitor(monitor),
+        pen: Box::new(|_, _| Err("drawing works on Windows only so far".into())),
     })
 }
 
@@ -92,4 +93,13 @@ pub fn app_of(_: isize) -> Option<String> {
 }
 pub fn title(_: &str) -> Option<String> {
     None
+}
+
+pub fn show(_: &str) {}
+
+pub fn let_others_show() {}
+
+/// shortcut: only Windows finds a window by its title; elsewhere a second one opens.
+pub fn raise(_: &str) -> bool {
+    false
 }

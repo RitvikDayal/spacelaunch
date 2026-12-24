@@ -9,6 +9,7 @@ use freefall_client_core::privacy::{AxNode, CapturePlan, WindowInfo};
 use freefall_client_core::protocol::DisplayInfo;
 use freefall_client_core::runner::FAKE_TARGET;
 use freefall_client_core::safety::{UserEvent, UserEventKind};
+use spacelaunch::draw::Stroke;
 use spacelaunch::hand::{Consent, Hand, Shown};
 use spacelaunch::platform::Opened;
 
@@ -18,6 +19,7 @@ struct Rig {
     asked: Rc<RefCell<Vec<String>>>,
     user: Rc<RefCell<Vec<UserEvent>>>,
     window: Rc<Cell<[f64; 4]>>,
+    drawn: Rc<RefCell<Vec<Stroke>>>,
 }
 
 /// The fake screen with a window that tests can move.
@@ -86,11 +88,17 @@ fn rig_mode(yes: bool, change: impl Fn(&mut AxNode) + 'static, consent: Consent)
     }];
     let asked: Rc<RefCell<Vec<String>>> = Rc::default();
     let user: Rc<RefCell<Vec<UserEvent>>> = Rc::default();
-    let (a, u, tree) = (asked.clone(), user.clone(), fake.tree.clone());
+    let drawn: Rc<RefCell<Vec<Stroke>>> = Rc::default();
+    let (a, u, d, tree) = (asked.clone(), user.clone(), drawn.clone(), fake.tree.clone());
     let opened = Opened {
         backends,
         target: FAKE_TARGET,
         monitor: Box::new(move || u.borrow_mut().drain(..).collect()),
+        pen: Box::new(move |strokes, go_on| {
+            go_on()?;
+            d.borrow_mut().extend_from_slice(strokes);
+            Ok(())
+        }),
     };
     let ask = Box::new(move |q: &str| {
         a.borrow_mut().push(q.into());
@@ -105,6 +113,7 @@ fn rig_mode(yes: bool, change: impl Fn(&mut AxNode) + 'static, consent: Consent)
         asked,
         user,
         window,
+        drawn,
     }
 }
 
@@ -698,4 +707,137 @@ fn a_button_wins_over_a_search_box_of_the_same_name() {
     ]);
     let out = act(&mut r, &["press \"Search\""]).unwrap();
     assert!(out.contains("ok: press"), "{out}");
+}
+
+#[test]
+fn places_in_thousandths_land_on_the_same_spot() {
+    let mut r = rig(true);
+    let posted = |r: &mut Rig, line: &str| {
+        r.fake.posted.borrow_mut().clear();
+        act(r, &[line]).unwrap();
+        format!("{:?}", r.fake.posted.borrow())
+    };
+    let lines = [
+        ("click 640 400", "click 500 500"),
+        ("click 640 400 right", "click 500 500 right"),
+        ("double 640 400", "double 500 500"),
+        ("drag 128 80 640 400", "drag 100 100 500 500"),
+        ("scroll 640 400 0 400", "scroll 500 500 0 500"),
+    ];
+    let pixels = lines.map(|(line, _)| posted(&mut r, line));
+    r.hand.thousandths = true;
+    let text = r.hand.look().unwrap().text;
+    assert!(
+        text.contains("thousandths") && text.contains("[78 250 62 37]"),
+        "{text}"
+    );
+    assert_eq!(lines.map(|(_, line)| posted(&mut r, line)), pixels);
+    let err = act(&mut r, &["click 1000 5"]).unwrap_err();
+    assert!(err.contains("0 to 999"), "{err}");
+}
+
+#[test]
+fn it_says_what_is_further_down() {
+    let mut r = rig(true);
+    r.fake.tree.borrow_mut()[0]
+        .children
+        .push(node("button", "Save draft", [100, 5000, 80, 30]));
+    let seen = r.hand.look().unwrap();
+    for text in [&seen.text, &seen.plain] {
+        assert!(
+            text.contains("Further down, scroll to reach them: button \"Save draft\""),
+            "{text}"
+        );
+        assert!(!text.contains("#0"), "{text}");
+    }
+    // This page never moves, so it gives up without pressing anything.
+    let out = act(&mut r, &["press \"Save draft\""]).unwrap();
+    assert!(out.contains("is further down"), "{out}");
+    assert!(r.fake.acted.borrow().is_empty());
+}
+
+#[test]
+fn a_control_can_be_double_clicked_by_name_or_number() {
+    let mut r = rig(true);
+    let posted = |r: &mut Rig, line: &str| {
+        r.fake.posted.borrow_mut().clear();
+        r.hand.look().unwrap();
+        let out = act(r, &[line]).unwrap();
+        assert!(out.starts_with("ok"), "{out}");
+        format!("{:?}", r.fake.posted.borrow())
+    };
+    let place = posted(&mut r, "double 140 215");
+    assert!(place.contains("MouseDown"), "{place}");
+    assert_eq!(posted(&mut r, "double \"Bold\""), place);
+    let text = r.hand.look().unwrap().text;
+    let line = text.lines().find(|l| l.contains("\"Bold\"")).unwrap();
+    let n = line.split(' ').next().unwrap();
+    assert_eq!(posted(&mut r, &format!("double {n}")), place);
+    let unseen = r.hand.act(&[format!("double {n}")], Shown::Nothing);
+    assert!(unseen.unwrap_err().contains("not seen"));
+    assert!(spacelaunch::hand::has_fixed_place("double #3"));
+}
+
+#[test]
+fn typing_in_a_named_field_adds_to_it() {
+    let mut r = rig(true);
+    act(&mut r, &["type \"Search\" \" there\""]).unwrap();
+    let acted = format!("{:?}", r.fake.acted.borrow());
+    assert!(acted.contains("Insert(\" there\")"), "{acted}");
+}
+
+#[test]
+fn what_changes_further_down_does_not_undo_a_yes() {
+    let mut r = rig_with(true, |w| {
+        w.children.push(node("button", "Later news", [500, 5000, 80, 30]))
+    });
+    let out = act(&mut r, &["press enter"]).unwrap();
+    assert_eq!(r.asked.borrow().len(), 1);
+    assert!(out.starts_with("ok"), "{out}");
+}
+
+#[test]
+fn typing_into_a_drop_down_says_how_to_choose() {
+    let mut r = rig(true);
+    r.fake.tree.borrow_mut()[0]
+        .children
+        .push(node("combobox", "City", [460, 100, 80, 30]));
+    for line in ["type \"City\" \"Pune\"", "fill \"City\" \"Pune\""] {
+        r.hand.look().unwrap();
+        let out = act(&mut r, &[line]).unwrap();
+        assert!(out.contains("press \"City\", then press \"Pune\""), "{out}");
+    }
+}
+
+#[test]
+fn strokes_stay_on_the_canvas_and_ask() {
+    let mut r = rig(false);
+    let on = "draw 400 400 500 450 | 400 450 450 400";
+    let out = act(&mut r, &[on]).unwrap();
+    assert!(out.contains("said no"), "{out}");
+    assert_eq!((r.asked.borrow().len(), r.drawn.borrow().len()), (1, 0));
+
+    let mut r = rig_mode(true, |_| (), Consent::NoAsk);
+    let out = act(&mut r, &["draw 400 400 110 310"]).unwrap();
+    assert!(out.contains("is on button \"Send\""), "{out}");
+    let out = act(&mut r, &["draw 400 400 99999 10"]).unwrap();
+    assert!(out.contains("outside the app"), "{out}");
+    assert!(r.drawn.borrow().is_empty());
+    // The fake picture never changes, so it says that nothing was drawn.
+    let out = act(&mut r, &[on]).unwrap();
+    assert!(out.contains("nothing changed in the app"), "{out}");
+    assert_eq!(r.drawn.borrow().len(), 2);
+    for shown in [Shown::Nothing, Shown::Controls] {
+        assert!(
+            r.hand
+                .act(&[on.into()], shown)
+                .unwrap_err()
+                .contains("needs a screenshot")
+        );
+    }
+    assert!(spacelaunch::hand::has_fixed_place(on));
+
+    let mut r = rig_mode(true, |_| (), Consent::DryRun);
+    assert!(act(&mut r, &[on]).unwrap().contains("would draw 2"));
+    assert!(r.drawn.borrow().is_empty());
 }

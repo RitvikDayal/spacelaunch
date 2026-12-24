@@ -1,0 +1,840 @@
+//! The settings window. A key can be saved, replaced and removed here, and
+//! never read back.
+
+use std::path::Path;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    self, Align2, Button, CentralPanel, Color32, ComboBox, Context, FontId, Frame, Key, Margin, Modifiers, Pos2, Rect,
+    RichText, ScrollArea, Sense, SidePanel, Stroke, TextEdit, Ui, Vec2, pos2, vec2,
+};
+use serde_json::{Value, json};
+
+use crate::link::State;
+use crate::orb::paint::{Liquid, Mood, Pose};
+use crate::{agent, config, keys, orb};
+
+pub const TITLE: &str = "SpaceLaunch settings";
+const DEEP: Color32 = Color32::from_rgb(0x1c, 0x2a, 0x44);
+const PANE: Color32 = Color32::from_rgb(0x22, 0x34, 0x53);
+const SHEET: Color32 = Color32::from_rgb(0x2a, 0x3e, 0x61);
+const LINE: Color32 = Color32::from_rgb(0x3d, 0x54, 0x7c);
+const INK: Color32 = Color32::from_rgb(0xea, 0xf2, 0xff);
+const SOFT: Color32 = Color32::from_rgb(0xa9, 0xbd, 0xdb);
+const FAINT: Color32 = Color32::from_rgb(0x7f, 0x9c, 0xc4);
+const ON: Color32 = Color32::from_rgb(0x0f, 0xc3, 0xe8);
+const GOOD: Color32 = Color32::from_rgb(0x1f, 0xcf, 0x74);
+const WARN: Color32 = Color32::from_rgb(0xff, 0xae, 0x12);
+const BAD: Color32 = Color32::from_rgb(0xff, 0x9b, 0x8f);
+const LABEL: f32 = 110.0;
+const WIDE_LABEL: f32 = 190.0;
+const FIELD: f32 = 360.0;
+const SKY: f32 = 290.0;
+const OPENAI: &str = "https://api.openai.com/v1";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Ais,
+    Voice,
+    Permissions,
+    Memory,
+    About,
+}
+const PAGES: [(Page, &str, Key); 5] = [
+    (Page::Ais, "AIs", Key::Num1),
+    (Page::Voice, "Voice", Key::Num2),
+    (Page::Permissions, "Permissions", Key::Num3),
+    (Page::Memory, "Memory", Key::Num4),
+    (Page::About, "About", Key::Num5),
+];
+
+#[derive(Clone, Copy)]
+enum How {
+    /// Its own program, with the user's subscription.
+    App(&'static str),
+    /// A key for a server, and the variable that can hold it instead.
+    Key(&'static str, &'static str),
+    /// A server on this computer.
+    Local(&'static str),
+}
+
+struct Ai {
+    title: &'static str,
+    /// What it is called in the settings and in a request.
+    name: &'static str,
+    how: How,
+}
+
+const fn ai(title: &'static str, name: &'static str, how: How) -> Ai {
+    Ai { title, name, how }
+}
+
+const CHATGPT: usize = 1;
+const AIS: [Ai; 8] = [
+    ai("Claude", "claude", How::App("claude")),
+    ai("ChatGPT", "chatgpt", How::Key(OPENAI, "OPENAI_API_KEY")),
+    ai(
+        "Gemini",
+        "gemini",
+        How::Key(
+            "https://generativelanguage.googleapis.com/v1beta/openai",
+            "GEMINI_API_KEY",
+        ),
+    ),
+    ai("Grok", "grok", How::Key("https://api.x.ai/v1", "XAI_API_KEY")),
+    ai(
+        "DeepSeek",
+        "deepseek",
+        How::Key("https://api.deepseek.com", "DEEPSEEK_API_KEY"),
+    ),
+    ai("Cursor", "cursor", How::App("cursor-agent")),
+    ai("Ollama", "ollama", How::Local("http://127.0.0.1:11434/v1")),
+    ai("llama.cpp", "llama", How::Local("http://127.0.0.1:8080/v1")),
+];
+
+#[derive(Default)]
+struct Row {
+    ready: bool,
+    status: String,
+    has_key: bool,
+    models: Vec<String>,
+    /// Asked for its models, and no answer yet.
+    waits: bool,
+}
+
+type Models = (usize, Result<Vec<String>, String>);
+
+struct Window {
+    liquid: Liquid,
+    mood: Mood,
+    page: Page,
+    picked: usize,
+    rows: Vec<Row>,
+    /// What is being typed; never a saved key.
+    key: String,
+    address: String,
+    note: (Color32, String),
+    /// The orb is glad until then.
+    glad: Option<Instant>,
+    settings: Value,
+    ask: String,
+    never: String,
+    hotkey: String,
+    mics: Vec<String>,
+    tx: Sender<Models>,
+    rx: Receiver<Models>,
+}
+
+pub fn run() -> Result<(), String> {
+    if crate::platform::raise(TITLE) {
+        return Ok(());
+    }
+    orb::drop_console();
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(TITLE)
+            .with_inner_size([1000.0, 690.0])
+            .with_min_inner_size([820.0, 560.0]),
+        centered: true,
+        ..Default::default()
+    };
+    let start = |cc: &eframe::CreationContext| Ok(Box::new(Window::new(cc)?) as Box<dyn eframe::App>);
+    eframe::run_native(TITLE, options, Box::new(start)).map_err(|e| e.to_string())
+}
+
+fn style(ctx: &Context) {
+    orb::fonts(ctx);
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.all_styles_mut(|s| {
+        s.spacing.item_spacing = vec2(8.0, 10.0);
+        s.spacing.button_padding = vec2(13.0, 6.0);
+        s.spacing.interact_size.y = 32.0;
+        for font in s.text_styles.values_mut() {
+            font.size = 14.5;
+        }
+        let v = &mut s.visuals;
+        v.panel_fill = PANE;
+        v.window_fill = SHEET;
+        v.extreme_bg_color = DEEP;
+        v.override_text_color = Some(INK);
+        v.selection.bg_fill = Color32::from_rgb(0x0a, 0x6f, 0x92);
+        v.selection.stroke = Stroke::new(1.0_f32, INK);
+        for (w, line) in [
+            (&mut v.widgets.noninteractive, LINE),
+            (&mut v.widgets.inactive, LINE),
+            (&mut v.widgets.hovered, SOFT),
+            (&mut v.widgets.active, ON),
+            (&mut v.widgets.open, SOFT),
+        ] {
+            (w.bg_fill, w.weak_bg_fill) = (SHEET, SHEET);
+            w.bg_stroke = Stroke::new(1.0_f32, line);
+            w.fg_stroke = Stroke::new(2.0_f32, INK);
+            w.corner_radius = 5.into();
+            w.expansion = 0.0;
+        }
+    });
+}
+
+fn soft(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).color(SOFT));
+}
+
+fn head(ui: &mut Ui, title: &str, text: &str) {
+    ui.label(RichText::new(title).size(21.0).strong());
+    soft(ui, text);
+    ui.add_space(10.0);
+}
+
+/// A label, and what belongs to it, in two columns.
+fn line<R>(ui: &mut Ui, width: f32, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
+        let font = FontId::proportional(14.5);
+        ui.painter()
+            .text(r.left_center(), Align2::LEFT_CENTER, label, font, SOFT);
+        add(ui)
+    })
+    .inner
+}
+
+fn field(text: &mut String) -> TextEdit<'_> {
+    TextEdit::singleline(text)
+        .margin(Margin::symmetric(10, 7))
+        .desired_width(FIELD - 20.0)
+}
+
+/// What to type here; it must not look like something typed.
+fn faint(hint: &str) -> RichText {
+    RichText::new(hint).color(FAINT)
+}
+
+fn list(v: &Value) -> String {
+    let words = v.as_array().into_iter().flatten().filter_map(Value::as_str);
+    words.collect::<Vec<_>>().join(", ")
+}
+
+fn words(s: &str) -> Vec<&str> {
+    s.split(',').map(str::trim).filter(|w| !w.is_empty()).collect()
+}
+
+/// A choice from a list of values and their texts; Some when it changed.
+fn choose<'a>(ui: &mut Ui, id: &str, now: &str, all: &[(&'a str, &str)]) -> Option<&'a str> {
+    let shown = all.iter().find(|(v, _)| *v == now).map_or(now, |(_, t)| t);
+    let mut new = None;
+    let list = ComboBox::from_id_salt(id).width(FIELD).selected_text(shown);
+    list.show_ui(ui, |ui| {
+        for (value, text) in all {
+            if ui.selectable_label(*value == now, *text).clicked() && *value != now {
+                new = Some(*value);
+            }
+        }
+    });
+    new
+}
+
+/// Apps with notes, and how many tasks each has.
+fn learned(dir: &Path) -> Vec<(String, usize)> {
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut found: Vec<_> = files
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "md"))
+        .filter_map(|p| {
+            let tasks = std::fs::read_to_string(&p).ok()?.matches("\n## ").count();
+            let app = p.file_stem()?.to_string_lossy().replace('-', " ");
+            (tasks > 0).then_some((app, tasks))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+impl Window {
+    fn new(cc: &eframe::CreationContext) -> Result<Window, String> {
+        style(&cc.egui_ctx);
+        let settings = config::raw()?;
+        let (tx, rx) = channel();
+        let mut w = Window {
+            liquid: Liquid::new(cc.gl.as_ref().ok_or("no OpenGL")?)?,
+            mood: Mood::default(),
+            page: Page::Ais,
+            picked: 0,
+            rows: AIS.iter().map(|_| Row::default()).collect(),
+            key: String::new(),
+            address: String::new(),
+            note: (SOFT, String::new()),
+            glad: None,
+            ask: list(&settings["always_ask"]),
+            never: list(&settings["never_apps"]),
+            hotkey: settings["hotkey"].as_str().unwrap_or("Ctrl+Space").into(),
+            mics: orb::microphones(),
+            settings,
+            tx,
+            rx,
+        };
+        for (i, ai) in AIS.iter().enumerate() {
+            w.look(i);
+            if matches!(ai.how, How::Local(_)) {
+                w.fetch(&cc.egui_ctx, i);
+            }
+        }
+        Ok(w)
+    }
+
+    fn saved(&self, i: usize, field: &str) -> Option<&str> {
+        self.settings["agents"][AIS[i].name][field].as_str()
+    }
+
+    fn url(&self, i: usize) -> String {
+        match AIS[i].how {
+            How::App(_) => String::new(),
+            How::Key(url, _) => url.into(),
+            How::Local(url) => self.saved(i, "url").unwrap_or(url).into(),
+        }
+    }
+
+    fn default_ai(&self) -> &str {
+        self.settings["default"].as_str().unwrap_or("claude")
+    }
+
+    /// Bring one row up to date.
+    fn look(&mut self, i: usize) {
+        let ai = &AIS[i];
+        let model = self.saved(i, "model").filter(|m| *m != NO_MODEL).map(String::from);
+        let runs = !self.rows[i].models.is_empty();
+        let (ready, has_key, status) = match ai.how {
+            How::App(p) if config::find_program(p).is_some() => (true, false, "Ready, uses your subscription".into()),
+            How::App(_) => (false, false, "App not installed".into()),
+            How::Key(url, var) => match (keys::has(url) || std::env::var_os(var).is_some(), model) {
+                (false, _) => (false, false, "Needs a key".into()),
+                (true, Some(m)) => (true, true, m),
+                // It comes with a model.
+                (true, None) if ai.name == "deepseek" => (true, true, "Ready".into()),
+                (true, None) => (false, true, "Pick a model".into()),
+            },
+            How::Local(_) => match model {
+                _ if !runs => (false, false, "Not running".into()),
+                Some(m) => (true, false, m),
+                None => (false, false, "Running, pick a model".into()),
+            },
+        };
+        let row = &mut self.rows[i];
+        (row.ready, row.has_key, row.status) = (ready, has_key, status);
+    }
+
+    /// Ask a server for its models, which also tests the key.
+    fn fetch(&mut self, ctx: &Context, i: usize) {
+        if std::mem::replace(&mut self.rows[i].waits, true) {
+            return;
+        }
+        let (tx, ctx, url) = (self.tx.clone(), ctx.clone(), self.url(i));
+        let how = AIS[i].how;
+        std::thread::spawn(move || {
+            let key = match how {
+                How::Key(_, var) => keys::get(&url).or_else(|| std::env::var(var).ok()),
+                _ => None,
+            };
+            let _ = tx.send((i, agent::models(&url, key.as_deref())));
+            ctx.request_repaint();
+        });
+    }
+
+    fn hear(&mut self) {
+        while let Ok((i, answer)) = self.rx.try_recv() {
+            self.rows[i].waits = false;
+            let failed = answer.as_ref().err().cloned();
+            self.rows[i].models = answer.unwrap_or_default();
+            self.look(i);
+            if failed.is_some() && self.rows[i].has_key {
+                (self.rows[i].ready, self.rows[i].status) = (false, "Does not answer".into());
+            }
+            if i != self.picked {
+                continue;
+            }
+            self.note = match failed {
+                Some(e) => (BAD, e),
+                None if self.rows[i].ready => (GOOD, format!("{} is ready.", AIS[i].title)),
+                None => (GOOD, "It works. Now pick a model.".into()),
+            };
+        }
+    }
+
+    fn change(&mut self, edit: impl FnOnce(&mut Value)) -> bool {
+        match config::change(edit).and_then(|()| config::raw()) {
+            Ok(v) => {
+                self.settings = v;
+                true
+            }
+            Err(e) => {
+                self.note = (BAD, e);
+                false
+            }
+        }
+    }
+
+    /// Null takes the setting out.
+    fn set(&mut self, key: &str, value: Value) {
+        self.note = (SOFT, String::new());
+        self.change(|v| match (value, v.as_object_mut()) {
+            (Value::Null, Some(all)) => drop(all.remove(key)),
+            (value, _) => v[key] = value,
+        });
+    }
+
+    fn pick(&mut self, ctx: &Context, i: usize) {
+        self.forget_typed(ctx);
+        self.picked = i;
+        self.address = self.url(i);
+        self.note = (SOFT, String::new());
+        if self.rows[i].has_key && self.rows[i].models.is_empty() {
+            self.fetch(ctx, i);
+        }
+    }
+
+    fn go(&mut self, ctx: &Context, page: Page) {
+        self.forget_typed(ctx);
+        self.note = (SOFT, String::new());
+        self.page = page;
+    }
+
+    /// Wipe a typed key, also from the field's undo.
+    fn forget_typed(&mut self, ctx: &Context) {
+        let mut typed = std::mem::take(&mut self.key).into_bytes();
+        typed.fill(0);
+        egui::text_edit::TextEditState::default().store(ctx, egui::Id::new("key"));
+    }
+
+    fn save_key(&mut self, ctx: &Context, i: usize, url: &str) {
+        let saved = keys::save(url, &self.key);
+        self.forget_typed(ctx);
+        if let Err(e) = saved {
+            self.note = (BAD, e);
+            return;
+        }
+        self.note = (SOFT, format!("Checking the key with {}…", AIS[i].title));
+        self.rows[i].models.clear();
+        self.look(i);
+        self.fetch(ctx, i);
+        // Written again, so an orb that is open takes the new key.
+        self.change(|_| {});
+    }
+
+    fn remove_key(&mut self, i: usize, url: &str) {
+        if let Err(e) = keys::remove(url) {
+            self.note = (BAD, e);
+            return;
+        }
+        let name = AIS[i].name;
+        self.change(|v| {
+            if v["default"] == name {
+                v.as_object_mut().map(|o| o.remove("default"));
+            }
+            v["agents"].as_object_mut().map(|a| a.remove(name));
+        });
+        self.rows[i].models.clear();
+        self.look(i);
+        let left = match self.rows[i].has_key {
+            true => "Key removed. Another one is still set in your environment variables.",
+            false => "Key removed.",
+        };
+        self.note = (SOFT, left.into());
+    }
+
+    fn use_model(&mut self, i: usize, model: &str) {
+        let (ai, url) = (&AIS[i], self.url(i));
+        let changed = self.change(|v| {
+            let a = &mut v["agents"][ai.name];
+            // A program of the same name gives way to the model.
+            if a["url"].is_null() {
+                *a = json!({});
+            }
+            (a["url"], a["model"]) = (json!(url), json!(model));
+            if let How::Key(_, var) = ai.how {
+                a["key_env"] = json!(var);
+            }
+        });
+        if changed {
+            self.look(i);
+            self.note = (GOOD, format!("{} is ready.", ai.title));
+            self.glad = Some(Instant::now() + Duration::from_secs(2));
+        }
+    }
+
+    fn use_address(&mut self, ctx: &Context, i: usize) {
+        let address = self.address.trim().trim_end_matches('/').to_string();
+        if agent::check_url(&address) != Ok(true) {
+            self.note = (
+                BAD,
+                "Use an address on this computer, like http://127.0.0.1:8080/v1".into(),
+            );
+            return;
+        }
+        if address != self.url(i) {
+            self.change(|v| v["agents"][AIS[i].name] = json!({ "url": address, "model": NO_MODEL }));
+        }
+        self.note = (SOFT, "Looking…".into());
+        self.rows[i].models.clear();
+        self.fetch(ctx, i);
+    }
+
+    /// The orb, with every AI as a molecule around it. A click picks one.
+    fn sky(&mut self, ui: &mut Ui) {
+        let (area, r) = ui.allocate_exact_size(Vec2::splat(SKY), Sense::click());
+        let p = ui.painter_at(area.expand(12.0));
+        let mid = area.center();
+        let time = ui.input(|i| i.time) as f32;
+        let turn = if orb::is_calm() { 0.0 } else { time * 0.06 };
+        let lean = egui::emath::Rot2::from_angle(-0.3);
+        let on_ring = |k: usize, a: f32| mid + lean * ([76.0, 104.0, 130.0][k % 3] * vec2(a.cos(), a.sin() * 0.86));
+        for k in 0..3 {
+            let ring: Vec<Pos2> = (0..=72).map(|n| on_ring(k, n as f32 * 5_f32.to_radians())).collect();
+            p.line(ring, Stroke::new(1.0_f32, LINE));
+        }
+        let pose = Pose {
+            orb: mid,
+            cursor: mid,
+            speed: Vec2::ZERO,
+            orb_r: 38.0,
+            out: 0.0,
+            tap: 0.0,
+        };
+        let around = p.with_clip_rect(Rect::from_center_size(mid, Vec2::splat(120.0)));
+        self.liquid.draw(&around, ui.ctx().viewport_rect(), &self.mood, pose);
+        let at = r.interact_pointer_pos().filter(|_| r.clicked());
+        let mut hit = None;
+        for (i, (ai, row)) in AIS.iter().zip(&self.rows).enumerate() {
+            let q = on_ring(i, i as f32 * 2.4 + turn * (1.0 - 0.2 * (i % 3) as f32));
+            let (size, edge) = if i == self.picked { (8.5, INK) } else { (6.0, SOFT) };
+            p.circle(q, size, if row.ready { ON } else { PANE }, Stroke::new(1.5_f32, edge));
+            let font = FontId::proportional(13.0);
+            p.text(q + vec2(0.0, 11.0), Align2::CENTER_TOP, ai.title, font, edge);
+            if at.is_some_and(|c| c.distance(q) < 24.0) {
+                hit = Some(i);
+            }
+        }
+        if let Some(i) = hit {
+            self.pick(ui.ctx(), i);
+        }
+    }
+
+    fn table(&mut self, ui: &mut Ui) {
+        let mut hit = None;
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (i, (ai, row)) in AIS.iter().zip(&self.rows).enumerate() {
+            let (r, answer) = ui.allocate_exact_size(vec2(ui.available_width(), 35.0), Sense::click());
+            let here = i == self.picked;
+            let mut status = if row.waits { "Looking…" } else { &row.status }.to_string();
+            if self.default_ai() == ai.name {
+                status = format!("Default. {status}");
+            }
+            answer.widget_info(|| {
+                let text = format!("{}, {status}", ai.title);
+                egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, here, text)
+            });
+            let p = ui.painter_at(r);
+            if here || answer.hovered() {
+                p.rect_filled(r, 0.0, if here { SHEET } else { SHEET.gamma_multiply(0.5) });
+            }
+            if answer.has_focus() {
+                p.rect_stroke(r, 0.0, Stroke::new(1.5_f32, ON), egui::StrokeKind::Inside);
+            }
+            p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0_f32, LINE));
+            let y = r.center().y;
+            let (dot, edge) = if row.ready {
+                (ON, ON)
+            } else {
+                (Color32::TRANSPARENT, SOFT)
+            };
+            p.circle(pos2(r.left() + 14.0, y), 4.0, dot, Stroke::new(1.5_f32, edge));
+            let font = FontId::proportional(14.5);
+            let name_at = pos2(r.left() + 28.0, y);
+            p.text(name_at, Align2::LEFT_CENTER, ai.title, font.clone(), INK);
+            let mut job = egui::text::LayoutJob::simple_singleline(status, font, SOFT);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(r.width() - 140.0);
+            let text = p.layout_job(job);
+            p.galley(pos2(r.left() + 130.0, y - text.size().y / 2.0), text, SOFT);
+            if answer.clicked() {
+                hit = Some(i);
+            }
+        }
+        if let Some(i) = hit {
+            self.pick(ui.ctx(), i);
+        }
+    }
+
+    fn key_field(&mut self, ui: &mut Ui, i: usize, url: &str) {
+        let hint = match self.rows[i].has_key {
+            true => "Saved. Paste a new one to replace it",
+            false => "Paste your key",
+        };
+        let width = ui.available_width() - 110.0;
+        let r = ui.add(
+            field(&mut self.key)
+                .id(egui::Id::new("key"))
+                .password(true)
+                .hint_text(faint(hint))
+                .desired_width(width),
+        );
+        let entered = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        let save = Button::new(RichText::new("Save key").color(DEEP).strong()).fill(ON);
+        let clicked = ui.add_enabled(!self.key.is_empty(), save).clicked();
+        if (clicked || entered) && !self.key.is_empty() {
+            self.save_key(ui.ctx(), i, url);
+        }
+    }
+
+    fn details(&mut self, ui: &mut Ui) {
+        let i = self.picked;
+        let ai = &AIS[i];
+        ui.label(RichText::new(ai.title).size(16.5).strong());
+        let small = match ai.how {
+            How::App(p) => {
+                let uses = match p {
+                    "claude" => "Claude Code on this computer, with your own Claude subscription.",
+                    _ => "Its own app and subscription. It opens in a terminal window.",
+                };
+                line(ui, LABEL, "Uses", |ui| ui.label(uses));
+                ""
+            }
+            How::Key(url, _) => {
+                line(ui, LABEL, "API key", |ui| self.key_field(ui, i, url));
+                match cfg!(windows) {
+                    true => {
+                        "Windows keeps the key encrypted for your account. It is never shown again, and only sent to this provider. Your requests and pictures of the app in use go there too."
+                    }
+                    false => "Saving keys works on Windows only so far. Use the environment variable from the README.",
+                }
+            }
+            How::Local(_) => {
+                line(ui, LABEL, "Address", |ui| {
+                    let width = ui.available_width() - 120.0;
+                    ui.add(field(&mut self.address).desired_width(width));
+                    if ui.button("Look again").clicked() {
+                        self.use_address(ui.ctx(), i);
+                    }
+                });
+                "Nothing leaves this computer."
+            }
+        };
+        let models = self.rows[i].models.clone();
+        line(ui, LABEL, if models.is_empty() { "" } else { "Model" }, |ui| {
+            if !models.is_empty() {
+                let now = self.saved(i, "model").unwrap_or(NO_MODEL).to_string();
+                let all: Vec<_> = models.iter().map(|m| (m.as_str(), m.as_str())).collect();
+                if let Some(m) = choose(ui, "model", &now, &all) {
+                    self.use_model(i, m);
+                }
+            }
+            let ready = self.rows[i].ready;
+            if self.default_ai() == ai.name {
+                soft(ui, "Answers when you don't name an AI");
+            } else if ui.add_enabled(ready, Button::new("Answer by default")).clicked() {
+                self.set("default", json!(ai.name));
+            }
+            if let How::Key(url, _) = ai.how
+                && self.rows[i].has_key
+                && ui.button("Remove key").clicked()
+            {
+                self.remove_key(i, url);
+            }
+        });
+        line(ui, LABEL, "", |ui| {
+            ui.label(RichText::new(&self.note.1).color(self.note.0))
+        });
+        ui.label(RichText::new(small).color(SOFT).size(13.0));
+    }
+
+    fn ais(&mut self, ui: &mut Ui) {
+        let how = "Pick one to connect it. Say \"use Grok to …\" to choose per request.";
+        head(ui, "AIs", how);
+        ui.horizontal_top(|ui| {
+            self.sky(ui);
+            ui.add_space(16.0);
+            ui.vertical(|ui| self.table(ui));
+        });
+        ui.add_space(12.0);
+        ui.separator();
+        self.details(ui);
+    }
+
+    fn voice(&mut self, ui: &mut Ui) {
+        let how = "Hold the shortcut or the orb, speak, let go. Changes here apply when the orb starts again.";
+        head(ui, "Voice", how);
+        let mic = self.settings["mic"].as_str().unwrap_or_default().to_lowercase();
+        let mics = self.mics.clone();
+        // The settings may hold only part of the name.
+        let now = mics.iter().find(|m| !mic.is_empty() && m.to_lowercase().contains(&mic));
+        let now = now.map_or(mic.as_str(), |m| m);
+        let mut all = vec![("", "The system's default")];
+        all.extend(mics.iter().map(|m| (m.as_str(), m.as_str())));
+        if let Some(m) = line(ui, WIDE_LABEL, "Microphone", |ui| choose(ui, "mic", now, &all)) {
+            self.set("mic", if m.is_empty() { Value::Null } else { json!(m) });
+        }
+        let r = line(ui, WIDE_LABEL, "Shortcut", |ui| ui.add(field(&mut self.hotkey)));
+        if r.lost_focus() {
+            self.set("hotkey", json!(self.hotkey.trim()));
+        }
+        let is_speech = |m: &&String| m.contains("transcribe") || m.contains("whisper");
+        let online: Vec<String> = self.rows[CHATGPT].models.iter().filter(is_speech).cloned().collect();
+        let texts: Vec<String> = online.iter().map(|m| format!("OpenAI, {m}")).collect();
+        let now = self.settings["speech"]["model"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let mut all = vec![("", "On this computer, free and private")];
+        all.extend(online.iter().zip(&texts).map(|(m, t)| (m.as_str(), t.as_str())));
+        if let Some(m) = line(ui, WIDE_LABEL, "Speech to text", |ui| choose(ui, "speech", &now, &all)) {
+            let service = json!({ "url": OPENAI, "model": m, "key_env": "OPENAI_API_KEY" });
+            self.set("speech", if m.is_empty() { Value::Null } else { service });
+        }
+        if online.is_empty() {
+            let how = "To use OpenAI's, save a ChatGPT key on the AIs page first.";
+            line(ui, WIDE_LABEL, "", |ui| soft(ui, how));
+        }
+    }
+
+    fn permissions(&mut self, ui: &mut Ui) {
+        head(ui, "Permissions", "What SpaceLaunch may do without checking with you.");
+        let all = [
+            ("ask", "Ask me first"),
+            ("no-ask", "Don't ask"),
+            ("dry-run", "Practice only, change nothing"),
+        ];
+        let now = self.settings["mode"].as_str().unwrap_or("ask").to_string();
+        if let Some(m) = line(ui, WIDE_LABEL, "Before it acts", |ui| choose(ui, "mode", &now, &all)) {
+            self.set("mode", json!(m));
+        }
+        if now == "no-ask" {
+            let warning = RichText::new("It also pays, sends and deletes without asking.").color(WARN);
+            line(ui, WIDE_LABEL, "", |ui| ui.label(warning));
+        }
+        let mut front = self.settings["front"].as_bool().unwrap_or(true);
+        let r = line(ui, WIDE_LABEL, "Window", |ui| {
+            ui.checkbox(&mut front, "Bring the app it uses to the front")
+        });
+        if r.changed() {
+            self.set("front", json!(front));
+        }
+        let hint = "words, with commas between";
+        let r = line(ui, WIDE_LABEL, "Always ask about", |ui| {
+            ui.add(field(&mut self.ask).hint_text(faint(hint)))
+        });
+        if r.lost_focus() {
+            self.set("always_ask", json!(words(&self.ask)));
+        }
+        let hint = "apps, with commas between";
+        let r = line(ui, WIDE_LABEL, "Never open", |ui| {
+            ui.add(field(&mut self.never).hint_text(faint(hint)))
+        });
+        if r.lost_focus() {
+            self.set("never_apps", json!(words(&self.never)));
+        }
+        soft(
+            ui,
+            "Password managers and this window are never opened, whatever is set here.",
+        );
+    }
+
+    fn memory(&mut self, ui: &mut Ui) {
+        let how = "What it learned about your apps. It uses these steps next time without asking.";
+        head(ui, "Memory", how);
+        let Some(dir) = config::load().ok().and_then(|c| c.memory().skills) else {
+            return;
+        };
+        let found = learned(&dir);
+        if found.is_empty() {
+            soft(
+                ui,
+                "Nothing yet. It writes down what worked the first time it does something.",
+            );
+        }
+        for (app, tasks) in found {
+            let count = if tasks == 1 {
+                "1 task"
+            } else {
+                &format!("{tasks} tasks")
+            };
+            line(ui, WIDE_LABEL, &app, |ui| ui.label(count));
+        }
+        if cfg!(windows) && dir.is_dir() && ui.button("Open the folder").clicked() {
+            // It only shows the folder; when that fails, there is nothing to undo.
+            let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+        }
+    }
+
+    fn about(&mut self, ui: &mut Ui) {
+        let title = format!("SpaceLaunch {}", env!("CARGO_PKG_VERSION"));
+        let what = "Lets the AI you already use see and use your apps. Free and open source (MIT).";
+        head(ui, &title, what);
+        ui.hyperlink_to("Source, help and updates", "https://github.com/RitvikDayal/spacelaunch");
+        if let Some(p) = config::path() {
+            soft(ui, &format!("Settings file: {}", p.display()));
+        }
+    }
+
+    fn pages(&mut self, ui: &mut Ui) {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for (n, (page, name, _)) in PAGES.into_iter().enumerate() {
+            let keys = RichText::new(format!("Ctrl+{}", n + 1)).color(SOFT).size(12.5);
+            let b = Button::new(name)
+                .shortcut_text(keys)
+                .fill(if page == self.page { SHEET } else { DEEP })
+                .stroke(Stroke::NONE)
+                .min_size(vec2(ui.available_width(), 34.0));
+            if ui.add(b).clicked() {
+                self.go(ui.ctx(), page);
+            }
+        }
+    }
+}
+
+/// Stands in the settings until a model is picked, because one is needed there.
+const NO_MODEL: &str = "Pick a model";
+
+impl eframe::App for Window {
+    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        self.hear();
+        let glad = self.glad.is_some_and(|t| t > Instant::now());
+        let state = if glad { State::Done } else { State::Idle };
+        let dt = ctx.input(|i| i.stable_dt).min(0.1);
+        self.mood.step(state, 0.0, dt, orb::is_calm());
+        for (page, _, key) in PAGES {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, key)) {
+                self.go(ctx, page);
+            }
+        }
+        let side = Frame::new().fill(DEEP).inner_margin(8);
+        SidePanel::left("pages")
+            .exact_width(170.0)
+            .resizable(false)
+            .frame(side)
+            .show(ctx, |ui| self.pages(ui));
+        let main = Frame::new().fill(PANE).inner_margin(Margin::symmetric(26, 20));
+        CentralPanel::default().frame(main).show(ctx, |ui| {
+            ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                match self.page {
+                    Page::Ais => return self.ais(ui),
+                    Page::Voice => self.voice(ui),
+                    Page::Permissions => self.permissions(ui),
+                    Page::Memory => self.memory(ui),
+                    Page::About => self.about(ui),
+                }
+                ui.label(RichText::new(&self.note.1).color(self.note.0));
+            });
+        });
+        // Only the orb moves, so nothing is drawn quickly when nobody looks.
+        let seen = ctx.input(|i| i.focused) && self.page == Page::Ais;
+        ctx.request_repaint_after(Duration::from_millis(if seen { 33 } else { 1000 }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_are_read_and_written_the_same() {
+        assert_eq!(words(" pay , ,send"), ["pay", "send"]);
+        assert_eq!(list(&json!(words("pay, send"))), "pay, send");
+    }
+}

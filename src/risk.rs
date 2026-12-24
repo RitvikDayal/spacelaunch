@@ -11,7 +11,7 @@ static RISKY: LazyLock<Regex> = LazyLock::new(|| {
         r"share|invite|delet(e|es|ing|ions?)|remov(e|es|ing|al)|eras(e|es|ing)|trash|permanently|discard|don.?t save|",
         r"overwrite|replace|reset|format|install|uninstall|buy|purchas(e|es|ing)|pay(s|ing)?|payments?|checkout|",
         r"place (an? |the |your )?order|order now|transfer|subscribe|unsubscribe|cancel (my |the |your )?(subscription|membership|plan|account|order)|",
-        r"passwords?|passcodes?|passphrases?|credentials?|(api|secret|private) keys?|sign[ -]?(in|up|out)|log[ -]?(in|out)|",
+        r"passwords?|passcodes?|passphrases?|credentials?|(api|secret|private|ssh|access|encryption) keys?|(access|auth|bearer) tokens?|expir(y|ation) date|sign[ -]?(in|up|out)|log[ -]?(in|out)|",
         r"card number|cvv|cvc|security code|verification code|one.time code|otp|iban|",
         r"accept|agree|allow|authori[sz]e|approve|grant|confirm|close|quit|exit|shut ?down|restart|reboot|empty|clear all|run|",
         r"pin|account number|routing number|(recovery|seed) phrase|private key|social security|ssn|",
@@ -158,6 +158,12 @@ mod tests {
             "Account number",
             "Recovery phrase",
             "Restart now",
+            "apiKey",
+            "sshKey",
+            "myPin",
+            "deleteAll",
+            "Access token",
+            "Expiry date",
             "Empty Recycle Bin",
         ] {
             assert!(reason(&button(n)).is_some(), "{n:?}");

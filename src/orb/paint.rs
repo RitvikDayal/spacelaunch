@@ -76,8 +76,8 @@ pub struct Mood {
     pub level: f32,
 }
 
-impl Mood {
-    pub fn new() -> Mood {
+impl Default for Mood {
+    fn default() -> Mood {
         let l = look_of(State::Idle);
         Mood {
             mid: rgb(l.mid),
@@ -94,7 +94,9 @@ impl Mood {
             level: 0.0,
         }
     }
+}
 
+impl Mood {
     /// `calm`: the user asked the system for less motion.
     pub fn step(&mut self, state: State, loud: f32, dt: f32, calm: bool) {
         let to = look_of(state);

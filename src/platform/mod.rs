@@ -13,8 +13,13 @@ mod os;
 #[cfg(not(any(windows, target_os = "linux")))]
 #[path = "unsupported.rs"]
 mod os;
+#[cfg(windows)]
+mod settings_pages;
 
-pub use os::{Family, NAME, STOP_HINT, app_of, apps, ask, find, init, installed, launch, names, open, title};
+pub use os::{
+    Family, NAME, STOP_HINT, app_of, apps, ask, find, init, installed, launch, let_others_show, names, open, raise,
+    show, title,
+};
 
 /// No answer is a no. Codex drops a tool call after 60 seconds, and a late
 /// yes must not act after that.
@@ -25,6 +30,7 @@ pub struct Opened {
     pub target: TargetBinding,
     /// Reports the user's own input, so Esc twice can stop everything.
     pub monitor: UserMonitor,
+    pub pen: crate::draw::Pen,
 }
 
 /// The installed apps, listed once: it takes a second.

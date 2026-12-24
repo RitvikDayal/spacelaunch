@@ -3,14 +3,14 @@
 
 mod brain;
 mod desk;
-mod paint;
+pub mod paint;
 mod voice;
 
 use std::collections::VecDeque;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{
     self, Button, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Key, Pos2, Rect,
@@ -21,7 +21,9 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
 use crate::agent::Model;
 use crate::config::{self, Config};
-use crate::instant::{self, Plan};
+use crate::hand::Consent;
+use crate::instant::{self, PEEK, Plan};
+use crate::keys;
 use crate::link::{self, News, State};
 use crate::platform::{self, ASK_SECONDS};
 use brain::{Answer, Brain};
@@ -46,6 +48,8 @@ const QUIET: Duration = Duration::from_secs(25);
 const LONGEST_ANSWER: usize = 400;
 /// How many things done without the AI it is told of.
 const KEPT: usize = 10;
+const CONTROLS: &str =
+    "Controls in the app in front right now, for `act` by name; no `attach` or `look` is needed for these:";
 
 /// A value that follows its goal like a weight on a spring.
 #[derive(Clone, Copy)]
@@ -112,6 +116,30 @@ impl Talk {
     }
 }
 
+/// A request of which some commands are done before its end.
+#[derive(Default)]
+struct Early {
+    waiting: VecDeque<String>,
+    /// The command that is being done is one of these.
+    running: bool,
+    /// Those that turned out to need an AI, in front of the rest.
+    left: Vec<String>,
+    /// What followed the commands, once the user let go.
+    rest: Option<String>,
+}
+
+impl Early {
+    /// What is left for the AI, once all commands are done and all is said.
+    fn end(&mut self) -> Option<String> {
+        if self.running || !self.waiting.is_empty() {
+            return None;
+        }
+        let rest = self.rest.take()?;
+        self.left.push(rest);
+        Some(std::mem::take(&mut self.left).join(" ").trim().to_string())
+    }
+}
+
 struct Question {
     reply: Sender<bool>,
     text: String,
@@ -148,10 +176,18 @@ struct Orb {
     typing: Option<String>,
     ctx: Context,
     brain: Option<Brain>,
+    /// When the settings the running parts started with were written.
+    settled: Option<SystemTime>,
     /// Does what needs no AI.
     quick: Option<Brain>,
     /// What it is doing, for the AI in case it cannot.
     given: Option<Request>,
+    /// The app whose controls are being read while the user speaks.
+    peeking: Option<String>,
+    /// That app and its controls.
+    peeked: Option<(String, String)>,
+    /// Commands from a request that is still being spoken.
+    early: Early,
     /// What it did that the AI has not heard of.
     unheard: Vec<String>,
     /// How many were started.
@@ -202,14 +238,21 @@ pub fn run(config: &Config) -> Result<(), String> {
         centered: true,
         ..Default::default()
     };
-    let (speech, mic, hotkey) = (config.speech.clone(), config.mic.clone(), config.hotkey.clone());
+    let mut speech = config.speech.clone();
+    if let Some(s) = &mut speech {
+        s.key = keys::get(&s.url).or(s.key.take());
+    }
+    let (mic, hotkey) = (config.mic.clone(), config.hotkey.clone());
     let start =
         move |cc: &eframe::CreationContext| Ok(Box::new(Orb::new(cc, speech, mic, hotkey)?) as Box<dyn eframe::App>);
     eframe::run_native(TITLE, options, Box::new(start)).map_err(|e| e.to_string())
 }
 
+pub use desk::{calm as is_calm, drop_console};
+pub use voice::microphones;
+
 /// The system's own font, when it is where Windows keeps it.
-fn fonts(ctx: &Context) {
+pub fn fonts(ctx: &Context) {
     let mut f = FontDefinitions::default();
     if let Ok(b) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
         f.font_data.insert("system".into(), Arc::new(FontData::from_owned(b)));
@@ -254,7 +297,7 @@ impl Orb {
         let wake = ctx.clone();
         Ok(Orb {
             liquid: Liquid::new(cc.gl.as_ref().ok_or("no OpenGL")?)?,
-            mood: Mood::new(),
+            mood: Mood::default(),
             calm: desk::calm(),
             state: State::Idle,
             text: hello,
@@ -269,8 +312,12 @@ impl Orb {
             typing: None,
             ctx: ctx.clone(),
             brain: None,
+            settled: config::changed(),
             quick: None,
             given: None,
+            peeking: None,
+            peeked: None,
+            early: Early::default(),
             unheard: Vec::new(),
             brains: 0,
             answers: channel(),
@@ -313,15 +360,33 @@ impl Orb {
             return;
         }
         let Some(take) = self.talk.start() else { return };
+        self.renew();
         self.typing = None;
         self.goal = None;
+        self.early = Early::default();
         self.show(State::Listening, "One moment");
         self.voice.start_take(take);
         // It starts while the user speaks. What goes wrong shows with the request.
         if self.brain.is_none() {
             let _ = self.wake("");
         }
-        let _ = self.wake_quick();
+        self.peek();
+    }
+
+    /// Read the app in front while the user speaks. Only when no app needs a
+    /// yes, because what is read goes to the AI with the request.
+    fn peek(&mut self) {
+        self.peeked = None;
+        let app = self.front.and_then(platform::app_of);
+        let may = config::load().is_ok_and(|c| c.mode == Consent::NoAsk);
+        let Ok(quick) = self.wake_quick() else { return };
+        if let Some(app) = app.filter(|_| may)
+            && quick.ask(&brain::message(PEEK, Some(&app), "")).is_ok()
+        {
+            // It is not a request: what the user says next need not wait for it.
+            quick.answered();
+            self.peeking = Some(app);
+        }
     }
 
     fn let_go(&mut self) {
@@ -334,9 +399,11 @@ impl Orb {
 
     /// False when it could not be handed over.
     fn submit(&mut self, request: &str) -> bool {
+        crate::platform::let_others_show();
         if self.busy() {
             return false;
         }
+        self.renew();
         self.show(State::Thinking, request);
         let started = self.start(request);
         let ok = started.is_ok();
@@ -344,6 +411,15 @@ impl Orb {
             self.show(State::Stopped, e);
         }
         ok
+    }
+
+    /// Start anew with settings that changed: another key, model or permission.
+    fn renew(&mut self) {
+        let now = config::changed();
+        if now != self.settled && !self.working() {
+            (self.brain, self.quick, self.peeking) = (None, None, None);
+            self.settled = now;
+        }
     }
 
     /// Have the AI for this request running. False: it only has a terminal app.
@@ -436,6 +512,10 @@ impl Orb {
             );
             self.unheard.clear();
         }
+        // What was done meanwhile can have changed the app.
+        if let Some((_, names)) = self.peeked.take().filter(|(seen, _)| app.as_ref() == Some(seen)) {
+            learned += &format!("\n{CONTROLS}\n{names}");
+        }
         let asked = self.brain.as_mut().map(|b| {
             let said = config::Config::addressed(&said, &b.name);
             b.ask(&brain::message(&said, app.as_deref(), &learned))
@@ -457,6 +537,7 @@ impl Orb {
         }
         self.typing = None;
         self.goal = None;
+        self.early = Early::default();
         self.show(State::Stopped, "Nothing else will happen.");
     }
 
@@ -497,8 +578,13 @@ impl Orb {
                     State::Thinking,
                     format!("Getting the speech model, only this once: {n}%"),
                 ),
+                Heard::Now(t) => {
+                    self.early.waiting.push_back(t);
+                    self.go_on();
+                }
                 Heard::Text(t) if self.talk.finish(take) => {
-                    self.submit(&t);
+                    self.early.rest = Some(t);
+                    self.go_on();
                 }
                 Heard::Failed(e) if self.talk.finish(take) => self.show(State::Idle, e),
                 Heard::Text(_) | Heard::Failed(_) => {}
@@ -550,7 +636,37 @@ impl Orb {
         self.front = desk::front().or(self.front);
     }
 
+    /// Do the next command of a request that is being spoken, or its rest.
+    fn go_on(&mut self) {
+        while !self.early.running
+            && let Some(said) = self.early.waiting.pop_front()
+        {
+            crate::platform::let_others_show();
+            let request = self.look_at(&said);
+            let message = brain::message(&request.said, request.app.as_deref(), &request.learned);
+            let can = request.app.is_some() && !self.working() && self.needs_no_ai(&request);
+            if can && self.wake_quick().and_then(|q| q.ask(&message)).is_ok() {
+                self.given = Some(request);
+                self.early.running = true;
+            } else {
+                self.early.left.push(said);
+            }
+        }
+        if let Some(rest) = self.early.end().filter(|r| !r.is_empty()) {
+            self.submit(&rest);
+        }
+    }
+
     fn quick_answered(&mut self, answer: Result<String, String>) {
+        if let Some(app) = self.peeking.take() {
+            // Later than the request it was for, it is of no use.
+            if let Ok(names) = answer
+                && (self.talk.on || self.talk.reading)
+            {
+                self.peeked = Some((app, names));
+            }
+            return;
+        }
         let Some(q) = self.quick.as_mut() else { return };
         // It closed on its own; the next request starts another.
         if !q.busy {
@@ -559,6 +675,7 @@ impl Orb {
         }
         q.answered();
         let Some(request) = self.given.take() else { return };
+        let early = std::mem::take(&mut self.early.running);
         match answer {
             Ok(a) => {
                 self.goal = None;
@@ -566,8 +683,16 @@ impl Orb {
                 if self.unheard.len() > KEPT {
                     self.unheard.remove(0);
                 }
-                self.show(State::Done, shorten(&a));
+                self.peeked = None;
+                let state = if self.talk.on { State::Listening } else { State::Done };
+                self.show(state, shorten(&a));
                 self.answer = a;
+            }
+            Err(tried) if early => {
+                if !tried.is_empty() {
+                    self.unheard.push(format!("Tried while the user spoke:\n{tried}"));
+                }
+                self.early.left.push(request.said);
             }
             Err(tried) => {
                 if !tried.is_empty() {
@@ -579,6 +704,9 @@ impl Orb {
                     self.show(State::Stopped, e);
                 }
             }
+        }
+        if early {
+            self.go_on();
         }
     }
 
@@ -653,6 +781,7 @@ impl Orb {
 
     fn toggle_typing(&mut self, ctx: &Context) {
         self.typing = self.typing.is_none().then(String::new);
+        self.peeked = None;
         if self.typing.is_some() {
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         } else {
@@ -714,6 +843,14 @@ impl Orb {
         r.context_menu(|ui| {
             if ui.button("Copy the last answer").clicked() {
                 ui.ctx().copy_text(self.answer.clone());
+                ui.close();
+            }
+            if ui.button("Settings").clicked() {
+                platform::let_others_show();
+                let us = std::env::current_exe();
+                if let Err(e) = us.and_then(|us| Command::new(us).arg("settings").spawn()) {
+                    self.show(State::Stopped, format!("Settings did not open: {e}"));
+                }
                 ui.close();
             }
             if ui.button("Stop").clicked() {
@@ -1021,6 +1158,22 @@ fn without_window(c: &mut Command) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rest_waits_for_the_commands_before_it() {
+        let mut e = Early {
+            running: true,
+            rest: Some("and draw a house".into()),
+            ..Default::default()
+        };
+        assert_eq!(e.end(), None, "a command is still being done");
+        e.running = false;
+        e.left.push("open visual".into());
+        assert_eq!(e.end().as_deref(), Some("open visual and draw a house"));
+        assert_eq!(e.end(), None, "only once");
+        e.left.push("open x".into());
+        assert_eq!(e.end(), None, "the user still speaks");
+    }
 
     #[test]
     fn a_stopped_take_never_comes_back() {

@@ -42,7 +42,7 @@ Below, `PATH` is the full path of the program.
 spacelaunch orb
 ```
 
-Hold the orb or **Ctrl+Space**, say what you want, and let go. A short click opens a text box instead. It works on the app that is in front.
+Hold the orb or **Ctrl+Space**, say what you want, and let go. A short click opens a text box instead. It works on the app that is in front. "Open ..." and "scroll ..." happen at the first short pause, while you are still speaking.
 
 | Request | How it is done |
 |---|---|
@@ -52,7 +52,7 @@ Hold the orb or **Ctrl+Space**, say what you want, and let go. A short click ope
 
 **It learns.** The first time a kind of task works in an app, the steps are saved as a small text file you can read and change. When it is stuck it asks you how you do it, and remembers the answer.
 
-**Your voice** is turned into text on this computer by a Whisper model, English only. The first time, it downloads about 160 MB and checks it. The microphone is open only while you hold. With `speech` in the settings, the audio goes to the service you name instead.
+**Your voice** is turned into text on this computer by NVIDIA's [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) model (CC BY 4.0), English only. The first time, it downloads about 660 MB and checks it. It takes about 800 MB of memory while you talk, and lets go of it after five minutes. The microphone is open only while you hold. With `speech` in the settings, the audio goes to the service you name instead.
 
 **What Claude costs.** The orb starts your own Claude Code, signed in as you left it. If `ANTHROPIC_API_KEY` is set, Claude Code bills that key and not your plan. Check that your plan's terms allow this use.
 
@@ -84,7 +84,7 @@ spacelaunch run --url http://127.0.0.1:8080/v1 --model any "..."                
 SPACELAUNCH_API_KEY=... spacelaunch run --url https://api.deepseek.com --model deepseek-flash "..."
 ```
 
-The model gets SpaceLaunch's tools and nothing else: no shell, no files. It must support tool calls. Add `--text` if it cannot read images. Plain `http` is only accepted for this computer.
+The model gets SpaceLaunch's tools and nothing else: no shell, no files. It must support tool calls. Add `--text` if it cannot read images. In the settings, `"thousandths": true` is for models that give places from 0 to 999 instead of in pixels (Gemma 4 and Holo4 do), and `"think": true` lets a local model think first, which is slower. Plain `http` is only accepted for this computer.
 
 ## Pick an AI by name
 
@@ -96,11 +96,22 @@ spacelaunch "use deepseek to write the reply in Slack"
 
 A name counts after *use, using, ask, with, via, let, have* or *tell*. Without one, the default is used.
 
-Known names: `claude`, `chatgpt` or `codex`, `gemini`, `grok`, `cursor` (these start that AI's own app, which must be installed and signed in) and `deepseek` (reads `DEEPSEEK_API_KEY`). An AI started this way can only use your desktop if you also did its setup above.
+Known names: `claude`, `chatgpt` or `codex`, `gemini`, `grok`, `cursor` (these start that AI's own app, which must be installed and signed in) and `deepseek` (needs a key). Once you save a key for ChatGPT, Gemini or Grok, that name uses the key instead of the app. An AI started this way can only use your desktop if you also did its setup above.
 
 ## Settings
 
-Optional. `%APPDATA%\spacelaunch\config.json` on Windows, `~/.config/spacelaunch/config.json` elsewhere, or the file named in `SPACELAUNCH_CONFIG`. A misspelled setting is an error, never ignored.
+Right-click the orb and choose Settings, or run `spacelaunch settings`: connect AIs, save their keys, and choose the microphone and what it may do without asking.
+
+A key you save there (Windows only so far):
+
+- is kept encrypted by Windows in its Credential Manager, for your account on this computer. It is not in the settings file.
+- is never shown again, not even part of it. You can replace or remove it.
+- belongs to one server, and is not sent to any other, also when the settings change.
+- cannot be reached by the AI: SpaceLaunch refuses to open its own window.
+
+What this cannot stop: a program that already runs under your Windows account can ask Windows for the key, as with any app that saves one. Use a key with a spending limit.
+
+The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows, `~/.config/spacelaunch/config.json` elsewhere, or the file named in `SPACELAUNCH_CONFIG`. A misspelled setting is an error, never ignored.
 
 ```json
 {
@@ -113,6 +124,7 @@ Optional. `%APPDATA%\spacelaunch\config.json` on Windows, `~/.config/spacelaunch
   "always_ask": ["archive", "merge"],
   "never_apps": ["slack", "outlook"],
   "mode": "ask",
+  "front": true,
   "hotkey": "Ctrl+Space",
   "mic": "realtek",
   "speech": { "url": "https://api.openai.com/v1", "model": "MODEL", "key_env": "OPENAI_API_KEY" },
@@ -128,6 +140,7 @@ Optional. `%APPDATA%\spacelaunch\config.json` on Windows, `~/.config/spacelaunch
 - `notes`: a folder of your own notes the AI may search, for example an Obsidian vault. Without it, it has none.
 - `always_ask`: controls whose name contains one of these always need your yes.
 - `never_apps`: apps that can never be shared, by the name `apps` lists.
+- `front`: bring an app to the front when starting to use it. Windows only.
 - `mode`: how much it asks. `--no-ask` and `--dry-run` on the command line set it for one run.
 
 | Mode | What it does |
@@ -136,7 +149,7 @@ Optional. `%APPDATA%\spacelaunch\config.json` on Windows, `~/.config/spacelaunch
 | `no-ask` | Asks nothing. **It can then send, buy and delete on its own**, so use it only where a mistake costs nothing. Clicking a control named in `always_ask` still asks, but keys and drags do not; passwords, password managers, `never_apps` and dangerous shell text stay blocked; Esc twice still stops it |
 | `dry-run` | Asks before sharing an app, looks at it and says what it would do and where it would ask, but sends nothing to it |
 
-- Keys stay in the environment; the file only names the variable.
+- The file never holds a key, only the name of an environment variable that can. A key saved in the window comes first.
 
 ## What it does to stay safe
 
@@ -145,7 +158,7 @@ In the default mode:
 - You approve each app in a system dialog before the AI sees it. Only that app's windows are captured. No answer in 40 seconds is a no, and a no holds for two minutes.
 - It asks again before a control that may send, delete, pay, sign in or close, before one it cannot read, and before Enter or a drag.
 - Password fields are never read or typed into. Password managers are not listed. Dangerous shell text is refused, also when typed in pieces.
-- Your pointer is left alone, and no app is brought to the front. In the app you are using, filling a field also puts the cursor there. Esc twice stops everything until you share the app again.
+- Your pointer is left alone. On Windows an app comes to the front when the AI starts to use it; set `"front": false` to leave it where it is. In the app you are using, filling a field also puts the cursor there. Esc twice stops everything until you share the app again.
 - It refuses to press a control that moved, changed or now belongs to another question.
 - After typing or scrolling it checks that something changed, and says so when nothing did.
 - A model that gets no picture cannot click by coordinates, only by name. After four failed tries in a row it asks you.
@@ -157,9 +170,10 @@ Screenshots go to the AI you use, and that app may keep copies.
 ## Limits
 
 - No Ctrl/Alt/Shift/Win shortcuts.
+- Drawing with the pen (`draw`, `curve`) works on Windows only, not in Word, and the app has to be in front while it draws.
 - One app and one request at a time.
-- Edge, Chrome and apps built on them ignore keys while another window is in front of them, and their drop-down lists may not open there. It says so; bring the app to the front.
-- It cannot use Windows Terminal, apps running as administrator, or minimized windows.
+- Edge, Chrome and apps built on them ignore keys while another window is in front of them, and their drop-down lists may not open there. It says so.
+- It cannot use Windows Terminal, or apps running as administrator. A minimized window has to be opened by you on Linux, or with `"front": false`.
 - If the app moves to another monitor, share it again.
 - On Windows each share leaves one small system handle open until the program ends.
 - Some AI apps shrink large screenshots, so clicks by coordinates can be off. Controls by number are not affected.
@@ -172,7 +186,8 @@ On one Windows 11 laptop with two monitors, unless it says otherwise.
 |---|---|
 | Claude Code on a Max plan, one task each in Calculator, a web form in Edge, File Explorer, Settings and Notepad | 5 of 5 done, 6 to 15 seconds each, checked in the app itself |
 | The orb on a video site in Edge | A learned search about 2 to 4 seconds, a scroll 1 to 2 |
-| llama.cpp with local models | They do some of the same 5 tasks and fail others; not ready for daily use |
+| llama.cpp with local models | Gemma 4 26B did 4 of the same 5 tasks right, 3 times out of 3, and Notepad 2 out of 2 on the build before. Others did worse. Only tried on these tasks |
+| "Draw me a picture of Mona Lisa" in Paint, with Claude | A simple but recognisable picture in 101 seconds, one run |
 | Speech | A computer voice was understood; tests with people are still to come |
 | Asking first | A "Send order" button asked; a no blocks; Esc twice stops (0.1) |
 | 600 screenshots, then 30 shares | About 60 MB throughout, no growth (0.1) |

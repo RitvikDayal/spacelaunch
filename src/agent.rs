@@ -26,6 +26,10 @@ pub struct Model {
     pub url: String,
     pub name: String,
     pub key: Option<String>,
+    /// Let a local model think first: slower, and some cannot do without.
+    pub think: bool,
+    /// See `Hand::thousandths`.
+    pub thousandths: bool,
 }
 
 /// Screens go to this address, so plain http is only for this computer.
@@ -42,6 +46,52 @@ pub fn check_url(url: &str) -> Result<bool, String> {
     }
 }
 
+/// What a server said about a failed request. Some repeat part of the key.
+pub fn why_refused(status: u16, text: &str) -> String {
+    let about_key = text.to_lowercase().contains("api key") || text.contains("api_key");
+    if matches!(status, 401 | 403) || status == 400 && about_key {
+        return "The key was not accepted. Check it on the provider's page, then save it again in Settings.".into();
+    }
+    let short: String = text.chars().take(400).collect();
+    format!("the model server said {status}: {short}")
+}
+
+/// The models a server offers, newest first. Also tells whether the key works.
+pub fn models(url: &str, key: Option<&str>) -> Result<Vec<String>, String> {
+    let local = check_url(url)?;
+    let mut config = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(if local { 3 } else { 20 })))
+        .max_redirects(0)
+        .http_status_as_error(false);
+    if local {
+        config = config.proxy(None);
+    }
+    let agent: ureq::Agent = config.build().into();
+    let mut request = agent.get(format!("{}/models", url.trim_end_matches('/')));
+    if let Some(k) = key {
+        request = request.header("authorization", format!("Bearer {}", k.trim()));
+    }
+    let mut reply = request.call().map_err(|e| match local {
+        true => "Not running. Start it, then look again.".to_string(),
+        false => format!("Could not reach the server: {e}"),
+    })?;
+    let text = reply.body_mut().read_to_string().map_err(|e| e.to_string())?;
+    if !reply.status().is_success() {
+        return Err(why_refused(reply.status().as_u16(), &text));
+    }
+    let v: Value = serde_json::from_str(&text).map_err(|_| "The server did not send a list of models.")?;
+    let mut found: Vec<(i64, String)> = v["data"]
+        .as_array()
+        .ok_or("The server did not send a list of models.")?
+        .iter()
+        .filter_map(|m| Some((m["created"].as_i64().unwrap_or(0), m["id"].as_str()?.to_string())))
+        .collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    Ok(found.into_iter().map(|(_, id)| id).collect())
+}
+
+const RETRY: Duration = Duration::from_secs(1);
+
 /// One request to the model; returns its answer, which may still be coming.
 pub fn chat(model: &Model) -> Result<impl FnMut(&Value) -> Result<Reply, String>, String> {
     let local = check_url(&model.url)?;
@@ -56,7 +106,7 @@ pub fn chat(model: &Model) -> Result<impl FnMut(&Value) -> Result<Reply, String>
     let agent: ureq::Agent = config.build().into();
     let url = format!("{}/chat/completions", model.url.trim_end_matches('/'));
     let auth = model.key.as_ref().map(|k| format!("Bearer {}", k.trim()));
-    let name = model.name.clone();
+    let (name, think) = (model.name.clone(), model.think);
     Ok(move |messages: &Value| {
         let functions: Vec<Value> = tools()
             .as_array()
@@ -70,15 +120,34 @@ pub fn chat(model: &Model) -> Result<impl FnMut(&Value) -> Result<Reply, String>
         let mut body = json!({ "model": name, "messages": messages, "tools": functions, "stream": true });
         if local {
             // Thinking out loud makes a click take many times longer.
-            body["chat_template_kwargs"] = json!({ "enable_thinking": false });
+            body["chat_template_kwargs"] = json!({ "enable_thinking": think });
         }
-        let mut request = agent.post(&url).header("content-type", "application/json");
-        if let Some(auth) = &auth {
-            request = request.header("authorization", auth);
+        let send = || {
+            let mut request = agent.post(&url).header("content-type", "application/json");
+            if let Some(auth) = &auth {
+                request = request.header("authorization", auth);
+            }
+            request.send(body.to_string())
+        };
+        let mut reply = send();
+        // Nothing has run on this answer yet, so asking once more is safe.
+        let blip = match &reply {
+            Ok(r) => matches!(r.status().as_u16(), 429 | 500 | 502 | 503 | 529),
+            Err(ureq::Error::Timeout(_)) => false,
+            Err(_) => true,
+        };
+        if blip {
+            std::thread::sleep(RETRY);
+            reply = send();
         }
-        let mut reply = request
-            .send(body.to_string())
-            .map_err(|e| format!("cannot reach the model at {url}: {e}"))?;
+        let mut reply = reply.map_err(|e| {
+            let hint = if local {
+                ". Is the model's program running on this computer?"
+            } else {
+                ""
+            };
+            format!("cannot reach the model at {url}: {e}{hint}")
+        })?;
         let streams = reply
             .headers()
             .get("content-type")
@@ -92,8 +161,7 @@ pub fn chat(model: &Model) -> Result<impl FnMut(&Value) -> Result<Reply, String>
             .read_to_string()
             .map_err(|e| format!("the model's answer was cut off: {e}"))?;
         if !reply.status().is_success() {
-            let short: String = text.chars().take(400).collect();
-            return Err(format!("the model server said {}: {short}", reply.status()));
+            return Err(why_refused(reply.status().as_u16(), &text));
         }
         let v: Value = serde_json::from_str(&text).map_err(|e| format!("the model server did not send JSON: {e}"))?;
         let first = &v["choices"][0];
@@ -151,7 +219,23 @@ pub fn run(
     })
 }
 
-/// Why an `act` did not do all it was told.
+/// What goes with a screenshot. It is a message of its own, which some models
+/// take for a new request, so it says what they are still doing.
+fn now(messages: &[Value], acted: bool) -> String {
+    let asked = requests(messages).pop().and_then(|i| messages[i]["content"].as_str());
+    let asked = asked.map(|a| said_in(a).map_or(a, |(_, said, _)| said));
+    format!(
+        "The app now. The request was: {:?}. {}",
+        asked.unwrap_or_default(),
+        match acted {
+            true =>
+                "If it is not done yet, send the next lines with `act`, other ones if the last failed. If it is done, say so.",
+            false => "Nothing has been done yet, only looked at. If it needs doing, send the lines with `act`.",
+        }
+    )
+}
+
+/// Why a tool did not do all it was told.
 fn failure(result: &Result<Vec<Value>, String>) -> Option<String> {
     let parts = match result {
         Ok(parts) => parts,
@@ -169,11 +253,11 @@ fn work(
     mut tool: impl FnMut(Use) -> Result<Vec<Value>, String>,
 ) -> Result<String, String> {
     let mut last = (Value::Null, 0);
-    let mut failed = 0;
+    let (mut why, mut failed) = (None::<String>, 0);
+    let mut acted = false;
     for _ in 0..MAX_STEPS {
         let mut reply = chat(&json!(messages))?;
         let mut results = Vec::new();
-        let mut why = None;
         while let Some(name) = reply.call(results.len())? {
             let i = results.len();
             // Whether it is the same call a third time shows only at its end.
@@ -185,7 +269,6 @@ fn work(
             let args = reply.whole_arguments(i)?.unwrap_or_default();
             eprintln!("> {name} {args}");
             let this = json!([name, args]);
-            let is_act = name == "act";
             last = if last.0 == this { (this, last.1 + 1) } else { (this, 1) };
             results.push(match written {
                 Ok(Written::Ran(done, false)) => done,
@@ -199,9 +282,14 @@ fn work(
                 Ok(Written::Whole(args)) => tool(Use::Tool(&name, &args)),
                 Err(e) => Err(e),
             });
-            if let Some(result) = results.last().filter(|_| is_act) {
-                why = failure(result);
-                failed = if why.is_some() { failed + 1 } else { 0 };
+            if let Some(result) = results.last() {
+                acted |= name == "act" && result.is_ok();
+                let repeated = last.1 > 2;
+                match failure(result) {
+                    Some(e) if !repeated => (why, failed) = (Some(e), failed + 1),
+                    Some(_) => failed += 1,
+                    None => (why, failed) = (None, 0),
+                }
             }
         }
         let message = reply.message()?;
@@ -223,11 +311,12 @@ fn work(
         }
         if let Some(data) = screen.filter(|_| images) {
             messages.push(json!({ "role": "user", "content": [
-                { "type": "text", "text": "The app now:" },
+                { "type": "text", "text": now(messages, acted) },
                 { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{data}") } } ] }));
         }
-        if let Some(why) = why.filter(|_| failed >= MAX_FAILED) {
-            let said = format!("I tried {failed} times and it did not work: {why}. How do you do this?");
+        if failed >= MAX_FAILED {
+            let why = why.map_or(String::new(), |w| format!(": {w}"));
+            let said = format!("I tried {failed} times and it did not work{why}. How do you do this?");
             messages.push(json!({ "role": "assistant", "content": said }));
             return Ok(said);
         }
@@ -236,6 +325,7 @@ fn work(
 }
 
 pub fn start(task: &str, images: bool, model: &Model, mut session: Session) -> Result<String, String> {
+    session.thousandths = model.thousandths;
     let mut messages = vec![
         json!({ "role": "system", "content": INSTRUCTIONS }),
         json!({ "role": "user", "content": task }),
@@ -292,6 +382,7 @@ pub fn talk(
     model: &Model,
     mut session: Session,
 ) -> Result<(), String> {
+    session.thousandths = model.thousandths;
     let mut chat = chat(model)?;
     let mut messages = vec![json!({ "role": "system", "content": computer_use() })];
     let mut asked = false;
@@ -395,6 +486,70 @@ mod tests {
     }
 
     #[test]
+    fn a_short_failure_is_tried_once_more() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", server.local_addr().unwrap());
+        let model = |url: &str| Model {
+            url: url.into(),
+            name: "m".into(),
+            key: None,
+            think: false,
+            thousandths: false,
+        };
+        let serving = std::thread::spawn(move || {
+            let answer = r#"{"choices":[{"message":{"content":"hi"}}]}"#;
+            for (status, body) in [("503 Busy", "busy"), ("200 OK", answer)] {
+                let (mut c, _) = server.accept().unwrap();
+                // Closing with part of it unread would reset the connection.
+                let (mut asked, mut part) = (vec![], [0; 4096]);
+                while !asked.ends_with(b"}") {
+                    let n = c.read(&mut part).unwrap();
+                    asked.extend_from_slice(&part[..n]);
+                }
+                let size = body.len();
+                let head = format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {size}\r\nconnection: close\r\n\r\n"
+                );
+                c.write_all((head + body).as_bytes()).unwrap();
+            }
+        });
+        let mut reply = chat(&model(&url)).unwrap()(&json!([])).unwrap();
+        assert_eq!(reply.message().unwrap()["content"], "hi");
+        serving.join().unwrap();
+        // The server is gone now.
+        let Err(e) = chat(&model(&url)).unwrap()(&json!([])) else {
+            panic!("no server, yet an answer")
+        };
+        assert!(e.contains("Is the model's program running"), "{e}");
+    }
+
+    #[test]
+    fn a_screenshot_comes_with_the_request() {
+        let mut messages =
+            vec![json!({ "role": "user", "content": "App in front: x\nThe user said: scroll to the end\n" })];
+        let mut calls = 0;
+        let answer = run(
+            &mut messages,
+            true,
+            |_| {
+                calls += 1;
+                match calls {
+                    1 => {
+                        says(json!({ "tool_calls": [{ "id": "1", "function": { "name": "look", "arguments": {} } }] }))
+                    }
+                    _ => says(json!({ "content": "done" })),
+                }
+            },
+            |_| Ok(vec![json!({ "type": "image", "data": "AA==" })]),
+        );
+        assert_eq!(answer.unwrap(), "done");
+        let text = messages[3]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("\"scroll to the end\""), "{text}");
+        assert!(text.contains("Nothing has been done yet"), "{text}");
+    }
+
+    #[test]
     fn after_a_few_failures_it_asks_the_user() {
         let mut n = 0;
         let mut messages = vec![];
@@ -418,6 +573,21 @@ mod tests {
             (n, messages.last().unwrap()["role"].as_str()),
             (MAX_FAILED, Some("assistant"))
         );
+    }
+
+    #[test]
+    fn other_tools_cannot_fail_forever() {
+        let mut n = 0;
+        let answer = run(
+            &mut vec![],
+            false,
+            |_| {
+                n += 1;
+                says(json!({ "tool_calls": [{ "id": "1", "function": { "name": "learn", "arguments": { "n": n } } }] }))
+            },
+            |_| Err("no".into()),
+        );
+        assert_eq!((answer.unwrap().contains("no"), n), (true, MAX_FAILED));
     }
 
     #[test]

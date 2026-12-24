@@ -21,14 +21,16 @@ pub fn tools() -> Value {
     let none = json!({ "type": "object", "properties": {} });
     let act = format!(
         "Run up to {MAX_LINES} lines in the attached app, in order, then return a new screenshot. Lines: `press #N`, `press \"Name\"`, `fill \"Field name\" \"text\"` (replaces what a short field holds), \
-         (a name is looked up when its line runs and waited for, so it can be in a menu or page that an earlier line opens; use names for several steps in one call), \
-         `type #N \"text\"` (adds to what the field holds), `click X Y [right] [x2]`, `double X Y`, `scroll X Y DX DY` (positive DY scrolls down), \
-         `type \"text\"` (after clicking a text field), `press KEY` (no Ctrl/Alt/Shift shortcuts), `drag X1 Y1 X2 Y2`, `wait MS`. \
+         (a name is looked up when its line runs and waited for, so it can be in a menu or page that an earlier line opens; use names for several steps in one call; it scrolls to one further down by itself), \
+         `double #N` or `double \"Name\"` (opens a file or folder in a list), \
+         `type #N \"text\"` or `type \"Field name\" \"text\"` (adds to what the field holds), `click X Y [right] [x2]`, `double X Y`, `scroll X Y DX DY` (positive DY scrolls down), \
+         `type \"text\"` (after clicking a text field), `press Enter` or another key (no Ctrl/Alt/Shift shortcuts), `drag X1 Y1 X2 Y2`, `wait MS`, \
+         `draw X Y X Y ... | X Y X Y ...` (straight pen strokes on a canvas, `|` before the next stroke, up to 60) and `curve` (the same, smooth through the points; end where you start for a closed shape); one point alone is a tap, as the fill tool needs. \
          The user is asked before anything that may send, delete, pay, sign in or close."
     );
     json!([
         { "name": "apps", "description": "List the apps with a visible window, by name.", "inputSchema": none },
-        { "name": "open", "description": "Ask the user to start an installed app by its Start menu name. Then call `apps` to see what it is called there.",
+        { "name": "open", "description": "Ask the user to start an installed app by its Start menu name, and see what `apps` calls it. On Windows it also opens a page of Settings at once: \"Bluetooth settings\", \"Display settings\", \"Sound settings\", \"Default apps settings\" and so on; those are in the app SystemSettings.",
           "inputSchema": { "type": "object", "properties": { "app": { "type": "string" } }, "required": ["app"] } },
         { "name": "attach", "description": "Ask the user to share one app, then return its screenshot and controls.",
           "inputSchema": { "type": "object", "properties": { "app": { "type": "string" } }, "required": ["app"] } },
@@ -92,6 +94,10 @@ pub struct Session {
     /// The user's own words run here, and no AI sees the screen, so opening
     /// and looking at an app needs no question.
     direct: bool,
+    /// See `Hand::thousandths`.
+    pub thousandths: bool,
+    /// Bring an app to the front when starting to use it.
+    pub front: bool,
 }
 
 impl Session {
@@ -146,7 +152,8 @@ fn pick_app(apps: Vec<(String, String)>, wanted: &str) -> Result<(String, String
     }
     let near: Vec<_> = apps
         .into_iter()
-        .filter(|(n, _)| n.to_lowercase().contains(&wanted))
+        // "word" is not in "password settings": a page needs its whole name.
+        .filter(|(n, id)| n.to_lowercase().contains(&wanted) && !id.starts_with("ms-settings:"))
         .collect();
     match &near[..] {
         [one] => Ok(one.clone()),
@@ -242,6 +249,15 @@ fn learn(s: &mut Session, args: &Value) -> Result<String, String> {
     Ok(format!("saved in {}", path.display()))
 }
 
+/// The AI must not reach the window that holds its limits and the keys.
+fn not_us(app: &str) -> Result<(), String> {
+    let us = std::env::current_exe().unwrap_or_default();
+    match same_app(app, "spacelaunch") || same_app(app, &us.to_string_lossy()) {
+        true => Err("SpaceLaunch itself is never shared; the user changes its settings".into()),
+        false => Ok(()),
+    }
+}
+
 /// Have this app shared, after asking the user. True: it was not before.
 fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
     let app = args["app"]
@@ -259,6 +275,7 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
     let title = platform::title(app).unwrap_or_default();
     s.hand = None;
     ruled_out(&s.never, &[app.into()])?;
+    not_us(app)?;
     not_refused(s, app)?;
     platform::find(app)?;
     link::tell(State::Thinking, &format!("Opening {app}"), None);
@@ -277,13 +294,26 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
     if s.asks() {
         ask(s, app, &question)?;
     }
+    if s.front && !s.is_dry() {
+        platform::show(app);
+    }
     let opened = platform::open(app)?;
     // An app can answer to several names; the settings may use another.
-    ruled_out(&s.never, &platform::names(opened.target.pid))?;
+    let names = platform::names(opened.target.pid);
+    ruled_out(&s.never, &names)?;
+    names.iter().try_for_each(|n| not_us(n))?;
     let mut h = Hand::new(app, opened, Box::new(link::ask), s.consent)?;
+    h.thousandths = s.thousandths;
     h.look()?;
     s.hand = Some(h);
     Ok(true)
+}
+
+/// Whether an installed app or a page of Settings has just this name.
+pub fn is_installed(name: &str) -> bool {
+    platform::installed_once()
+        .as_ref()
+        .is_ok_and(|apps| apps.iter().any(|(n, _)| same_app(n, name)))
 }
 
 /// Open the installed app with just this name. Err when it is not that clear.
@@ -373,12 +403,21 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
         }
         "open" => {
             let wanted = args["app"].as_str().map(str::trim).filter(|a| !a.is_empty());
-            let (name, id) = pick_app(platform::installed()?, wanted.ok_or("app must be a name")?)?;
+            let wanted = wanted.ok_or("app must be a name")?;
+            let known = platform::installed_once().clone()?;
+            // It can have been installed since the list was made.
+            let (name, id) = pick_app(known, wanted).or_else(|_| pick_app(platform::installed()?, wanted))?;
+            let before = platform::apps()?;
             start_app(s, &name, &id)?;
             if s.is_dry() {
                 return Ok(vec![text(format!("DRY RUN: would open {name:?}"))]);
             }
-            std::thread::sleep(Duration::from_secs(3));
+            let until = Instant::now() + Duration::from_secs(3);
+            while platform::apps()? == before && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            // Its window is there, but still empty.
+            std::thread::sleep(Duration::from_millis(500));
             Ok(vec![text(format!(
                 "opened {name:?}. Open apps now:\n{}",
                 platform::apps()?.join("\n")
@@ -562,6 +601,11 @@ mod tests {
         assert!(ruled_out(&[], &names(&["x", r"C:\Program Files\KeePassXC\KeePassXC.exe"])).is_err());
         let e = call(&mut Session::default(), true, "attach", &json!({ "app": "KeePassXC" })).unwrap_err();
         assert!(e.contains("password managers"), "{e}");
+        // Nor the window with its own limits and keys.
+        for us in ["spacelaunch", "SpaceLaunch.exe", r"C:\x\spacelaunch.exe"] {
+            let e = call(&mut Session::default(), true, "attach", &json!({ "app": us })).unwrap_err();
+            assert!(e.contains("itself is never shared"), "{e}");
+        }
     }
 
     #[test]

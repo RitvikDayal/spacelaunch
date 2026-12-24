@@ -32,3 +32,4 @@ Changed here:
 - Windows: after a field was filled in the app in front, the keyboard goes to that field. A key for Edge, Chrome or Electron behind another window is refused, because it would be dropped.
 - Windows: a scroll that moved nothing is reported as such.
 - Windows: an open folder is taken for File Explorer, not the taskbar.
+- The control list ends with the first named controls below the edge of the window, without a number.

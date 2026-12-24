@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::process::{Command, ExitStatus};
+use std::time::SystemTime;
 
 use global_hotkey::hotkey::HotKey;
 use regex::Regex;
@@ -9,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::agent::Model;
 use crate::hand::Consent;
+use crate::keys;
 use crate::skills::{Memory, computer_use};
 
 pub enum Agent {
@@ -24,6 +26,8 @@ pub struct Config {
     pub always_ask: Vec<String>,
     pub never_apps: Vec<String>,
     pub mode: Consent,
+    /// Bring an app to the front when starting to use it.
+    pub front: bool,
     /// The folder it writes what it learned to.
     skills: Option<PathBuf>,
     /// The user's own notes, such as an Obsidian vault. Only read.
@@ -63,6 +67,35 @@ pub fn path() -> Option<PathBuf> {
     Some(base?.join("spacelaunch").join("config.json"))
 }
 
+/// When the settings were last written.
+pub fn changed() -> Option<SystemTime> {
+    std::fs::metadata(path()?).ok()?.modified().ok()
+}
+
+/// The settings as written, for the window that edits them.
+pub fn raw() -> Result<Value, String> {
+    match std::fs::read_to_string(path().ok_or("no settings folder")?) {
+        Ok(t) => serde_json::from_str(t.trim_start_matches('\u{feff}')).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Change the settings; what would not load again is not written.
+pub fn change(edit: impl FnOnce(&mut Value)) -> Result<(), String> {
+    let path = path().ok_or("no settings folder")?;
+    let mut v = raw()?;
+    edit(&mut v);
+    let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
+    parse(&text)?;
+    let new = path.with_extension("json.new");
+    path.parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&new, text + "\n"))
+        .and_then(|()| std::fs::rename(&new, &path))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
 pub fn load() -> Result<Config, String> {
     let Some(path) = path() else { return parse("{}") };
     match std::fs::read_to_string(&path) {
@@ -99,6 +132,7 @@ fn parse(text: &str) -> Result<Config, String> {
         "always_ask",
         "never_apps",
         "mode",
+        "front",
         "speech",
         "mic",
         "skills",
@@ -140,6 +174,10 @@ fn parse(text: &str) -> Result<Config, String> {
             _ => return Err("\"mode\" must be \"ask\", \"no-ask\" or \"dry-run\"".into()),
         },
     };
+    let front = match &v["front"] {
+        Value::Null => true,
+        f => f.as_bool().ok_or("\"front\" must be true or false")?,
+    };
     let speech = match &v["speech"] {
         Value::Null => None,
         s => match read_agent(s).map_err(|e| format!("\"speech\": {e}"))? {
@@ -174,6 +212,7 @@ fn parse(text: &str) -> Result<Config, String> {
         skills: folder("skills")?,
         notes: folder("notes")?,
         mode,
+        front,
         speech,
         mic,
         hotkey: (hotkey.into(), key),
@@ -200,7 +239,7 @@ fn read_agent(a: &Value) -> Result<Agent, String> {
     let fields = a.as_object().ok_or("must be an object")?;
     if let Some(k) = fields
         .keys()
-        .find(|k| !["run", "url", "model", "key_env", "images"].contains(&k.as_str()))
+        .find(|k| !["run", "url", "model", "key_env", "images", "think", "thousandths"].contains(&k.as_str()))
     {
         return Err(format!("unknown setting {k:?}"));
     }
@@ -220,10 +259,11 @@ fn read_agent(a: &Value) -> Result<Agent, String> {
             Ok(Agent::App(run))
         };
     }
-    let images = match &a["images"] {
-        Value::Null => true,
-        v => v.as_bool().ok_or("\"images\" must be true or false")?,
+    let flag = |k: &str, without: bool| match &a[k] {
+        Value::Null => Ok(without),
+        v => v.as_bool().ok_or(format!("{k:?} must be true or false")),
     };
+    let images = flag("images", true)?;
     let key = text("key_env")?
         .and_then(|k| std::env::var(k).ok())
         .filter(|k| !k.trim().is_empty());
@@ -231,6 +271,8 @@ fn read_agent(a: &Value) -> Result<Agent, String> {
         url: text("url")?.ok_or("needs \"run\", or \"url\" and \"model\"")?,
         name: text("model")?.ok_or("needs a \"model\"")?,
         key,
+        think: flag("think", false)?,
+        thousandths: flag("thousandths", false)?,
     };
     Ok(Agent::Model { model, images })
 }
@@ -279,11 +321,16 @@ impl Config {
     /// The agent with this name.
     pub fn agent(&self, name: &str) -> Result<(&str, Agent), String> {
         let (name, settings) = self.agents.iter().find(|(n, _)| n == name).ok_or("no such agent")?;
-        let agent = read_agent(settings)?;
+        let mut agent = read_agent(settings)?;
+        if let Agent::Model { model, .. } = &mut agent {
+            model.key = keys::get(&model.url).or(model.key.take());
+        }
         if let (Agent::Model { model, .. }, Some(var)) = (&agent, settings["key_env"].as_str())
             && model.key.is_none()
         {
-            return Err(format!("{name} needs an API key in the environment variable {var}"));
+            return Err(format!(
+                "{name} needs an API key: add it in Settings, or in the environment variable {var}"
+            ));
         }
         Ok((name, agent))
     }
@@ -291,7 +338,7 @@ impl Config {
 
 /// The program on PATH, with the endings Windows needs. Never the current
 /// folder, where a downloaded project could plant one.
-fn find_program(name: &str) -> Option<PathBuf> {
+pub fn find_program(name: &str) -> Option<PathBuf> {
     let endings: &[&str] = if cfg!(windows) {
         &[".exe", ".cmd", ".bat"]
     } else {
@@ -476,6 +523,7 @@ mod tests {
     fn asking_is_the_default() {
         assert_eq!(parse("{}").unwrap().mode, Consent::Ask);
         assert_eq!(parse(r#"{"mode":"no-ask"}"#).unwrap().mode, Consent::NoAsk);
+        assert!(parse("{}").unwrap().front && !parse(r#"{"front":false}"#).unwrap().front);
     }
 
     #[test]
@@ -497,6 +545,7 @@ mod tests {
             r#"{"agents":{"a":{"run":["x"],"key":"sk-1"}}}"#,
             r#"{"default":5}"#,
             r#"{"mode":"yolo"}"#,
+            r#"{"front":"no"}"#,
             r#"{"mode":true}"#,
             r#"{"speech":{"run":["x"]}}"#,
             r#"{"speech":{"url":"http://x"}}"#,
