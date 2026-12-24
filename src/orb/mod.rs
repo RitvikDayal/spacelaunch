@@ -278,6 +278,8 @@ struct Orb {
     opened: u64,
     /// The press that is still held changed that already.
     flipped: bool,
+    /// What this press turned hands-free to; a drag takes only that back.
+    flipped_to: Option<Option<u64>>,
 }
 
 fn window(title: &str, size: Vec2) -> ViewportBuilder {
@@ -449,6 +451,7 @@ impl Orb {
             hands_free: None,
             opened: 0,
             flipped: false,
+            flipped_to: None,
         })
     }
 
@@ -1450,22 +1453,37 @@ impl Orb {
         // Only what this press started ends with a drag, not what is said by shortcut.
         let listens = self.talk.on && !self.by_key;
         match (self.pressed, down) {
-            (None, true) if ui.input(|i| i.pointer.primary_pressed()) => self.pressed = Some(Instant::now()),
+            (None, true) if ui.input(|i| i.pointer.primary_pressed()) => {
+                (self.pressed, self.flipped_to) = (Some(Instant::now()), None);
+            }
             (Some(t), true) if is_drag(moved, t.elapsed(), listens) && desk::button_down() => {
                 self.pressed = None;
                 if listens {
-                    self.talk.stop();
-                    self.voice.cancel();
-                    if self.questions.is_empty() {
-                        self.show(if self.working() { State::Thinking } else { State::Idle }, "");
+                    let request = self.answering.is_none();
+                    if request && (self.early.live || self.early.running) {
+                        // Nothing may go on with half a request.
+                        self.stop();
+                    } else {
+                        self.talk.stop();
+                        self.voice.cancel();
+                        if request {
+                            self.early = Early::default();
+                        }
+                        if self.questions.is_empty() {
+                            self.show(if self.working() { State::Thinking } else { State::Idle }, "");
+                        }
                     }
+                    self.give_back();
                 }
-                if self.flipped && t.elapsed() < Duration::from_secs(1) {
+                if self.flipped_to.take() == Some(self.hands_free) && t.elapsed() < Duration::from_secs(1) {
                     self.flip_hands_free();
                 }
                 self.grab(ui.ctx());
             }
-            (Some(t), true) if t.elapsed() > HOLD && !self.talk.on && !self.flipped => self.hold(),
+            (Some(t), true) if t.elapsed() > HOLD && !self.talk.on && !self.flipped => {
+                self.hold();
+                self.flipped_to = self.flipped.then_some(self.hands_free);
+            }
             (Some(t), false) => {
                 self.pressed = None;
                 if self.talk.on {

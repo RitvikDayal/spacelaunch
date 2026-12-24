@@ -246,7 +246,7 @@ fn learn(s: &mut Session, args: &Value) -> Result<String, String> {
     }
     if !hand.just_did(&steps) || s.memory.knows(app, task) {
         if s.consent == Consent::NoAsk {
-            return Err("without questions only a new task can be saved, with nothing but lines that worked".into());
+            return Err("not saved: without questions only a new task can be, with nothing but the lines that just worked, as they were. Do not reword it. If the request is done, answer the user; if not, go on with it".into());
         }
         let question = format!("Remember this for next time?\n\n{app}: {task}\n\n{steps}");
         ask(s, &format!("learn {app} {task}"), &question)?;

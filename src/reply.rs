@@ -194,6 +194,10 @@ impl Reply {
     pub fn message(&mut self) -> Result<Value, String> {
         while self.pull()? {}
         let mut m = json!({ "role": "assistant", "content": self.content.trim() });
+        // DeepSeek refuses the next request without it, also after a plain answer.
+        if let Some(r) = &self.reasoning {
+            m["reasoning_content"] = json!(r);
+        }
         if self.calls.is_empty() {
             return Ok(m);
         }
@@ -204,10 +208,6 @@ impl Reply {
             json!({ "id": c.id, "type": "function", "function": { "name": c.name, "arguments": arguments } })
         };
         m["tool_calls"] = self.calls.iter().map(call).collect();
-        // DeepSeek refuses the next request without it.
-        if let Some(r) = &self.reasoning {
-            m["reasoning_content"] = json!(r);
-        }
         Ok(m)
     }
 

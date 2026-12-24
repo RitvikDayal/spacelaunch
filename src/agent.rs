@@ -169,6 +169,8 @@ pub fn chat<'a>(
     let (name, think) = (model.name.clone(), model.think);
     // Some models only take tools when told not to reason, others do not know the word.
     let mut no_effort = false;
+    // Some want a word on their thinking in every answer, also where they gave none.
+    let mut wants_thoughts = false;
     Ok(move |messages: &Value| {
         let mut messages = std::borrow::Cow::Borrowed(messages);
         let functions: Vec<Value> = tools()
@@ -195,6 +197,12 @@ pub fn chat<'a>(
                 body["messages"] = messages.clone().into_owned();
                 if no_effort {
                     body["reasoning_effort"] = json!("none");
+                }
+                let sent = body["messages"].as_array_mut().filter(|_| wants_thoughts);
+                for m in sent.into_iter().flatten().filter(|m| m["role"] == "assistant") {
+                    if m["reasoning_content"].is_null() {
+                        m["reasoning_content"] = json!("");
+                    }
                 }
             }
             let send = || {
@@ -242,6 +250,10 @@ pub fn chat<'a>(
                     && (text.contains("reasoning_effort") || text.contains("reasoning.effort"))
                 {
                     no_effort = true;
+                    continue;
+                }
+                if status == 400 && !wants_thoughts && text.contains("reasoning_content") {
+                    wants_thoughts = true;
                     continue;
                 }
                 let about_pictures = text.contains("image") || text.contains("vision") || text.contains("multimodal");
@@ -345,10 +357,11 @@ fn work(
     let mut last = (Value::Null, 0);
     let (mut why, mut failed) = (None::<String>, 0);
     let mut acted = false;
+    let mut unsaved = 0;
     for _ in 0..MAX_STEPS {
         let mut reply = chat(&json!(messages))?;
         let mut results = Vec::new();
-        let mut only_learned = true;
+        let (mut only_learned, mut only_lessons) = (true, true);
         while let Some(name) = reply.call(results.len())? {
             let i = results.len();
             // Whether it is the same call a third time shows only at its end.
@@ -370,14 +383,21 @@ fn work(
                 Ok(Written::Whole(_)) if last.1 > 2 => Err(
                     "you already did exactly this twice. Do something else, or tell the user what is in the way".into(),
                 ),
+                // The user waits for the answer while it rewords what it learned.
+                Ok(Written::Whole(_)) if name == "learn" && unsaved > 1 => {
+                    Err("enough tries to save this. Answer the user".into())
+                }
                 Ok(Written::Whole(args)) => tool(Use::Tool(&name, &args)),
                 Err(e) => Err(e),
             });
             if let Some(result) = results.last() {
                 acted |= name == "act" && result.is_ok();
+                only_lessons &= name == "learn";
                 only_learned &= name == "learn" && result.is_ok();
                 let repeated = last.1 > 2;
                 match failure(result) {
+                    // It says nothing about the task itself.
+                    _ if name == "learn" => unsaved += usize::from(result.is_err()),
                     Some(e) if !repeated => (why, failed) = (Some(e), failed + 1),
                     Some(_) => failed += 1,
                     None => (why, failed) = (None, 0),
@@ -411,6 +431,12 @@ fn work(
             messages.push(json!({ "role": "user", "content": [
                 { "type": "text", "text": now(messages, acted) },
                 { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{data}") } } ] }));
+        }
+        if only_lessons && (unsaved > 1 && !said.is_empty() || unsaved > MAX_FAILED) {
+            let sorry = "I could not save the steps for next time. Please check that what you asked for is done.";
+            let said = if said.is_empty() { sorry.into() } else { said };
+            messages.push(json!({ "role": "assistant", "content": said }));
+            return Ok(said);
         }
         if failed >= MAX_FAILED {
             let why = why.map_or(String::new(), |w| format!(": {w}"));
@@ -570,10 +596,12 @@ mod tests {
             let refused = r#"{"error":{"message":"tools conflict with the default 'reasoning_effort'"}}"#;
             let fine = r#"{"choices":[{"message":{"content":"hi"}}]}"#;
             let blind = r#"{"error":{"message":"this model does not support image input"}}"#;
+            let thoughtless = r#"{"error":{"message":"The `reasoning_content` must be passed back"}}"#;
             let mut asked = vec![];
             for (status, body) in [
                 ("400 Bad Request", refused),
                 ("404 Not Found", blind),
+                ("400 Bad Request", thoughtless),
                 ("200 OK", fine),
                 ("200 OK", fine),
             ] {
@@ -590,6 +618,7 @@ mod tests {
                 asked.push((
                     text.contains(r#""reasoning_effort":"none""#),
                     text.contains("image_url"),
+                    text.contains(r#""reasoning_content":"""#),
                 ));
                 write!(s, "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
@@ -605,12 +634,21 @@ mod tests {
         let pictures = Cell::new(true);
         let mut ask = chat(&model, &pictures).unwrap();
         for _ in 0..2 {
-            let picture = json!([{ "role": "user", "content": [{ "type": "image_url" }] }]);
+            let picture = json!([
+                { "role": "user", "content": [{ "type": "image_url" }] },
+                { "role": "assistant", "content": "seen" },
+            ]);
             assert_eq!(ask(&picture).unwrap().message().unwrap()["content"], "hi");
         }
         assert_eq!(
             seen.join().unwrap(),
-            [(false, true), (true, true), (true, false), (true, false)]
+            [
+                (false, true, false),
+                (true, true, false),
+                (true, false, false),
+                (true, false, true),
+                (true, false, true)
+            ]
         );
         assert!(!pictures.get(), "it may not click on what it cannot see");
     }
@@ -711,6 +749,94 @@ mod tests {
     }
 
     #[test]
+    fn trying_to_save_what_it_learned_ends() {
+        let learn = |n: usize| {
+            let steps = json!({ "steps": format!("press {n}") }).to_string();
+            says(json!({ "tool_calls": [{ "id": "1", "function": { "name": "learn", "arguments": steps } }] }))
+        };
+        let (mut turn, mut tried) = (0, 0);
+        let mut ask = |lessons| {
+            run(
+                &mut vec![json!({ "role": "user", "content": "x" })],
+                false,
+                |_| {
+                    turn += 1;
+                    if turn <= lessons {
+                        learn(turn)
+                    } else {
+                        says(json!({ "content": "It is 408." }))
+                    }
+                },
+                |_| {
+                    tried += 1;
+                    Err("not saved".into())
+                },
+            )
+        };
+        assert_eq!(ask(4).unwrap(), "It is 408.");
+        assert!(ask(usize::MAX).unwrap().contains("could not save"));
+        assert_eq!(tried, 4, "twice for each request");
+
+        // What it says beside them is its answer, and lessons that are saved have no limit.
+        let call = |i: usize, name: &str| json!({ "id": i.to_string(), "function": { "name": name, "arguments": json!({ "n": i }).to_string() } });
+        let told = |said: &str, calls: Vec<Value>| says(json!({ "content": said, "tool_calls": calls }));
+        let user = || vec![json!({ "role": "user", "content": "x" })];
+        let mut n = 0;
+        let answer = run(
+            &mut user(),
+            false,
+            |_| {
+                n += 1;
+                told("It is 408.", vec![call(n, "learn")])
+            },
+            |_| Err("not saved".into()),
+        );
+        assert_eq!((answer.unwrap().as_str(), n), ("It is 408.", 2));
+        let mut saved = 0;
+        let answer = run(
+            &mut user(),
+            false,
+            |_| told("Done.", (1..=6).map(|i| call(i, "learn")).collect()),
+            |_| {
+                saved += 1;
+                Ok(vec![])
+            },
+        );
+        assert_eq!((answer.unwrap().as_str(), saved), ("Done.", 6));
+        // Words beside a step are not the answer yet.
+        let mut turns = vec![
+            told("It plays.", vec![]),
+            told("Now play.", vec![call(3, "look")]),
+            told("", vec![call(1, "learn"), call(2, "learn")]),
+        ];
+        let answer = run(
+            &mut user(),
+            false,
+            |_| turns.pop().unwrap(),
+            |what| match what {
+                Use::Tool("learn", _) => Err("not saved".into()),
+                _ => Ok(vec![]),
+            },
+        );
+        assert_eq!(answer.unwrap(), "It plays.");
+        // Steps that fail are still a failure with a lesson after each.
+        let mut n = 0;
+        let answer = run(
+            &mut user(),
+            false,
+            |_| {
+                n += 1;
+                told("", vec![call(2 * n, "look"), call(2 * n + 1, "learn")])
+            },
+            |what| match what {
+                Use::Tool("learn", _) => Ok(vec![]),
+                _ => Err("no such control".into()),
+            },
+        );
+        assert!(answer.unwrap().contains("How do you do this?"));
+    }
+
+    #[test]
     fn pictures_can_be_left_out() {
         let m = json!([{ "role": "user", "content": [{ "type": "text", "text": "now" }, { "type": "image_url" }] }, { "role": "user", "content": "x" }]);
         let left = json!([{ "role": "user", "content": [{ "type": "text", "text": "now" }] }, { "role": "user", "content": "x" }]);
@@ -776,7 +902,7 @@ mod tests {
             false,
             |_| {
                 n += 1;
-                says(json!({ "tool_calls": [{ "id": "1", "function": { "name": "learn", "arguments": { "n": n } } }] }))
+                says(json!({ "tool_calls": [{ "id": "1", "function": { "name": "look", "arguments": { "n": n } } }] }))
             },
             |_| Err("no".into()),
         );
