@@ -837,6 +837,16 @@ impl Window {
         if r.changed() {
             self.set("front", json!(front));
         }
+        if let Some(mut on) = orb::starts_with_system() {
+            let r = line(ui, WIDE_LABEL, "Start", |ui| {
+                ui.checkbox(&mut on, "Open the orb when I sign in to Windows")
+            });
+            if r.changed()
+                && let Err(e) = orb::start_with_system(on)
+            {
+                self.note = (BAD, e);
+            }
+        }
         let hint = "words, with commas between";
         let r = line(ui, WIDE_LABEL, "Always ask about", |ui| {
             ui.add(field(&mut self.ask).hint_text(faint(hint)))

@@ -280,6 +280,14 @@ pub fn orbits(p: &Painter, m: &Mood, s: Pose) {
     }
 }
 
+/// How much of something is done, 0 to 1, as an arc around the orb.
+pub fn progress(p: &Painter, m: &Mood, s: Pose, done: f32) {
+    let r = s.orb_r * 1.28;
+    let at = |i: u32| s.orb + Vec2::angled(-TAU / 4.0 + TAU * done * i as f32 / 64.0) * r;
+    let line = Stroke::new(3.0_f32, color(m.light, 0.9));
+    p.add(Shape::line((0..=64).map(at).collect(), line));
+}
+
 fn molecule(p: &Painter, m: &Mood, at: Pos2, near: f32, turn: f32, atoms: &[(f32, f32, f32)], alpha: f32) {
     let depth = 0.72 + 0.14 * (near + 1.0);
     let place = |(d, a, _): (f32, f32, f32)| at + Vec2::angled(a + turn) * d * depth;

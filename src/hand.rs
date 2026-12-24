@@ -247,6 +247,12 @@ impl View {
         let holds = |e: &&AxElement| risk::takes_text(e) && e.value.as_deref().is_some_and(|v| v.contains(text));
         self.elements.iter().filter(|e| !text.is_empty() && holds(e)).collect()
     }
+    /// Whether what is typed goes into a text. On a web page, letters can be shortcuts.
+    fn has_cursor(&self) -> bool {
+        let edits = |e: &AxElement| e.role == "field" || e.role == "document" && e.value.is_some();
+        let mut focused = self.elements.iter().filter(|e| e.focused).peekable();
+        focused.peek().is_some() && focused.all(edits)
+    }
     /// Where Return goes right after typing: the field with the text, and the
     /// dialogs. The rest of a page may move, as banners do.
     fn around(&self, text: &str) -> Option<Vec<String>> {
@@ -1431,7 +1437,9 @@ impl Hand {
                     None
                 }
             }
-            Line::Type { .. } if !self.in_text => Some((what, "it is not clear where the text would go".into())),
+            Line::Type { .. } if !self.in_text && !self.view()?.has_cursor() => {
+                Some((what, "it is not clear where the text would go".into()))
+            }
             Line::Press { .. } => {
                 let keys = cmd.keys.clone().unwrap_or_default();
                 let has = |k: &str| keys.iter().any(|p| p == k);

@@ -15,7 +15,7 @@ SpaceLaunch never reads or reuses the sign-in of another app. With a plan, that 
 
 ## Install
 
-**On Windows**, download `spacelaunch-setup-x64.exe` from [Releases](https://github.com/RitvikDayal/spacelaunch/releases/latest) and open it. It installs for you only, needs no administrator, and adds SpaceLaunch to the Start menu. It is not signed, so Windows may warn you the first time: "More info", then "Run anyway". Uninstalling keeps your settings, saved keys and the speech model.
+**On Windows**, download `spacelaunch-setup-x64.exe` from [Releases](https://github.com/RitvikDayal/spacelaunch/releases/latest) and open it. It installs for you only, needs no administrator, and adds SpaceLaunch to the Start menu. It is not signed, so Windows may warn you the first time: "More info", then "Run anyway". The first time, the orb shows you around: it tries your microphone, asks which AI to use and when to ask you, and has you practise in Notepad. Uninstalling keeps your settings, saved keys and the speech model.
 
 **On Linux**, or on Windows without installing, download the archive and unpack it. You can check that a download was built here, from this code:
 
@@ -61,7 +61,7 @@ Hold the orb or **Ctrl+Space**, say what you want, and let go. A short click ope
 
 **It learns, whichever AI does the work.** SpaceLaunch keeps the steps that worked for a request, with what you said as a blank: "search for tides" becomes "search for ...". The next time, the AI gets them as a hint. When the same steps have worked twice, they are saved in a small text file per app that you can read and change, and from then on the task runs without an AI. If it stops working, the AI takes over, and its new way replaces the old one once it has worked twice. On a website it does not know by name, this starts once there is a file for that site; the AI can write the first one. Requests with "this" or "again", places on the screen, and text the AI made up are not kept. When it is stuck it asks you how you do it, and remembers the answer.
 
-**Your voice** is turned into text on this computer by NVIDIA's [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) model (CC BY 4.0). It knows English; `"languages": "european"` in the settings picks the version for 25 European languages, such as French, German, Italian, Polish, Portuguese and Spanish, which hears by itself which one you speak. Commands that need no AI, such as "scroll down", are English only. The first time, it downloads about 660 MB and checks it. It takes about 800 MB of memory while you talk, and lets go of it after five minutes. The microphone is open only while you hold. With `speech` in the settings, the audio goes to the service you name instead.
+**Your voice** is turned into text on this computer by NVIDIA's [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) model (CC BY 4.0). It knows English; `"languages": "european"` in the settings picks the version for 25 European languages, such as French, German, Italian, Polish, Portuguese and Spanish, which hears by itself which one you speak. Commands that need no AI, such as "scroll down", are English only. The first time, it downloads about 660 MB and checks it. It takes about 800 MB of memory while you talk, and lets go of it after five minutes. The microphone is open only while you hold, and on the first run's page that tries it. With `speech` in the settings, the audio goes to the service you name instead.
 
 **What Claude costs.** The orb starts your own Claude Code, signed in as you left it. If `ANTHROPIC_API_KEY` is set, Claude Code bills that key and not your plan. Check that your plan's terms allow this use.
 
@@ -115,7 +115,7 @@ An AI started this way can only use your desktop if you also did its setup above
 
 ## Settings
 
-Right-click the orb and choose Settings, or run `spacelaunch settings`: connect AIs, save their keys, and choose the microphone and what it may do without asking.
+Right-click the orb and choose Settings, or run `spacelaunch settings`: connect AIs, save their keys, and choose the microphone, what it may do without asking, and whether it starts with Windows. "Show me how it works" in the same menu repeats the first run.
 
 A key you save there (Windows only so far):
 
@@ -153,7 +153,7 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
 }
 ```
 
-- `default`: the AI the orb uses, and the one started when you name none.
+- `default`: the AI the orb uses, and the one started when you name none. `none`: only what needs no AI, unless you name one.
 - `hotkey`: held to talk. `mic`: part of a microphone's name; without it, the system's default.
 - `speech`: an online speech service. Leave it out to keep your voice on this computer.
 - `languages`: `english`, or `european` for 25 languages. For any other language, use `speech`.
@@ -181,7 +181,7 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
 In the default mode:
 
 - You approve each app in a system dialog before the AI sees it. Only that app's windows are captured. No answer in 40 seconds is a no, and a no holds for two minutes. What runs without an AI, such as "scroll down" or a task it has learned, does not ask this: you just said it, and no screenshot goes to a model. Risky steps in it still ask.
-- It asks again before a control that may send, delete, pay, sign in or close, before one it cannot read, and before Enter or a drag.
+- It asks again before a control that may send, delete, pay, sign in or close, before one it cannot read, and before Enter or a drag. Typing asks when the keyboard is not in a text field.
 - Password fields are never read or typed into. Password managers are not listed. Dangerous shell text is refused, also when typed in pieces.
 - Your pointer is left alone, with one exception on Windows: when an app takes a drag or a drawing only from the real mouse, SpaceLaunch uses yours for that moment. It stops as soon as you move or press anything, and puts the pointer back when done. Drawing with the pen moves the pointer too, and puts it back. On Windows an app comes to the front when the AI starts to use it; set `"front": false` to leave it where it is and never use your mouse; shortcuts then do not work. In the app you are using, filling a field also puts the cursor there. You can also answer a question by voice: hold and say "yes" or "no"; anything unclear changes nothing. Esc twice stops everything until you share the app again.
 - It refuses to press a control that moved, changed or now belongs to another question.

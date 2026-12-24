@@ -56,6 +56,9 @@ pub struct Config {
     pub hotkey: (String, i32),
 }
 
+/// As `default`: only what needs no AI, unless a request names one.
+pub const NO_AI: &str = "none";
+
 /// AIs that work without a settings file once their app or key is there.
 fn known() -> Value {
     json!({
@@ -185,7 +188,7 @@ fn parse(text: &str) -> Result<Config, String> {
         Value::Null => "claude".into(),
         d => d.as_str().ok_or("\"default\" must be text")?.to_lowercase(),
     };
-    if !agents.iter().any(|(n, _)| *n == default) {
+    if default != NO_AI && !agents.iter().any(|(n, _)| *n == default) {
         return Err(format!("\"default\" names {default:?}, which is not an agent"));
     }
     let backup = match &v["backup"] {
@@ -361,7 +364,11 @@ impl Config {
     /// a word like "use", so "notes on the Gemini program" does not pick one.
     /// "use qwen-local" means qwen-local even when there is also a qwen.
     pub fn pick(&self, request: &str) -> Result<(&str, Agent), String> {
-        self.agent(self.named(request)?.unwrap_or(&self.default))
+        let name = self.named(request)?.unwrap_or(&self.default);
+        if name == NO_AI {
+            return Err("That needs an AI, and you chose none. Pick one in my settings, under AIs.".into());
+        }
+        self.agent(name)
     }
 
     /// The AI for a request that `failed` could not do. Not when the user named
@@ -653,6 +660,13 @@ mod tests {
                 .unwrap_err()
                 .contains("dash")
         );
+    }
+
+    #[test]
+    fn no_ai_means_only_the_one_that_is_named() {
+        let c = parse(r#"{"default":"none"}"#).unwrap();
+        assert!(c.pick("summarise this page").is_err());
+        assert_eq!(c.pick("use codex to summarise this page").unwrap().0, "codex");
     }
 
     #[test]
