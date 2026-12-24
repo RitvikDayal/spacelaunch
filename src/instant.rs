@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::agent::said_in;
 use crate::hand::{MAX_LINES, SAID_NO, STOPPED, Shown, needs_no_look};
-use crate::mcp::{Session, open_exactly};
+use crate::mcp::{Session, is_installed, open_exactly};
 use crate::platform;
 
 /// "again" means the last scroll for this long.
@@ -49,7 +49,8 @@ static AGAIN_MORE: LazyLock<Regex> =
     LazyLock::new(|| re(r"^(?:(a (?:little|bit) more)|again|once more|more|keep (?:going|scrolling))$"));
 static PRESS: LazyLock<Regex> = LazyLock::new(|| re(r"^(click|press|tap)(?: on)?(?: the)? (.+)$"));
 static POINTING: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:it|this|that|these|those|here|there|ones?)\b"));
-static OPEN: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:open|launch|start)(?: the)? (.+?)(?: app)?$"));
+static OPEN: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^(?:open|launch|start|go to|take me to|show me)(?: the)? (.+?)(?: app| page)?$"));
 /// The same button is called differently from app to app.
 static BUTTONS: LazyLock<[(Regex, &[&str]); 4]> = LazyLock::new(|| {
     [
@@ -138,7 +139,9 @@ pub fn plan(request: &str, learned: &str) -> Option<Plan> {
         return Some(Plan::Press(names));
     }
     let name = OPEN.captures(&said)?[1].to_string();
-    (short(&name) && !MORE_THAN_A_NAME.is_match(&name)).then_some(Plan::Open(name))
+    // "Date and time settings" is one name.
+    let is_page = |n: &str| n.to_lowercase().ends_with(" settings") && is_installed(n);
+    (short(&name) && (!MORE_THAN_A_NAME.is_match(&name) || is_page(&name))).then_some(Plan::Open(name))
 }
 
 /// The lines of the one learned task this asks for, when it is only lines.
@@ -193,6 +196,11 @@ fn lines_for(said: &str, heading: &str, steps: &str) -> Option<Vec<String>> {
     Some(lines.iter().map(|l| l.replace(blank, inner)).collect())
 }
 
+/// Asks for the names in an app instead of doing something.
+pub const PEEK: &str = "\u{1}controls";
+/// More names than this cost the AI more time to read than a look.
+const MOST_NAMES: usize = 6000;
+
 struct Runner {
     session: Session,
     scrolled: Option<(f32, Instant)>,
@@ -212,13 +220,16 @@ impl Runner {
                 _ => return Err(String::new()),
             },
             Plan::Press(names) => {
-                let name = self.on_screen(app, &names, |n| n == 1)?.ok_or("")?;
+                let name = self.on_screen(app, &names, |n| n == 1, LISTED)?.ok_or("")?;
                 let line = format!("press {}", json!(name));
                 return self.act(app, &[line], format!("Pressed {name}."));
             }
             Plan::Open(name) => {
                 // "open settings" can also mean the button in this app.
-                match self.on_screen(app, std::slice::from_ref(&name), |n| n > 0) {
+                if !is_installed(&name) {
+                    return Err(String::new());
+                }
+                match self.on_screen(app, std::slice::from_ref(&name), |n| n > 0, Duration::ZERO) {
                     Ok(Some(_)) => return Err(String::new()),
                     Err(e) if e.contains(STOPPED) => return Err(e),
                     // An app that cannot be read does not keep another from opening.
@@ -233,16 +244,32 @@ impl Runner {
         self.outcome(done, if pages < 0.0 { "Scrolled up." } else { "Scrolled down." }.into())
     }
 
+    /// What the AI can use by name in this app, so it needs no look first.
+    fn peek(&mut self, app: &str) -> Result<String, String> {
+        self.session.detach();
+        let names = self.session.attach(app)?.look()?.plain;
+        match names.len() <= MOST_NAMES {
+            true => Ok(names),
+            false => Err(String::new()),
+        }
+    }
+
     /// The first of these names that the right number of controls have.
-    fn on_screen(&mut self, app: &str, names: &[String], fits: fn(usize) -> bool) -> Result<Option<String>, String> {
+    fn on_screen(
+        &mut self,
+        app: &str,
+        names: &[String],
+        fits: fn(usize) -> bool,
+        wait: Duration,
+    ) -> Result<Option<String>, String> {
         let hand = self.session.attach(app)?;
-        let until = Instant::now() + LISTED;
+        let until = Instant::now() + wait;
         loop {
             hand.look()?;
             if let Some(n) = names.iter().find(|n| fits(hand.count(n))) {
                 return Ok(Some(n.clone()));
             }
-            if Instant::now() > until {
+            if Instant::now() >= until {
                 return Ok(None);
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -282,6 +309,7 @@ pub fn serve(input: impl BufRead, mut output: impl Write, session: Session) -> R
         let m: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
         let content = m["message"]["content"].as_str().unwrap_or_default();
         let done = match said_in(content) {
+            Some((app, PEEK, _)) => runner.peek(app),
             Some((app, said, learned)) => match plan(said, learned) {
                 // After a stop nothing goes on, so the AI does not hear of it.
                 Some(p) => runner.run(app, p).or_else(|e| {
@@ -354,6 +382,10 @@ mod tests {
             ("click copy link", press(&["copy link"])),
             ("click Home", press(&["Home"])),
             ("Can you open Prime Video?", None), // a question mark may be a real question
+            (
+                "take me to Bluetooth settings",
+                Some(Plan::Open("Bluetooth settings".into())),
+            ),
             ("Can you open Prime Video", Some(Plan::Open("Prime Video".into()))),
         ] {
             assert_eq!(plan(said, ""), want, "{said}");

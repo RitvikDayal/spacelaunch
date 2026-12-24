@@ -13,6 +13,8 @@ mod os;
 #[cfg(not(any(windows, target_os = "linux")))]
 #[path = "unsupported.rs"]
 mod os;
+#[cfg(windows)]
+mod settings_pages;
 
 pub use os::{
     Family, NAME, STOP_HINT, app_of, apps, ask, find, init, installed, launch, let_others_show, names, open, show,

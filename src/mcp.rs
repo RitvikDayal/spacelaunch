@@ -30,7 +30,7 @@ pub fn tools() -> Value {
     );
     json!([
         { "name": "apps", "description": "List the apps with a visible window, by name.", "inputSchema": none },
-        { "name": "open", "description": "Ask the user to start an installed app by its Start menu name. Then call `apps` to see what it is called there.",
+        { "name": "open", "description": "Ask the user to start an installed app by its Start menu name, and see what `apps` calls it. On Windows it also opens a page of Settings at once: \"Bluetooth settings\", \"Display settings\", \"Sound settings\", \"Default apps settings\" and so on; those are in the app SystemSettings.",
           "inputSchema": { "type": "object", "properties": { "app": { "type": "string" } }, "required": ["app"] } },
         { "name": "attach", "description": "Ask the user to share one app, then return its screenshot and controls.",
           "inputSchema": { "type": "object", "properties": { "app": { "type": "string" } }, "required": ["app"] } },
@@ -152,7 +152,8 @@ fn pick_app(apps: Vec<(String, String)>, wanted: &str) -> Result<(String, String
     }
     let near: Vec<_> = apps
         .into_iter()
-        .filter(|(n, _)| n.to_lowercase().contains(&wanted))
+        // "word" is not in "password settings": a page needs its whole name.
+        .filter(|(n, id)| n.to_lowercase().contains(&wanted) && !id.starts_with("ms-settings:"))
         .collect();
     match &near[..] {
         [one] => Ok(one.clone()),
@@ -296,6 +297,13 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Whether an installed app or a page of Settings has just this name.
+pub fn is_installed(name: &str) -> bool {
+    platform::installed_once()
+        .as_ref()
+        .is_ok_and(|apps| apps.iter().any(|(n, _)| same_app(n, name)))
+}
+
 /// Open the installed app with just this name. Err when it is not that clear.
 pub fn open_exactly(s: &mut Session, name: &str) -> Result<String, String> {
     let apps = platform::installed_once().as_ref()?;
@@ -383,12 +391,21 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
         }
         "open" => {
             let wanted = args["app"].as_str().map(str::trim).filter(|a| !a.is_empty());
-            let (name, id) = pick_app(platform::installed()?, wanted.ok_or("app must be a name")?)?;
+            let wanted = wanted.ok_or("app must be a name")?;
+            let known = platform::installed_once().clone()?;
+            // It can have been installed since the list was made.
+            let (name, id) = pick_app(known, wanted).or_else(|_| pick_app(platform::installed()?, wanted))?;
+            let before = platform::apps()?;
             start_app(s, &name, &id)?;
             if s.is_dry() {
                 return Ok(vec![text(format!("DRY RUN: would open {name:?}"))]);
             }
-            std::thread::sleep(Duration::from_secs(3));
+            let until = Instant::now() + Duration::from_secs(3);
+            while platform::apps()? == before && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            // Its window is there, but still empty.
+            std::thread::sleep(Duration::from_millis(500));
             Ok(vec![text(format!(
                 "opened {name:?}. Open apps now:\n{}",
                 platform::apps()?.join("\n")

@@ -21,7 +21,8 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
 use crate::agent::Model;
 use crate::config::{self, Config};
-use crate::instant::{self, Plan};
+use crate::hand::Consent;
+use crate::instant::{self, PEEK, Plan};
 use crate::link::{self, News, State};
 use crate::platform::{self, ASK_SECONDS};
 use brain::{Answer, Brain};
@@ -46,6 +47,8 @@ const QUIET: Duration = Duration::from_secs(25);
 const LONGEST_ANSWER: usize = 400;
 /// How many things done without the AI it is told of.
 const KEPT: usize = 10;
+const CONTROLS: &str =
+    "Controls in the app in front right now, for `act` by name; no `attach` or `look` is needed for these:";
 
 /// A value that follows its goal like a weight on a spring.
 #[derive(Clone, Copy)]
@@ -176,6 +179,10 @@ struct Orb {
     quick: Option<Brain>,
     /// What it is doing, for the AI in case it cannot.
     given: Option<Request>,
+    /// The app whose controls are being read while the user speaks.
+    peeking: Option<String>,
+    /// That app and its controls.
+    peeked: Option<(String, String)>,
     /// Commands from a request that is still being spoken.
     early: Early,
     /// What it did that the AI has not heard of.
@@ -297,6 +304,8 @@ impl Orb {
             brain: None,
             quick: None,
             given: None,
+            peeking: None,
+            peeked: None,
             early: Early::default(),
             unheard: Vec::new(),
             brains: 0,
@@ -349,7 +358,23 @@ impl Orb {
         if self.brain.is_none() {
             let _ = self.wake("");
         }
-        let _ = self.wake_quick();
+        self.peek();
+    }
+
+    /// Read the app in front while the user speaks. Only when no app needs a
+    /// yes, because what is read goes to the AI with the request.
+    fn peek(&mut self) {
+        self.peeked = None;
+        let app = self.front.and_then(platform::app_of);
+        let may = config::load().is_ok_and(|c| c.mode == Consent::NoAsk);
+        let Ok(quick) = self.wake_quick() else { return };
+        if let Some(app) = app.filter(|_| may)
+            && quick.ask(&brain::message(PEEK, Some(&app), "")).is_ok()
+        {
+            // It is not a request: what the user says next need not wait for it.
+            quick.answered();
+            self.peeking = Some(app);
+        }
     }
 
     fn let_go(&mut self) {
@@ -464,6 +489,10 @@ impl Orb {
                 self.unheard.join("\n")
             );
             self.unheard.clear();
+        }
+        // What was done meanwhile can have changed the app.
+        if let Some((_, names)) = self.peeked.take().filter(|(seen, _)| app.as_ref() == Some(seen)) {
+            learned += &format!("\n{CONTROLS}\n{names}");
         }
         let asked = self.brain.as_mut().map(|b| {
             let said = config::Config::addressed(&said, &b.name);
@@ -607,6 +636,15 @@ impl Orb {
     }
 
     fn quick_answered(&mut self, answer: Result<String, String>) {
+        if let Some(app) = self.peeking.take() {
+            // Later than the request it was for, it is of no use.
+            if let Ok(names) = answer
+                && (self.talk.on || self.talk.reading)
+            {
+                self.peeked = Some((app, names));
+            }
+            return;
+        }
         let Some(q) = self.quick.as_mut() else { return };
         // It closed on its own; the next request starts another.
         if !q.busy {
@@ -623,6 +661,7 @@ impl Orb {
                 if self.unheard.len() > KEPT {
                     self.unheard.remove(0);
                 }
+                self.peeked = None;
                 let state = if self.talk.on { State::Listening } else { State::Done };
                 self.show(state, shorten(&a));
                 self.answer = a;
@@ -720,6 +759,7 @@ impl Orb {
 
     fn toggle_typing(&mut self, ctx: &Context) {
         self.typing = self.typing.is_none().then(String::new);
+        self.peeked = None;
         if self.typing.is_some() {
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         } else {

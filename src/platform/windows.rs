@@ -30,6 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, w};
 
+use super::settings_pages::{PAGES, START};
 use super::{ASK_SECONDS, Opened};
 use crate::draw::Stroke;
 
@@ -336,7 +337,7 @@ fn windows_dir() -> PathBuf {
     std::env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), PathBuf::from)
 }
 
-/// The apps in the Start menu, as name and system id.
+/// The apps in the Start menu and the pages of Settings, as name and system id.
 pub fn installed() -> Result<Vec<(String, String)>, String> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const LIST: &str = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-StartApps | ForEach-Object { $_.Name + [char]9 + $_.AppID }";
@@ -348,13 +349,18 @@ pub fn installed() -> Result<Vec<(String, String)>, String> {
         .map_err(|e| format!("cannot list the installed apps: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout);
     let app = |l: &str| l.split_once('\t').map(|(name, id)| (name.into(), id.trim().into()));
-    Ok(text.lines().filter_map(app).collect())
+    let page = |(name, page): &(&str, &str)| (format!("{name} settings"), format!("{START}{page}"));
+    Ok(text.lines().filter_map(app).chain(PAGES.iter().map(page)).collect())
 }
 
 /// Start an app by an id that `installed` gave.
 pub fn launch(id: &str) -> Result<(), String> {
+    let address = match id.starts_with(START) {
+        true => id.to_string(),
+        false => format!(r"shell:AppsFolder\{id}"),
+    };
     Command::new(windows_dir().join("explorer.exe"))
-        .arg(format!(r"shell:AppsFolder\{id}"))
+        .arg(address)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()
