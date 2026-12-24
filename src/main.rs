@@ -5,7 +5,7 @@ use spacelaunch::agent::{self, Model};
 use spacelaunch::config::{self, Agent};
 use spacelaunch::hand::Consent;
 use spacelaunch::mcp::Session;
-use spacelaunch::{instant, mcp, orb, platform, risk, settings as window};
+use spacelaunch::{acp, instant, mcp, orb, platform, risk, settings as window};
 
 const USAGE: &str = "usage:
   spacelaunch \"use gemini to prepare notes on X\"        start the AI you name with your request
@@ -75,11 +75,14 @@ fn main() {
         }
         ["talk", name] => {
             let (_, chosen) = or_fail(settings.agent(name));
-            let Agent::Model { model, images } = chosen else {
-                usage()
+            let (input, output) = (std::io::stdin().lock(), std::io::stdout().lock());
+            let (model, images) = match chosen {
+                Agent::App { acp, .. } => {
+                    return or_fail(acp::talk(input, output, name, &acp, &settings.instructions));
+                }
+                Agent::Model { model, images } => (model, images),
             };
             or_fail(platform::init());
-            let (input, output) = (std::io::stdin().lock(), std::io::stdout().lock());
             return or_fail(agent::talk(
                 input,
                 output,
@@ -126,11 +129,11 @@ fn main() {
             let (name, chosen) = or_fail(settings.pick(request));
             eprintln!("starting {name}");
             match chosen {
-                Agent::App(_) if no_ask || dry_run => {
+                Agent::App { .. } if no_ask || dry_run => {
                     eprintln!("spacelaunch: {name} starts SpaceLaunch itself, so set \"mode\" in the settings instead");
                     exit(2)
                 }
-                Agent::App(run) => exit(or_fail(config::open(&run, request)).code().unwrap_or(1)),
+                Agent::App { run, .. } => exit(or_fail(config::open(&run, request)).code().unwrap_or(1)),
                 Agent::Model { model, images } => {
                     or_fail(platform::init());
                     agent::start(request, images, &model, session)

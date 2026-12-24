@@ -493,7 +493,7 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
                 return Err("request must be text of at most 2000 characters".into());
             }
             let (who, agent) = settings_agent(request)?;
-            if !matches!(agent, Agent::App(_)) {
+            if !matches!(agent, Agent::App { .. }) {
                 return Err(format!(
                     "{who} has no app of its own; name one that has, such as claude"
                 ));

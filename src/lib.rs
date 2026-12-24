@@ -1,5 +1,6 @@
 //! SpaceLaunch: an MCP server that lets Claude Code see and use one desktop app.
 
+pub mod acp;
 pub mod agent;
 pub mod config;
 pub mod draw;

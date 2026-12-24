@@ -15,8 +15,13 @@ use crate::orb::voice;
 use crate::skills::{Memory, computer_use};
 
 pub enum Agent {
-    /// The AI's own app, started in this terminal with the request.
-    App(Vec<String>),
+    /// The AI's own app.
+    App {
+        /// Started in this terminal with the request.
+        run: Vec<String>,
+        /// Started behind the orb, where it speaks the Agent Client Protocol.
+        acp: Vec<String>,
+    },
     /// A model that gets the tools directly.
     Model { model: Model, images: bool },
 }
@@ -51,11 +56,13 @@ pub struct Config {
 fn known() -> Value {
     json!({
         "claude": { "run": ["claude"] },
-        "chatgpt": { "run": ["codex"] },
-        "codex": { "run": ["codex"] },
-        "gemini": { "run": ["gemini", "-i"] },
-        "grok": { "run": ["grok", "-p"] },
-        "cursor": { "run": ["cursor-agent"] },
+        "chatgpt": { "run": ["codex"], "acp": ["codex-acp"] },
+        "codex": { "run": ["codex"], "acp": ["codex-acp"] },
+        "gemini": { "run": ["gemini", "-i"], "acp": ["gemini", "--acp"] },
+        "grok": { "run": ["grok", "-p"], "acp": ["grok", "agent", "stdio"] },
+        "cursor": { "run": ["cursor-agent"], "acp": ["cursor-agent", "acp"] },
+        "copilot": { "run": ["copilot", "-i"], "acp": ["copilot", "--acp", "--stdio"] },
+        "opencode": { "run": ["opencode", "run"], "acp": ["opencode", "acp"] },
         "deepseek": { "url": "https://api.deepseek.com", "model": "deepseek-flash", "key_env": "DEEPSEEK_API_KEY" },
     })
 }
@@ -193,7 +200,7 @@ fn parse(text: &str) -> Result<Config, String> {
         Value::Null => None,
         s => match read_agent(s).map_err(|e| format!("\"speech\": {e}"))? {
             Agent::Model { model, .. } => Some(model),
-            Agent::App(_) => return Err("\"speech\" needs \"url\" and \"model\"".into()),
+            Agent::App { .. } => return Err("\"speech\" needs \"url\" and \"model\"".into()),
         },
     };
     let local_speech = match &v["languages"] {
@@ -263,10 +270,19 @@ fn key_number(hotkey: &str) -> Result<i32, String> {
 
 fn read_agent(a: &Value) -> Result<Agent, String> {
     let fields = a.as_object().ok_or("must be an object")?;
-    if let Some(k) = fields
-        .keys()
-        .find(|k| !["run", "url", "model", "key_env", "images", "think", "thousandths"].contains(&k.as_str()))
-    {
+    if let Some(k) = fields.keys().find(|k| {
+        ![
+            "run",
+            "acp",
+            "url",
+            "model",
+            "key_env",
+            "images",
+            "think",
+            "thousandths",
+        ]
+        .contains(&k.as_str())
+    }) {
         return Err(format!("unknown setting {k:?}"));
     }
     let text = |k: &str| match &a[k] {
@@ -279,10 +295,11 @@ fn read_agent(a: &Value) -> Result<Agent, String> {
     };
     if fields.contains_key("run") {
         let run = words(&a["run"], "run")?;
-        return if run.is_empty() || fields.len() > 1 {
-            Err("\"run\" needs a command, and nothing else".into())
+        let acp = words(&a["acp"], "acp")?;
+        return if run.is_empty() || fields.keys().any(|k| k != "run" && k != "acp") {
+            Err("\"run\" needs a command, and nothing else but \"acp\"".into())
         } else {
-            Ok(Agent::App(run))
+            Ok(Agent::App { run, acp })
         };
     }
     let flag = |k: &str, without: bool| match &a[k] {
@@ -416,16 +433,18 @@ pub fn open_window(request: &str) -> Result<(), String> {
         .map_err(|e| format!("No terminal: {e}"))
 }
 
-/// The program that answers the orb for this agent, or None when that AI only
-/// has a terminal app.
-pub fn assistant(name: &str, agent: &Agent, instructions: &str) -> Result<Option<Command>, String> {
-    let mut c = match agent {
-        Agent::Model { .. } => {
-            let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-            c.args(["talk", name]);
-            c
-        }
-        Agent::App(run) => {
+/// The program that answers the orb for this agent, and whether it takes in
+/// what is said while it works. None when that AI only has a terminal app.
+pub fn assistant(name: &str, agent: &Agent, instructions: &str) -> Result<Option<(Command, bool)>, String> {
+    let through_us = || -> Result<Command, String> {
+        let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+        c.args(["talk", name]);
+        Ok(c)
+    };
+    let (mut c, steers) = match agent {
+        Agent::Model { .. } => (through_us()?, false),
+        Agent::App { acp, .. } if acp.first().is_some_and(|p| find_program(p).is_some()) => (through_us()?, false),
+        Agent::App { run, .. } => {
             let (program, args) = run.split_first().ok_or("no command")?;
             let found = find_program(program).ok_or_else(|| format!("{program} is not installed"))?;
             if found.file_stem().is_none_or(|n| n != "claude") {
@@ -441,13 +460,13 @@ pub fn assistant(name: &str, agent: &Agent, instructions: &str) -> Result<Option
                 .args(["--strict-mcp-config", "--tools=", "--setting-sources="]);
             c.arg("--no-session-persistence")
                 .arg(format!("--system-prompt={}", computer_use(instructions)));
-            c
+            (c, true)
         }
     };
     if let Some(home) = std::env::home_dir() {
         c.current_dir(home);
     }
-    Ok(Some(c))
+    Ok(Some((c, steers)))
 }
 
 #[cfg(windows)]
