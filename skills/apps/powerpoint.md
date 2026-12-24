@@ -6,9 +6,6 @@ press ctrl+n
 ## new slide / add slide / add new slide
 press ctrl+m
 
-## duplicate slide
-press ctrl+d
-
 ## start slide show / start presentation / present / present from start
 press f5
 

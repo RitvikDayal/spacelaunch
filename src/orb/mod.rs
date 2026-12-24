@@ -945,7 +945,10 @@ impl Orb {
 
     /// Learn from what the AI does for this request, and tell it what worked before.
     fn watch(&mut self, said: &str, app: Option<&str>, learned: &mut String, goes_on: bool) {
-        let Some(app) = app else { return self.doing = None };
+        let Some(app) = app else {
+            self.practice.is_over();
+            return self.doing = None;
+        };
         let before = self.doing.take();
         let mut doing = match before {
             Some(mut d) if goes_on => {

@@ -96,28 +96,29 @@ static MORE_THAN_A_NAME: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-/// "..., and remember how to do this": the user teaches it. Without a pause or an
-/// "and" before it, only "how ..." is clear enough.
+/// "..., and remember how to do this": the user teaches it. Only after an "and" or a
+/// pause, because "help Mom remember this" is something else.
 static TEACH: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
-        r"(?:^|[,.;!?]\s*|\s(?:and|then|please)\s+|(\s))",
+        r"(?:^|([.!?]\s*|\s(?:and|then)\s+)|[,;]\s*)",
         r"(?:(?:and|then|also|please|now|can you|could you|i want you to|make sure(?: that)? you|make sure to)\s+)*",
         r"(?:remember|learn|memori[sz]e)\s+",
-        r"(?:(how(?: (?:to do|you did|i did) (?:this|that|it))?)|this|that|it|(?:this|these|the|those) (?:task|steps?))",
+        r"(?:(how to do (?:this|that|it))|how(?: (?:you did|i did) (?:this|that|it))?|this|that|it|(?:this|these|the|those) (?:task|steps?))",
         r"(?:,?\s+(?:for )?(?:next time|later|the future|now|please|thanks|thank you|okay))*[.!?]*$"
     ))
 });
-/// Before "remember how": someone else is meant, or the opposite.
-static NOT_TAUGHT: LazyLock<Regex> =
-    LazyLock::new(|| re(r"\b(?:to|not|don't|never|always|and|or|i|you|we|they|he|she|who|did|do|will)$"));
+/// What follows can be what the user wants written or found.
+static WITH_WORDS: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"^(?:ask|dictate|email|find|look up|message|play|post|reply|say|search|send|tell|text|type|write)\b")
+});
 
 /// The request without "and remember how to do this", when it ends so.
 pub fn taught(said: &str) -> Option<&str> {
     let said = said.trim();
     let c = TEACH.captures(said)?;
     let task = said[..c.get(0)?.start()].trim_end();
-    let is_run_on = c.get(1).is_some();
-    (!NOT_TAUGHT.is_match(task) && (!is_run_on || c.get(2).is_some())).then_some(task)
+    let is_sure = c.get(1).is_some() && c.get(2).is_some();
+    (is_sure || !WITH_WORDS.is_match(&plain(task))).then_some(task)
 }
 
 /// "The Last of Us": its small words are part of a name.
@@ -134,7 +135,8 @@ fn is_title(words: &str) -> bool {
         && !words.contains([',', '.', ';', ':', '?', '!'])
 }
 static WHERE: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:in|on|with|from|at) (?:(?:a|an|the) )?"));
-static SENTENCES: LazyLock<Regex> = LazyLock::new(|| re(r"[.!?]\s"));
+static MORE_IS_SAID: LazyLock<Regex> = LazyLock::new(|| re(r"[.!?]\s|\bremember (?:how|this|that|it)\b"));
+static SHORT_FOR: LazyLock<Regex> = LazyLock::new(|| re(r"\b(mr|mrs|ms|dr|st|jr|vs)\."));
 
 /// Whether these are words to type, such as a title, and nothing else is asked.
 fn is_only_words(words: &str) -> bool {
@@ -143,7 +145,7 @@ fn is_only_words(words: &str) -> bool {
     !words.is_empty()
         && words.chars().count() <= 100
         && !NOT_WORDS.is_match(words)
-        && !SENTENCES.is_match(words)
+        && !MORE_IS_SAID.is_match(&SHORT_FOR.replace_all(words, "$1"))
         && (!MORE_THAN_A_NAME.is_match(words) || is_name())
 }
 
@@ -182,10 +184,6 @@ pub fn yes_or_no(said: &str) -> Option<bool> {
     }
     // A yes with anything more, such as "yes, but later", is not one.
     YES.is_match(said).then_some(true)
-}
-
-pub fn is_undo(said: &str) -> bool {
-    UNDO.is_match(&plain(said))
 }
 
 /// The request without what is only politeness.
@@ -281,9 +279,17 @@ fn task(said: &str, learned: &str) -> Option<Vec<String>> {
     ways.iter().all(|w| *w == ways[0]).then(|| ways[0].clone())
 }
 
-/// The name of a learned task this asks for.
-pub fn known(said: &str, learned: &str) -> Option<String> {
-    tasks(said, learned).next().map(|(heading, _)| heading.into())
+/// The name and the steps of a learned task this asks for.
+pub fn known(said: &str, learned: &str) -> Option<(String, String)> {
+    let (heading, _) = tasks(said, learned).next()?;
+    let section = learned.split("\n## ").skip(1).find(|s| {
+        s.split_once('\n').is_some_and(|(h, steps)| {
+            let steps = steps.split(ABOUT).next().unwrap_or_default();
+            h.trim() == heading && lines_for(said, heading, steps).is_some()
+        })
+    })?;
+    let steps = section.split_once('\n')?.1.split(ABOUT).next()?;
+    Some((heading.into(), steps.trim().into()))
 }
 
 fn tasks<'a>(said: &'a str, learned: &'a str) -> impl Iterator<Item = (&'a str, Vec<String>)> {
@@ -564,7 +570,6 @@ mod tests {
         for (said, task) in [
             ("biggest sale first, and remember how to do this", "biggest sale first"),
             ("Sort by price. Remember this.", "Sort by price"),
-            ("sort by price remember how to do this", "sort by price"),
             ("sort by price and can you remember this", "sort by price"),
             ("sort by price and I want you to remember this", "sort by price"),
             (
@@ -578,6 +583,13 @@ mod tests {
         }
         for said in [
             "Play Remember This",
+            "Text Sam, please remember this",
+            "text Sam please remember this",
+            "help Mom remember how to do this",
+            "show me a video so I can learn how to do this",
+            "play Live and Learn It",
+            "tell Mom I am fine and remember it",
+            "sort by price and don’t remember how to do this",
             "tell Sam to learn the steps",
             "tell Sam to remember how to do this",
             "sort by price and don't remember this",
@@ -700,6 +712,9 @@ mod tests {
         }
         let sam = "\n## text <words> to Sam\n\npress \"Sam\"\ntype \"Message\" \"<words>\"\n";
         assert_eq!(plan("text Mom I gave the keys to Sam", sam), None);
+        for name in ["Mr. Robot", "St. Louis", "Panchayat"] {
+            assert_eq!(plan(&format!("search for {name}"), LEARNED), search(name));
+        }
         for title in [
             "The Last of Us",
             "Pride and Prejudice",

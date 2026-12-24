@@ -27,6 +27,11 @@ static DEPENDS: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
+static BLANKS: LazyLock<Regex> = LazyLock::new(|| Regex::new("<[^<>]*>").unwrap());
+/// What was saved is wrong. "No problem" and "undo the sort" are not about that.
+static SAVED_WRONG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:(?:no|nope|wrong)(?:[,.!]|$)|(?:no |nope )?(?:not (?:that|this|what)|(?:that|this)(?: is| was|'s) (?:not|wrong))\b)").unwrap()
+});
 static WRONG: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(?:no|nope|wrong|undo|not (?:that|this|what))\b").unwrap());
 
@@ -160,17 +165,14 @@ fn saved(said: &str, learned: &str) -> Option<Plan> {
 /// nothing they said in the name of the task and typed as it was.
 fn is_fit(task: &str, said: &str, plan: Option<Plan>) -> bool {
     let Some(Plan::Lines(lines)) = plan else { return false };
-    let texts: Vec<String> = lines
-        .iter()
-        .filter_map(|l| typed(l))
-        .map(|t| t.to_lowercase())
-        .collect();
-    let any_in = |s: &str| {
-        texts
-            .iter()
-            .any(|t| !t.trim().is_empty() && s.to_lowercase().contains(t))
+    // Only words count: an AI adds a full stop or a capital.
+    let bare = |s: &str| {
+        let words = s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
+        format!(" {} ", words.collect::<Vec<_>>().join(" ").to_lowercase())
     };
-    !any_in(task) && (!DEPENDS.is_match(said) || any_in(said))
+    let texts: Vec<String> = lines.iter().filter_map(|l| typed(l)).map(|t| bare(&t)).collect();
+    let any_in = |s: &str| texts.iter().any(|t| !t.trim().is_empty() && bare(s).contains(t));
+    !any_in(&BLANKS.replace_all(task, " ")) && (!DEPENDS.is_match(said) || any_in(said))
 }
 
 /// The steps without the waits, which an AI chooses differently each time.
@@ -185,8 +187,8 @@ pub struct Practice {
     last: Option<Once>,
     /// The app and the request an AI did just before, for "remember how you did that".
     before: Option<(String, String)>,
-    /// The app, its title and the task that was saved last, in case it was wrong.
-    made: Option<(String, String, String)>,
+    /// The app, its title, and the name and the steps of the task that was saved last.
+    made: Option<(String, String, (String, String))>,
 }
 
 impl Practice {
@@ -247,25 +249,26 @@ impl Practice {
     /// The user takes back what was done last.
     pub fn is_wrong(&mut self, memory: &Memory, said: &str) {
         let (last, made) = (self.last.take(), self.made.take());
-        if !WRONG.is_match(said.trim()) {
-            return;
-        }
-        if let Some(last) = last {
+        if let Some(last) = last.filter(|_| WRONG.is_match(said.trim())) {
             let mut all = self.read();
             all.retain(|o| *o != last);
             self.write(&all);
         }
-        // To undo what a good task did is no reason to forget it.
-        if let Some((app, title, task)) = made.filter(|_| !instant::is_undo(said)) {
-            memory.forget(&app, &title, &task);
+        if let Some((app, title, (task, steps))) = made.filter(|_| SAVED_WRONG.is_match(said.trim())) {
+            memory.forget(&app, &title, &task, &steps);
         }
     }
 
     /// The request is done. What to tell the user about the next time.
     pub fn done(&mut self, memory: &Memory, doing: Doing) -> Option<&'static str> {
         (self.last, self.made) = (None, None);
+        let could_not = || {
+            doing
+                .taught
+                .then_some("I could not save this as steps that run without an AI.")
+        };
         if doing.said.is_empty() {
-            return None;
+            return could_not();
         }
         self.before = Some((doing.app.clone(), doing.said.clone()));
         let learned = || memory.recall(&doing.app, &doing.title);
@@ -273,19 +276,19 @@ impl Practice {
         let now = || saved(&doing.said, &learned());
         // The AI can have saved it already, with the steps it did not need left out.
         let mut is_new = now().is_some() && now() != doing.had;
-        if is_new && let Some(task) = task().filter(|t| !is_fit(t, &doing.said, now())) {
-            memory.forget(&doing.app, &doing.title, &task);
+        if is_new && let Some((task, steps)) = task().filter(|t| !is_fit(&t.0, &doing.said, now())) {
+            memory.forget(&doing.app, &doing.title, &task, &steps);
             is_new = false;
         }
-        let kept = !is_new && !doing.mixed && self.keep(memory, &doing, task());
+        let kept = !is_new && !doing.mixed && self.keep(memory, &doing, task().map(|t| t.0));
         // A file can be too long for a new task to be read back.
         if (is_new || kept || doing.taught) && now().is_some() {
-            self.made = task().map(|t| (doing.app.clone(), doing.title.clone(), t));
+            if is_new || kept {
+                self.made = task().map(|t| (doing.app.clone(), doing.title.clone(), t));
+            }
             return Some("Next time this needs no AI.");
         }
-        doing
-            .taught
-            .then_some("I could not save this as steps that run without an AI.")
+        could_not()
     }
 
     /// True: it is a task now.
@@ -512,7 +515,7 @@ mod tests {
         assert!(!runs("delete the row"));
 
         // What the user typed, in the name of the task.
-        let mut d = Doing::new("text 1234 to Bob and remember this", "Mail", "");
+        let mut d = Doing::new("text 1234 to Bob and remember how to do this", "Mail", "");
         p.hint(&memory, &mut d);
         memory
             .learn("Mail", "text 1234 to Bob", "press \"Bob\"\ntype \"Message\" \"1234\"")
@@ -522,13 +525,47 @@ mod tests {
         assert!(!memory.recall("Mail", "").contains("1234"));
 
         // "This" in a title is only a word to type.
-        let mut d = Doing::new("search for This Is Us and remember this", "Mail", "");
+        let mut d = Doing::new("search for This Is Us and remember how to do this", "Mail", "");
         p.hint(&memory, &mut d);
         memory
             .learn("Mail", "search for a mail", "fill \"Search\" \"<mail>\"")
             .unwrap();
         d.did("Mail", steps(&["fill \"Search\" \"This Is Us\""]));
         assert_eq!(p.done(&memory, d), Some("Next time this needs no AI."));
+
+        // The same with the AI's own punctuation; and a word that is only part of another.
+        let mut d = Doing::new("text my PIN is 1234 to Bob and remember how to do this", "Mail", "");
+        p.hint(&memory, &mut d);
+        memory
+            .learn(
+                "Mail",
+                "text my PIN is 1234 to Bob",
+                "type \"Message\" \"My PIN is 1234.\"",
+            )
+            .unwrap();
+        d.mix();
+        assert_eq!(p.done(&memory, d), could_not);
+        assert!(!memory.recall("Mail", "").contains("1234"));
+        assert!(is_fit(
+            "search for <words>",
+            "search for Sea",
+            Some(Plan::Lines(steps(&["fill \"S\" \"Sea\""])))
+        ));
+
+        // The user's own way stays, and nothing to name is said too.
+        memory.learn("Mail", "mute the tab", "press \"Mute\"").unwrap();
+        let mut d = Doing::new("mute the tab and remember this", "Mail", "");
+        p.hint(&memory, &mut d);
+        d.did("Mail", steps(&["click 4 5"]));
+        assert!(p.done(&memory, d).is_some());
+        p.is_wrong(&memory, "No, the other one");
+        assert!(runs("mute the tab"));
+        memory.forget("Mail", "", "mute the tab", "press \"Other\"");
+        assert!(runs("mute the tab"));
+        p.is_over();
+        let mut d = Doing::new("remember how you did that", "Mail", "");
+        p.hint(&memory, &mut d);
+        assert_eq!(p.done(&memory, d), could_not);
 
         // The request before was another one, or was done without an AI.
         let mut d = Doing::new("show my drafts", "Mail", "");
@@ -547,13 +584,23 @@ mod tests {
         assert!(p.hint(&memory, &mut d).contains("not find it: delete all my drafts\n"));
         d.did("Mail", steps(&["press \"Delete all\""]));
         assert_eq!(p.done(&memory, d), Some("Next time this needs no AI."));
-        p.is_wrong(&memory, "undo that");
-        assert!(runs("delete all my drafts"), "undone, not wrong");
+        assert!(runs("delete all my drafts"));
 
         let mut d = Doing::new("show the calendar and remember this", "Mail", "");
         p.hint(&memory, &mut d);
         d.did("Mail", steps(&["press \"Tasks\""]));
         assert!(p.done(&memory, d).is_some() && runs("show the calendar"));
+        let shown = p.made.clone();
+        for fine in [
+            "No problem, thanks",
+            "undo that",
+            "undo the sort",
+            "No more of that, open mail",
+        ] {
+            p.is_wrong(&memory, fine);
+            assert!(runs("show the calendar"), "{fine}");
+            p.made.clone_from(&shown);
+        }
         p.is_wrong(&memory, "No, that was wrong");
         assert!(!runs("show the calendar") && runs("delete all my drafts"));
 
