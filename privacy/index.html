@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Privacy | SpaceLaunch</title>
+<meta name="description" content="What SpaceLaunch sends, to whom, and what stays on your computer.">
+<link rel="icon" href="/spacelaunch/icon-96.png"><link rel="canonical" href="https://ritvikdayal.github.io/spacelaunch/privacy/">
+<style>
+:root{color-scheme:dark;--bg:#0d1d47;--ink:#f4f7ff;--soft:#c2cfee;--line:#3a4f8c;--blue:#b9ccff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 1.0625rem/1.6 "Mona Sans Variable",system-ui,sans-serif}
+header,main,footer{width:min(46rem,100%);margin:auto;padding-inline:1.5rem}
+header{display:flex;justify-content:space-between;gap:1rem;padding-block:1.6rem}
+header a{font-weight:560;text-decoration:none}
+a{color:inherit;text-underline-offset:.2em}a:hover{color:var(--blue)}a:focus-visible{outline:2px solid var(--blue);outline-offset:4px;border-radius:3px}
+h1{margin:3.5rem 0 .6rem;font-size:clamp(2.3rem,7vw,3.6rem);line-height:1.05;letter-spacing:-.03em;font-weight:600;font-stretch:112%;text-wrap:balance}
+.lead{margin:0 0 3.5rem;color:var(--soft);max-width:34rem}
+ul{margin:0;padding:0;list-style:none}ul li{margin:.7rem 0;max-width:38rem}b{font-weight:620}
+footer{padding-block:2rem 3rem;color:var(--soft);font-size:.95rem}
+h2{margin:3.5rem 0 1rem;font-size:1.65rem;line-height:1.3;letter-spacing:-.02em;font-weight:600}h3{margin:1.8rem 0 .3rem;font-size:1.15rem;font-weight:620}p{margin:.5rem 0;max-width:38rem}
+.lead{margin-bottom:1.6rem;font-size:1.2rem}ul{list-style:disc;padding-left:1.2rem}
+.main{display:inline-block;margin:.4rem 1.2rem .4rem 0;padding:.8rem 1.4rem;border-radius:.9rem;background:#fff;color:#0b1736;font-weight:600;text-decoration:none}.main:hover{color:#0b1736;background:#dfe8ff}
+.cmd code{display:block;font-size:.95rem;user-select:all}.cmd button{font:inherit;font-weight:600;color:inherit;background:none;border:0;border-bottom:2px solid var(--line);padding:.2rem 0;cursor:pointer}.cmd button:hover{border-color:var(--ink)}table{table-layout:fixed;width:100%;border-collapse:collapse;font-size:1rem;line-height:1.5}th,td{text-align:left;vertical-align:top;padding:.8rem 1rem .8rem 0;border-top:1px solid var(--line)}thead td{width:22%}thead th,thead td{border:0}th{font-weight:620}tbody th{width:22%}td{width:39%}
+@media(max-width:40rem){.cmd{display:none}thead{position:absolute;clip-path:inset(50%)}tr{display:block;padding:.9rem 0;border-top:1px solid var(--line)}tbody th,td{display:block;width:auto;border:0;padding:.15rem 0}td::before{content:attr(data-of) ": ";font-weight:620}}
+</style>
+</head>
+<body>
+<header><a href="../">SpaceLaunch</a><a href="https://github.com/RitvikDayal/spacelaunch">Code on GitHub</a></header>
+<main>
+<h1>Privacy</h1>
+<p class="lead">SpaceLaunch has no account, no telemetry and no server of its own. We, its makers, receive nothing from your use of it. What it does with your data happens on your computer, or goes to the AI you choose.</p>
+<p>In effect from 25 December 2026. It covers the SpaceLaunch program, from every place it is offered.</p>
+
+<h2>What goes to the AI you choose</h2>
+<p>When a request needs an AI, SpaceLaunch or that AI's own app sends it:</p>
+<ul>
+<li>your request, as text, and your standing instructions if you wrote any</li>
+<li>pictures of the windows of the app you approved, unless the model takes no pictures</li>
+<li>the names and contents of controls in those windows, such as buttons and text fields</li>
+<li>the saved steps and notes for that app</li>
+</ul>
+<p>This can include personal information that is visible in that app, so approve only apps you want the AI to see. Password fields are not read. That company's own privacy policy says how long it keeps this and what it uses it for. With a model on your own computer, it stays there.</p>
+<p>Commands that need no AI, such as "scroll down", send nothing to an AI.</p>
+
+<h2>Your voice</h2>
+<p>The microphone is open only while you hold the orb or its keys, while hands-free is on, and on the first-run page that tries it. Speech is turned into text on your computer, and SpaceLaunch does not save the recording. If you name an online speech service in the settings file, the recording goes to that service instead.</p>
+
+<h2>What stays on your computer</h2>
+<ul>
+<li>Settings, in your user folder.</li>
+<li>Steps it learned, in text files you can read, change and delete. These can contain words from your requests.</li>
+<li>API keys you save, encrypted by Windows in its Credential Manager. A key is sent only to the service it belongs to.</li>
+<li>The speech model.</li>
+</ul>
+<p>To delete these, remove your keys in Settings, then delete the folders called spacelaunch in <code>%APPDATA%</code> and <code>%LOCALAPPDATA%</code>. Removing the program alone may leave them behind.</p>
+
+<h2>Other connections</h2>
+<ul>
+<li>The first time you use your voice, the speech model is downloaded from Hugging Face, which sees your internet address, as with any download.</li>
+<li>When you ask it to open or search a website, your browser opens that site.</li>
+<li>The Microsoft Store and GitHub have their own policies for downloads from them.</li>
+</ul>
+
+<h2>Selling and sharing</h2>
+<p>We do not sell or share your data. We do not have it.</p>
+
+<h2>Changes and questions</h2>
+<p>Changes to this page are shown here with a new date. Ask a question, or report something an AI produced through SpaceLaunch, in <a href="https://github.com/RitvikDayal/spacelaunch/issues">our public issue list</a>. Leave out personal details, since anyone can read it.</p>
+</main>
+</body>
+</html>
