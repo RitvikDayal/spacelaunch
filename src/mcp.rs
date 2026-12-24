@@ -294,7 +294,7 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
         t => format!("\nIt shows: {t}"),
     };
     let question = format!(
-        "Let the AI see and use {app:?}{also}?{shows}\n\nScreenshots of its windows go to the AI app you are using and its model, which can then click and type in it.\n{}",
+        "Let the AI see and use {app:?}{also}?{shows}\n\nThe AI gets screenshots of its windows, and can click and type in it. If your AI runs online, they leave this computer.\n{}",
         platform::STOP_HINT
     );
     if s.asks() {
