@@ -42,7 +42,7 @@ Below, `PATH` is the full path of the program.
 spacelaunch orb
 ```
 
-Hold the orb or **Ctrl+Space**, say what you want, and let go. A short click opens a text box instead. It works on the app that is in front.
+Hold the orb or **Ctrl+Space**, say what you want, and let go. A short click opens a text box instead. It works on the app that is in front. "Open ..." and "scroll ..." happen at the first short pause, while you are still speaking.
 
 | Request | How it is done |
 |---|---|
@@ -159,7 +159,7 @@ Screenshots go to the AI you use, and that app may keep copies.
 ## Limits
 
 - No Ctrl/Alt/Shift/Win shortcuts.
-- Drawing with the pen (`draw`, `curve`) works on Windows only, and the app has to be in front while it draws.
+- Drawing with the pen (`draw`, `curve`) works on Windows only, not in Word, and the app has to be in front while it draws.
 - One app and one request at a time.
 - Edge, Chrome and apps built on them ignore keys while another window is in front of them, and their drop-down lists may not open there. It says so.
 - It cannot use Windows Terminal, or apps running as administrator. A minimized window has to be opened by you on Linux, or with `"front": false`.

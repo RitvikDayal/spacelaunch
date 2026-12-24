@@ -112,6 +112,30 @@ impl Talk {
     }
 }
 
+/// A request of which some commands are done before its end.
+#[derive(Default)]
+struct Early {
+    waiting: VecDeque<String>,
+    /// The command that is being done is one of these.
+    running: bool,
+    /// Those that turned out to need an AI, in front of the rest.
+    left: Vec<String>,
+    /// What followed the commands, once the user let go.
+    rest: Option<String>,
+}
+
+impl Early {
+    /// What is left for the AI, once all commands are done and all is said.
+    fn end(&mut self) -> Option<String> {
+        if self.running || !self.waiting.is_empty() {
+            return None;
+        }
+        let rest = self.rest.take()?;
+        self.left.push(rest);
+        Some(std::mem::take(&mut self.left).join(" ").trim().to_string())
+    }
+}
+
 struct Question {
     reply: Sender<bool>,
     text: String,
@@ -152,6 +176,8 @@ struct Orb {
     quick: Option<Brain>,
     /// What it is doing, for the AI in case it cannot.
     given: Option<Request>,
+    /// Commands from a request that is still being spoken.
+    early: Early,
     /// What it did that the AI has not heard of.
     unheard: Vec<String>,
     /// How many were started.
@@ -271,6 +297,7 @@ impl Orb {
             brain: None,
             quick: None,
             given: None,
+            early: Early::default(),
             unheard: Vec::new(),
             brains: 0,
             answers: channel(),
@@ -315,6 +342,7 @@ impl Orb {
         let Some(take) = self.talk.start() else { return };
         self.typing = None;
         self.goal = None;
+        self.early = Early::default();
         self.show(State::Listening, "One moment");
         self.voice.start_take(take);
         // It starts while the user speaks. What goes wrong shows with the request.
@@ -458,6 +486,7 @@ impl Orb {
         }
         self.typing = None;
         self.goal = None;
+        self.early = Early::default();
         self.show(State::Stopped, "Nothing else will happen.");
     }
 
@@ -498,8 +527,13 @@ impl Orb {
                     State::Thinking,
                     format!("Getting the speech model, only this once: {n}%"),
                 ),
+                Heard::Now(t) => {
+                    self.early.waiting.push_back(t);
+                    self.go_on();
+                }
                 Heard::Text(t) if self.talk.finish(take) => {
-                    self.submit(&t);
+                    self.early.rest = Some(t);
+                    self.go_on();
                 }
                 Heard::Failed(e) if self.talk.finish(take) => self.show(State::Idle, e),
                 Heard::Text(_) | Heard::Failed(_) => {}
@@ -551,6 +585,27 @@ impl Orb {
         self.front = desk::front().or(self.front);
     }
 
+    /// Do the next command of a request that is being spoken, or its rest.
+    fn go_on(&mut self) {
+        while !self.early.running
+            && let Some(said) = self.early.waiting.pop_front()
+        {
+            crate::platform::let_others_show();
+            let request = self.look_at(&said);
+            let message = brain::message(&request.said, request.app.as_deref(), &request.learned);
+            let can = request.app.is_some() && !self.working() && self.needs_no_ai(&request);
+            if can && self.wake_quick().and_then(|q| q.ask(&message)).is_ok() {
+                self.given = Some(request);
+                self.early.running = true;
+            } else {
+                self.early.left.push(said);
+            }
+        }
+        if let Some(rest) = self.early.end().filter(|r| !r.is_empty()) {
+            self.submit(&rest);
+        }
+    }
+
     fn quick_answered(&mut self, answer: Result<String, String>) {
         let Some(q) = self.quick.as_mut() else { return };
         // It closed on its own; the next request starts another.
@@ -560,6 +615,7 @@ impl Orb {
         }
         q.answered();
         let Some(request) = self.given.take() else { return };
+        let early = std::mem::take(&mut self.early.running);
         match answer {
             Ok(a) => {
                 self.goal = None;
@@ -567,8 +623,15 @@ impl Orb {
                 if self.unheard.len() > KEPT {
                     self.unheard.remove(0);
                 }
-                self.show(State::Done, shorten(&a));
+                let state = if self.talk.on { State::Listening } else { State::Done };
+                self.show(state, shorten(&a));
                 self.answer = a;
+            }
+            Err(tried) if early => {
+                if !tried.is_empty() {
+                    self.unheard.push(format!("Tried while the user spoke:\n{tried}"));
+                }
+                self.early.left.push(request.said);
             }
             Err(tried) => {
                 if !tried.is_empty() {
@@ -580,6 +643,9 @@ impl Orb {
                     self.show(State::Stopped, e);
                 }
             }
+        }
+        if early {
+            self.go_on();
         }
     }
 
@@ -1022,6 +1088,22 @@ fn without_window(c: &mut Command) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rest_waits_for_the_commands_before_it() {
+        let mut e = Early {
+            running: true,
+            rest: Some("and draw a house".into()),
+            ..Default::default()
+        };
+        assert_eq!(e.end(), None, "a command is still being done");
+        e.running = false;
+        e.left.push("open visual".into());
+        assert_eq!(e.end().as_deref(), Some("open visual and draw a house"));
+        assert_eq!(e.end(), None, "only once");
+        e.left.push("open x".into());
+        assert_eq!(e.end(), None, "the user still speaks");
+    }
 
     #[test]
     fn a_stopped_take_never_comes_back() {

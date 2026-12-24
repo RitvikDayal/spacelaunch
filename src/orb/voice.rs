@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample};
@@ -13,12 +13,16 @@ use sha2::{Digest, Sha256};
 use sherpa_onnx::{OfflineRecognizer, OfflineRecognizerConfig};
 
 use crate::agent::{Model, check_url};
+use crate::instant;
 
 pub enum Heard {
     /// The microphone is running: speak now.
     Live,
     /// Getting the speech model, in percent.
     Loading(u64),
+    /// A clear command, while the user still holds the orb. It is not in `Text`.
+    Now(String),
+    /// What was said, or the rest of it.
     Text(String),
     Failed(String),
 }
@@ -36,6 +40,12 @@ const MAX_SECONDS: usize = 120;
 const KEEP_MODEL: Duration = Duration::from_secs(300);
 /// Long recordings are read in pieces, to bound the memory.
 const PIECE_SECONDS: usize = 28;
+/// Tenths of a second without a word that end a command.
+const PAUSE: usize = 4;
+/// Commands are short; anything longer waits for the end.
+const LONGEST_COMMAND: usize = 10;
+/// Below this there is no speech.
+const SILENCE: f32 = 0.004;
 
 /// NVIDIA's Parakeet TDT 0.6B v2 (CC BY 4.0), made smaller by the sherpa-onnx project.
 const FROM: &str = "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/84b478d541cdbf0c296a7ab5f1e20a6f8f998114/";
@@ -142,11 +152,28 @@ fn request(
         return Err("The speech model is ready. Hold and speak.".into());
     }
     let (device, name) = microphone(mic)?;
-    let Some((rate, samples)) = record(&device, holds, level, say)? else {
+    // While the user speaks, a service would have to be paid for every pause.
+    let mut now = |samples: &[f32], rate| {
+        let text = match online {
+            Some(_) => return false,
+            None => read(model, samples, rate).unwrap_or_default(),
+        };
+        let clear = instant::is_clear(&text);
+        if clear {
+            say(Heard::Now(text));
+        }
+        clear
+    };
+    let Some((rate, mut samples, done)) = record(&device, holds, level, say, &mut now)? else {
         return Ok(None);
     };
+    samples.drain(..done);
+    let silent = samples.len() < rate / 4 || loudest(&samples, rate) < SILENCE;
+    if silent && done > 0 {
+        return Ok(Some(String::new()));
+    }
     // Speech models can make up words when they are given silence.
-    if samples.len() < rate / 4 || loudest(&samples, rate) < 0.004 {
+    if silent {
         return Err(format!(
             "I heard nothing from {name}. Is it the right microphone? \"mic\" in the settings picks another."
         ));
@@ -156,13 +183,56 @@ fn request(
         None => read(model, &samples, rate)?,
     };
     match text.trim() {
-        "" => Err("I did not catch that.".into()),
+        "" if done == 0 => Err("I did not catch that.".into()),
         t => Ok(Some(t.into())),
     }
 }
 
 fn rms(s: &[f32]) -> f32 {
     (s.iter().map(|v| v * v).sum::<f32>() / s.len().max(1) as f32).sqrt()
+}
+
+/// Finds commands in a recording that still grows.
+#[derive(Default)]
+struct Commands {
+    /// Samples that need no more reading: commands that are being done.
+    done: usize,
+    /// Where the last pause that was read began.
+    read: usize,
+}
+
+impl Commands {
+    /// `now` reads some speech and says whether it was a command.
+    fn find(&mut self, tape: &Mutex<Vec<f32>>, rate: usize, now: &mut dyn FnMut(&[f32], usize) -> bool) {
+        let speech = {
+            let Ok(tape) = tape.lock() else { return };
+            let new = &tape[self.done..];
+            if new.len() > rate * LONGEST_COMMAND {
+                return;
+            }
+            let Some(end) = pause(new, rate).map(|end| self.done + end) else {
+                return;
+            };
+            if end == self.read {
+                return;
+            }
+            self.read = end;
+            tape[self.done..end].to_vec()
+        };
+        if now(&speech, rate) {
+            self.done = self.read;
+        }
+    }
+}
+
+/// Where the last word ended, when a pause follows it.
+fn pause(samples: &[f32], rate: usize) -> Option<usize> {
+    let tenth = rate / 10;
+    let loud: Vec<f32> = samples.chunks_exact(tenth).map(rms).collect();
+    let floor = (loud.iter().copied().fold(0.0, f32::max) * 0.12).max(SILENCE);
+    let last = loud.iter().rposition(|l| *l > floor)?;
+    // One more tenth, for the soft end of a word.
+    (loud.len() - 1 - last >= PAUSE).then_some((last + 2) * tenth)
 }
 
 /// The loudest tenth of a second.
@@ -192,7 +262,8 @@ fn record(
     holds: &Receiver<Hold>,
     level: &Arc<AtomicU32>,
     say: &impl Fn(Heard),
-) -> Result<Option<(usize, Vec<f32>)>, String> {
+    now: &mut dyn FnMut(&[f32], usize) -> bool,
+) -> Result<Option<(usize, Vec<f32>, usize)>, String> {
     let no_mic = |e: cpal::Error| format!("The microphone does not work: {e}");
     let config = device.default_input_config().map_err(no_mic)?;
     let rate = config.sample_rate() as usize;
@@ -218,11 +289,20 @@ fn record(
     if live.recv_timeout(Duration::from_secs(3)).is_ok() {
         say(Heard::Live);
     }
-    let end = holds.recv_timeout(Duration::from_secs(MAX_SECONDS as u64));
+    let started = Instant::now();
+    let mut commands = Commands::default();
+    let end = loop {
+        match holds.recv_timeout(Duration::from_millis(50)) {
+            Err(RecvTimeoutError::Timeout) if started.elapsed().as_secs() < MAX_SECONDS as u64 => {
+                commands.find(&tape, rate, now);
+            }
+            end => break end,
+        }
+    };
     drop(stream);
     level.store(0, Relaxed);
     let samples = std::mem::take(&mut *tape.lock().map_err(|e| e.to_string())?);
-    Ok((end != Ok(Hold::Cancel)).then_some((rate, samples)))
+    Ok((end != Ok(Hold::Cancel)).then_some((rate, samples, commands.done)))
 }
 
 struct Open<'a> {
@@ -422,6 +502,34 @@ mod tests {
     }
 
     #[test]
+    fn a_pause_ends_a_command_once() {
+        let (rate, mut read) = (16000, vec![]);
+        let tape = Mutex::new(vec![0.1; rate]);
+        let mut c = Commands::default();
+        // A breath between two words is no pause.
+        for (quiet, reads) in [(0.2, 0), (0.4, 1), (0.6, 1)] {
+            let more = (rate as f32 * quiet) as usize;
+            tape.lock().unwrap().extend(vec![0.001; more]);
+            c.find(&tape, rate, &mut |s, _| {
+                read.push(s.len());
+                true
+            });
+            assert_eq!(read.len(), reads, "{quiet}");
+        }
+        assert_eq!((read[0], c.done), (17600, 17600));
+        // Only what is new, and it stays when it was no command.
+        tape.lock().unwrap().extend(vec![0.1; rate]);
+        tape.lock().unwrap().extend(vec![0.001; rate]);
+        let mut seen = 0;
+        c.find(&tape, rate, &mut |s, _| {
+            seen = s.len();
+            false
+        });
+        assert!(seen > rate && seen < 3 * rate, "{seen}");
+        assert_eq!(c.done, 17600);
+    }
+
+    #[test]
     fn writes_a_valid_wav() {
         let w = wav(&[0.0, 1.0, -2.0], 16000);
         assert_eq!((w.len(), &w[36..40]), (50, &b"data"[..]));
@@ -444,8 +552,22 @@ mod tests {
             let rate = u32::from_le_bytes(b[24..28].try_into().unwrap()) as usize;
             let samples = b[44..].as_chunks().0.iter();
             let s: Vec<f32> = samples.map(|c| i16::from_le_bytes(*c) as f32 / 32768.0).collect();
-            let t = std::time::Instant::now();
-            let text = read(&mut m, &s, rate).unwrap();
+            // As it would come from the microphone, a twentieth of a second at a time.
+            let (tape, mut c) = (Mutex::new(vec![]), Commands::default());
+            for more in s.chunks(rate / 20) {
+                tape.lock().unwrap().extend_from_slice(more);
+                let at = tape.lock().unwrap().len() as f32 / rate as f32;
+                c.find(&tape, rate, &mut |s, rate| {
+                    let text = read(&mut m, s, rate).unwrap();
+                    let clear = instant::is_clear(&text);
+                    if clear {
+                        println!("  at {at:.2} s: {text}");
+                    }
+                    clear
+                });
+            }
+            let t = Instant::now();
+            let text = read(&mut m, &s[c.done..], rate).unwrap();
             println!(
                 "{}\t{}\t{text}",
                 file.file_name().unwrap().display(),

@@ -38,7 +38,7 @@ fn re(s: &str) -> Regex {
 }
 
 static POLITE: LazyLock<Regex> =
-    LazyLock::new(|| re(r"^(?:(?:please|now|okay|ok|hey|spacelaunch|can you|could you)[\s,]+)+"));
+    LazyLock::new(|| re(r"^(?:(?:please|and|then|now|okay|ok|hey|spacelaunch|can you|could you)[\s,]+)+"));
 static PLEASE: LazyLock<Regex> = LazyLock::new(|| re(r"[\s,]+(?:please|instead)$"));
 static SCROLL: LazyLock<Regex> = LazyLock::new(|| {
     re(
@@ -76,6 +76,11 @@ static MORE_THAN_A_NAME: LazyLock<Regex> = LazyLock::new(|| {
         r"first|second|third|last|next|previous|others?|another|something|anything|on|in|using|with|from|if|not)\b"
     ))
 });
+
+/// Clear and harmless enough to do while the user is still speaking.
+pub fn is_clear(said: &str) -> bool {
+    matches!(plan(said, ""), Some(Plan::Scroll(_) | Plan::Open(_)))
+}
 
 /// What to do without asking an AI; None when it takes one.
 pub fn plan(request: &str, learned: &str) -> Option<Plan> {
@@ -315,6 +320,23 @@ mod tests {
     }
 
     #[test]
+    fn only_harmless_commands_run_while_speaking() {
+        for said in ["Open Paint.", "and scroll down"] {
+            assert!(is_clear(said), "{said}");
+        }
+        for said in [
+            "press Delete",
+            "search for tides",
+            "open the first one",
+            "again",
+            "go back",
+            "",
+        ] {
+            assert!(!is_clear(said), "{said}");
+        }
+    }
+
+    #[test]
     fn plain_commands_need_no_ai() {
         let press = |n: &[&str]| Some(Plan::Press(n.iter().map(|n| n.to_string()).collect()));
         for (said, want) in [
@@ -322,6 +344,7 @@ mod tests {
             ("please scroll up a little", Some(Plan::Scroll(-0.25))),
             ("scroll down two pages", Some(Plan::Scroll(1.7))),
             ("scroll down 3 times", Some(Plan::Scroll(0.85 * 3.0))),
+            ("and then scroll down", Some(Plan::Scroll(0.6))),
             ("again", Some(Plan::Again(1.0))),
             ("Go back", press(&["Back"])),
             (
