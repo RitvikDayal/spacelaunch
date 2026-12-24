@@ -125,6 +125,7 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
   "never_apps": ["slack", "outlook"],
   "mode": "ask",
   "front": true,
+  "live": true,
   "hotkey": "Ctrl+Space",
   "mic": "realtek",
   "speech": { "url": "https://api.openai.com/v1", "model": "MODEL", "key_env": "OPENAI_API_KEY" },
@@ -141,6 +142,7 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
 - `always_ask`: controls whose name contains one of these always need your yes.
 - `never_apps`: apps that can never be shared, by the name `apps` lists.
 - `front`: bring an app to the front when starting to use it. Windows only.
+- `live`: with Claude, start on clear parts of a request at a short pause, before you let go. It is told to leave sending, buying and deleting until you are done.
 - `mode`: how much it asks. `--no-ask` and `--dry-run` on the command line set it for one run.
 
 | Mode | What it does |

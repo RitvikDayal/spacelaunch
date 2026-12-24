@@ -28,6 +28,8 @@ pub struct Config {
     pub mode: Consent,
     /// Bring an app to the front when starting to use it.
     pub front: bool,
+    /// Start on a request while the user still speaks.
+    pub live: bool,
     /// The folder it writes what it learned to.
     skills: Option<PathBuf>,
     /// The user's own notes, such as an Obsidian vault. Only read.
@@ -133,6 +135,7 @@ fn parse(text: &str) -> Result<Config, String> {
         "never_apps",
         "mode",
         "front",
+        "live",
         "speech",
         "mic",
         "skills",
@@ -174,10 +177,11 @@ fn parse(text: &str) -> Result<Config, String> {
             _ => return Err("\"mode\" must be \"ask\", \"no-ask\" or \"dry-run\"".into()),
         },
     };
-    let front = match &v["front"] {
-        Value::Null => true,
-        f => f.as_bool().ok_or("\"front\" must be true or false")?,
+    let on = |key: &str| match &v[key] {
+        Value::Null => Ok(true),
+        f => f.as_bool().ok_or(format!("{key:?} must be true or false")),
     };
+    let (front, live) = (on("front")?, on("live")?);
     let speech = match &v["speech"] {
         Value::Null => None,
         s => match read_agent(s).map_err(|e| format!("\"speech\": {e}"))? {
@@ -213,6 +217,7 @@ fn parse(text: &str) -> Result<Config, String> {
         notes: folder("notes")?,
         mode,
         front,
+        live,
         speech,
         mic,
         hotkey: (hotkey.into(), key),
@@ -303,6 +308,11 @@ impl Config {
     /// a word like "use", so "notes on the Gemini program" does not pick one.
     /// "use qwen-local" means qwen-local even when there is also a qwen.
     pub fn pick(&self, request: &str) -> Result<(&str, Agent), String> {
+        self.agent(self.named(request)?.unwrap_or(&self.default))
+    }
+
+    /// The agent the request names.
+    pub fn named(&self, request: &str) -> Result<Option<&str>, String> {
         let mut found: Option<(usize, &str)> = None;
         for (name, _) in &self.agents {
             let named = format!(
@@ -315,7 +325,7 @@ impl Config {
                 found = Some((m.start(), name.as_str()));
             }
         }
-        self.agent(found.map_or(self.default.as_str(), |(_, n)| n))
+        Ok(found.map(|(_, n)| n))
     }
 
     /// The agent with this name.
@@ -404,6 +414,7 @@ pub fn assistant(name: &str, agent: &Agent) -> Result<Option<Command>, String> {
             c.env("NoDefaultCurrentDirectoryInExePath", "1");
             c.args(args).args(["-p", "--verbose"]);
             c.args(["--input-format=stream-json", "--output-format=stream-json"]);
+            c.arg("--replay-user-messages");
             // These tools and nothing else: no shell, files, web, or plugins of the user's.
             c.args(claude_options()?)
                 .args(["--strict-mcp-config", "--tools=", "--setting-sources="]);
@@ -546,6 +557,7 @@ mod tests {
             r#"{"default":5}"#,
             r#"{"mode":"yolo"}"#,
             r#"{"front":"no"}"#,
+            r#"{"live":1}"#,
             r#"{"mode":true}"#,
             r#"{"speech":{"run":["x"]}}"#,
             r#"{"speech":{"url":"http://x"}}"#,

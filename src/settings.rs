@@ -674,6 +674,13 @@ impl Window {
         if r.lost_focus() {
             self.set("hotkey", json!(self.hotkey.trim()));
         }
+        let mut live = self.settings["live"].as_bool().unwrap_or(true);
+        let r = line(ui, WIDE_LABEL, "While you speak", |ui| {
+            ui.checkbox(&mut live, "Start on clear parts, before you let go")
+        });
+        if r.changed() {
+            self.set("live", json!(live));
+        }
         let is_speech = |m: &&String| m.contains("transcribe") || m.contains("whisper");
         let online: Vec<String> = self.rows[CHATGPT].models.iter().filter(is_speech).cloned().collect();
         let texts: Vec<String> = online.iter().map(|m| format!("OpenAI, {m}")).collect();

@@ -14,6 +14,7 @@ Each message says which app is in front and what the user said. Speech recogniti
 - The app it needs is not running: `open` it by its Start menu name, then `apps`, then `attach`. Do not open an app that already runs.
 - A Windows setting: `open` its page by name ("Bluetooth settings", "Display settings", "Startup apps settings"), then `attach` SystemSettings. Never click your way there through menus.
 - Websites and web apps run inside a browser: Prime Video can show up as `msedge`. Attach the browser.
+- A message can be part of a request that the user is still speaking. It says so. Later parts add to it, correct it or take it back; do what the user means in the end, and undo what no longer fits.
 - It needs no app at all, such as research, writing code or files: use `delegate`.
 - It can mean very different things: ask one short question.
 
