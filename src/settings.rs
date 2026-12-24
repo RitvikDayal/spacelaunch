@@ -562,6 +562,7 @@ impl Window {
             orb_r: 38.0,
             out: 0.0,
             tap: 0.0,
+            ring: None,
         };
         let around = p.with_clip_rect(Rect::from_center_size(mid, Vec2::splat(270.0)));
         self.liquid.draw(&around, ui.ctx().viewport_rect(), &self.mood, pose);

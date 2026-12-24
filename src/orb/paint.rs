@@ -144,6 +144,8 @@ pub struct Pose {
     pub out: f32,
     /// 1 right after a click, fading.
     pub tap: f32,
+    /// How far the ring around what it points at reaches.
+    pub ring: Option<f32>,
 }
 
 impl Liquid {
@@ -178,6 +180,8 @@ impl Liquid {
 
     pub fn draw(&self, painter: &Painter, area: Rect, m: &Mood, s: Pose) {
         let (program, vao) = (self.program, self.vao);
+        // What it points at must stay readable.
+        let drop = if s.ring.is_some() { NOWHERE } else { s.cursor };
         let drop_r = 17.0 - s.out * 10.0 + s.tap * 7.0;
         let one = [
             ("time", m.time as f32),
@@ -197,7 +201,7 @@ impl Liquid {
                 gl.bind_vertex_array(Some(vao));
                 let [w, h] = info.screen_size_px.map(|v| v as f32);
                 gl.uniform_2_f32(at("screen").as_ref(), w, h);
-                for (name, v) in [("orb", s.orb.to_vec2()), ("drop", s.cursor.to_vec2())] {
+                for (name, v) in [("orb", s.orb.to_vec2()), ("drop", drop.to_vec2())] {
                     gl.uniform_2_f32(at(name).as_ref(), v.x * k, v.y * k);
                 }
                 gl.uniform_2_f32(at("speed").as_ref(), s.speed.x * 0.02, s.speed.y * 0.02);
@@ -295,17 +299,29 @@ fn molecule(p: &Painter, m: &Mood, at: Pos2, near: f32, turn: f32, atoms: &[(f32
     }
 }
 
+/// The smallest and the largest ring; a larger one would leave the cursor's window.
+const RING: (f32, f32) = (24.0, 62.0);
+
 /// The cursor, and the molecule that circles it while it is away.
 pub fn cursor(p: &Painter, m: &Mood, s: Pose, seconds: f32) {
     let t = seconds * 2.6;
     let lead = |front: bool| {
-        if s.out > 0.5 && (t.sin() >= 0.0) == front {
+        if s.ring.is_none() && s.out > 0.5 && (t.sin() >= 0.0) == front {
             let at = s.cursor + vec2(t.cos() * 27.0, t.sin() * 11.0);
             molecule(p, m, at, t.sin(), t, RINGS[0].4, (s.out - 0.5) * 2.0);
         }
     };
     lead(false);
-    let from = s.cursor + vec2(-8.0 + s.out * 7.0, -10.0 + s.out * 9.0);
+    let mut tip = s.cursor;
+    if let Some(r) = s.ring {
+        let r = r.clamp(RING.0, RING.1) + (seconds * 3.0).sin() * 2.0;
+        tip += Vec2::splat(r * std::f32::consts::FRAC_1_SQRT_2);
+        // Dark under light, so it shows on any app.
+        let dark = Color32::from_black_alpha(90).gamma_multiply(s.out);
+        p.circle_stroke(s.cursor, r, Stroke::new(6.0_f32, dark));
+        p.circle_stroke(s.cursor, r, Stroke::new(3.0_f32, color(m.light, s.out)));
+    }
+    let from = tip + vec2(-8.0 + s.out * 7.0, -10.0 + s.out * 9.0);
     let scale = 1.0 - s.tap * 0.2;
     let at = |x: f32, y: f32| from + vec2(x, y) * scale;
     let (tip, right, notch, left) = (at(2.0, 0.8), at(17.8, 13.4), at(10.6, 14.4), at(2.2, 19.4));

@@ -921,3 +921,44 @@ fn only_a_shortcut_uses_the_real_keyboard() {
     assert!(out.contains("out of the front"), "{out}");
     assert!(r.fake.posted.borrow().is_empty());
 }
+
+#[test]
+fn pointing_finds_the_place_and_presses_nothing() {
+    let mut r = rig_mode(true, |_| (), Consent::DryRun);
+    let text = r.hand.look().unwrap().text;
+    let line = text.lines().find(|l| l.contains("\"Bold\"")).unwrap();
+    let n = line.split(' ').next().unwrap().to_string();
+    let by_name = r.hand.point("Bold", "here", Shown::Nothing).unwrap();
+    assert!(by_name.1 > 0.0, "{by_name:?}");
+    r.hand.look().unwrap();
+    assert_eq!(r.hand.point(&n, "here", Shown::Controls).unwrap(), by_name);
+    r.hand.look().unwrap();
+    assert_eq!(r.hand.point("140 215", "here", Shown::Picture).unwrap().0, by_name.0);
+    // The field, not the label beside it.
+    r.hand.look().unwrap();
+    let field = r.hand.point("Search", "here", Shown::Nothing).unwrap();
+    r.fake.tree.borrow_mut()[0]
+        .children
+        .push(node("text", "Search", [20, 100, 60, 30]));
+    assert_eq!(r.hand.point("Search", "here", Shown::Nothing).unwrap(), field);
+    // A field counts too, and what may not be pressed can still be shown.
+    for name in ["Search", "Send"] {
+        r.hand.point(name, "here", Shown::Nothing).unwrap();
+    }
+    assert!(r.fake.posted.borrow().is_empty() && r.fake.acted.borrow().is_empty());
+    assert!(r.asked.borrow().is_empty());
+}
+
+#[test]
+fn pointing_needs_the_screen_as_it_is() {
+    let mut r = rig(true);
+    for at in ["Nowhere", "#999", "5000 5000", ""] {
+        assert!(r.hand.point(at, "here", Shown::Picture).is_err(), "{at}");
+        r.hand.look().unwrap();
+    }
+    assert!(r.hand.point("140 215", "here", Shown::Controls).is_err());
+    r.hand.look().unwrap();
+    r.window.set([150.0, 100.0, 800.0, 500.0]);
+    let e = r.hand.point("140 215", "here", Shown::Picture).unwrap_err();
+    assert!(e.contains("look"), "{e}");
+}
