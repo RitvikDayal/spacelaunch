@@ -9,6 +9,7 @@ use freefall_client_core::privacy::{AxNode, CapturePlan, WindowInfo};
 use freefall_client_core::protocol::DisplayInfo;
 use freefall_client_core::runner::FAKE_TARGET;
 use freefall_client_core::safety::{UserEvent, UserEventKind};
+use spacelaunch::draw::Stroke;
 use spacelaunch::hand::{Consent, Hand, Shown};
 use spacelaunch::platform::Opened;
 
@@ -18,6 +19,7 @@ struct Rig {
     asked: Rc<RefCell<Vec<String>>>,
     user: Rc<RefCell<Vec<UserEvent>>>,
     window: Rc<Cell<[f64; 4]>>,
+    drawn: Rc<RefCell<Vec<Stroke>>>,
 }
 
 /// The fake screen with a window that tests can move.
@@ -86,11 +88,17 @@ fn rig_mode(yes: bool, change: impl Fn(&mut AxNode) + 'static, consent: Consent)
     }];
     let asked: Rc<RefCell<Vec<String>>> = Rc::default();
     let user: Rc<RefCell<Vec<UserEvent>>> = Rc::default();
-    let (a, u, tree) = (asked.clone(), user.clone(), fake.tree.clone());
+    let drawn: Rc<RefCell<Vec<Stroke>>> = Rc::default();
+    let (a, u, d, tree) = (asked.clone(), user.clone(), drawn.clone(), fake.tree.clone());
     let opened = Opened {
         backends,
         target: FAKE_TARGET,
         monitor: Box::new(move || u.borrow_mut().drain(..).collect()),
+        pen: Box::new(move |strokes, go_on| {
+            go_on()?;
+            d.borrow_mut().extend_from_slice(strokes);
+            Ok(())
+        }),
     };
     let ask = Box::new(move |q: &str| {
         a.borrow_mut().push(q.into());
@@ -105,6 +113,7 @@ fn rig_mode(yes: bool, change: impl Fn(&mut AxNode) + 'static, consent: Consent)
         asked,
         user,
         window,
+        drawn,
     }
 }
 
@@ -798,4 +807,37 @@ fn typing_into_a_drop_down_says_how_to_choose() {
         let out = act(&mut r, &[line]).unwrap();
         assert!(out.contains("press \"City\", then press \"Pune\""), "{out}");
     }
+}
+
+#[test]
+fn strokes_stay_on_the_canvas_and_ask() {
+    let mut r = rig(false);
+    let on = "draw 400 400 500 450 | 400 450 450 400";
+    let out = act(&mut r, &[on]).unwrap();
+    assert!(out.contains("said no"), "{out}");
+    assert_eq!((r.asked.borrow().len(), r.drawn.borrow().len()), (1, 0));
+
+    let mut r = rig_mode(true, |_| (), Consent::NoAsk);
+    let out = act(&mut r, &["draw 400 400 110 310"]).unwrap();
+    assert!(out.contains("is on button \"Send\""), "{out}");
+    let out = act(&mut r, &["draw 400 400 99999 10"]).unwrap();
+    assert!(out.contains("outside the app"), "{out}");
+    assert!(r.drawn.borrow().is_empty());
+    // The fake picture never changes, so it says that nothing was drawn.
+    let out = act(&mut r, &[on]).unwrap();
+    assert!(out.contains("nothing changed in the app"), "{out}");
+    assert_eq!(r.drawn.borrow().len(), 2);
+    for shown in [Shown::Nothing, Shown::Controls] {
+        assert!(
+            r.hand
+                .act(&[on.into()], shown)
+                .unwrap_err()
+                .contains("needs a screenshot")
+        );
+    }
+    assert!(spacelaunch::hand::has_fixed_place(on));
+
+    let mut r = rig_mode(true, |_| (), Consent::DryRun);
+    assert!(act(&mut r, &[on]).unwrap().contains("would draw 2"));
+    assert!(r.drawn.borrow().is_empty());
 }

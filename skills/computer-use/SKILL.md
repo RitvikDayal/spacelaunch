@@ -37,6 +37,14 @@ Each message says which app is in front and what the user said. Speech recogniti
 - Something is loading: `wait 1000`, then look. Not on the screen: scroll, and look again.
 - Check the screenshot you get back. "ok" means it was sent, not that it worked.
 
+### Drawing
+
+- To draw, paint or sketch in Paint, Word or a similar app, do it yourself with `draw` and `curve`; never look for a ready picture unless asked.
+- First choose a pen or brush, its size and a colour by name, then `look`. Read the edges of the canvas in the screenshot and stay inside them. In Word, the pens are on the Draw tab.
+- Plan the picture as shapes: the big outlines first, then the parts, then details. Give each shape its place and size on the canvas before you write points.
+- Use `curve` with 6 to 12 points for each round shape, and put all strokes of one colour in one line with `|`. Large areas: a closed outline, then the fill tool and a tap inside it.
+- Look after each colour, and correct what is off. A picture someone can recognise takes 40 strokes or more.
+
 ## 4. When it does not work
 
 - Try one other way. Never repeat what already failed.

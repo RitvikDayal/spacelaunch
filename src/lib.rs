@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod config;
+pub mod draw;
 pub mod hand;
 pub mod instant;
 pub mod link;

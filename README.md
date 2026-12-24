@@ -113,6 +113,7 @@ Optional. `%APPDATA%\spacelaunch\config.json` on Windows, `~/.config/spacelaunch
   "always_ask": ["archive", "merge"],
   "never_apps": ["slack", "outlook"],
   "mode": "ask",
+  "front": true,
   "hotkey": "Ctrl+Space",
   "mic": "realtek",
   "speech": { "url": "https://api.openai.com/v1", "model": "MODEL", "key_env": "OPENAI_API_KEY" },
@@ -128,6 +129,7 @@ Optional. `%APPDATA%\spacelaunch\config.json` on Windows, `~/.config/spacelaunch
 - `notes`: a folder of your own notes the AI may search, for example an Obsidian vault. Without it, it has none.
 - `always_ask`: controls whose name contains one of these always need your yes.
 - `never_apps`: apps that can never be shared, by the name `apps` lists.
+- `front`: bring an app to the front when starting to use it. Windows only.
 - `mode`: how much it asks. `--no-ask` and `--dry-run` on the command line set it for one run.
 
 | Mode | What it does |
@@ -145,7 +147,7 @@ In the default mode:
 - You approve each app in a system dialog before the AI sees it. Only that app's windows are captured. No answer in 40 seconds is a no, and a no holds for two minutes.
 - It asks again before a control that may send, delete, pay, sign in or close, before one it cannot read, and before Enter or a drag.
 - Password fields are never read or typed into. Password managers are not listed. Dangerous shell text is refused, also when typed in pieces.
-- Your pointer is left alone, and no app is brought to the front. In the app you are using, filling a field also puts the cursor there. Esc twice stops everything until you share the app again.
+- Your pointer is left alone. On Windows an app comes to the front when the AI starts to use it; set `"front": false` to leave it where it is. In the app you are using, filling a field also puts the cursor there. Esc twice stops everything until you share the app again.
 - It refuses to press a control that moved, changed or now belongs to another question.
 - After typing or scrolling it checks that something changed, and says so when nothing did.
 - A model that gets no picture cannot click by coordinates, only by name. After four failed tries in a row it asks you.
@@ -157,9 +159,10 @@ Screenshots go to the AI you use, and that app may keep copies.
 ## Limits
 
 - No Ctrl/Alt/Shift/Win shortcuts.
+- Drawing with the pen (`draw`, `curve`) works on Windows only, and the app has to be in front while it draws.
 - One app and one request at a time.
-- Edge, Chrome and apps built on them ignore keys while another window is in front of them, and their drop-down lists may not open there. It says so; bring the app to the front.
-- It cannot use Windows Terminal, apps running as administrator, or minimized windows.
+- Edge, Chrome and apps built on them ignore keys while another window is in front of them, and their drop-down lists may not open there. It says so.
+- It cannot use Windows Terminal, or apps running as administrator. A minimized window has to be opened by you on Linux, or with `"front": false`.
 - If the app moves to another monitor, share it again.
 - On Windows each share leaves one small system handle open until the program ends.
 - Some AI apps shrink large screenshots, so clicks by coordinates can be off. Controls by number are not affected.
@@ -173,6 +176,7 @@ On one Windows 11 laptop with two monitors, unless it says otherwise.
 | Claude Code on a Max plan, one task each in Calculator, a web form in Edge, File Explorer, Settings and Notepad | 5 of 5 done, 6 to 15 seconds each, checked in the app itself |
 | The orb on a video site in Edge | A learned search about 2 to 4 seconds, a scroll 1 to 2 |
 | llama.cpp with local models | Gemma 4 26B did 4 of the same 5 tasks right, 3 times out of 3, and Notepad 2 out of 2 on the build before. Others did worse. Only tried on these tasks |
+| "Draw me a picture of Mona Lisa" in Paint, with Claude | A simple but recognisable picture in 101 seconds, one run |
 | Speech | A computer voice was understood; tests with people are still to come |
 | Asking first | A "Send order" button asked; a no blocks; Esc twice stops (0.1) |
 | 600 screenshots, then 30 shares | About 60 MB throughout, no growth (0.1) |

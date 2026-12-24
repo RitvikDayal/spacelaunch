@@ -3,23 +3,35 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use freefall_client_core::privacy::is_password_manager;
+use freefall_client_core::privacy::{TargetBinding, is_password_manager};
 use freefall_windows::win::{self, monitor::Monitor, probe};
 use freefall_windows::winlist;
-use windows::Win32::Foundation::{HANDLE, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
+use windows::Win32::UI::Controls::{
+    CreateSyntheticPointerDevice, DestroySyntheticPointerDevice, HSYNTHETICPOINTERDEVICE, POINTER_FEEDBACK_NONE,
+    POINTER_TYPE_INFO,
+};
+use windows::Win32::UI::Input::Pointer::{
+    InjectSyntheticPointerInput, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_UP,
+    POINTER_FLAG_UPDATE, POINTER_FLAGS, POINTER_INFO, POINTER_PEN_INFO,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, IDOK, MB_DEFBUTTON2, MB_ICONQUESTION, MB_OKCANCEL, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW,
-    PostMessageW, WM_CLOSE,
+    ASFW_ANY, AllowSetForegroundWindow, FindWindowW, GWL_EXSTYLE, GetForegroundWindow, GetSystemMetrics,
+    GetWindowLongPtrW, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IDOK, IsIconic, MB_DEFBUTTON2,
+    MB_ICONQUESTION, MB_OKCANCEL, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW, PEN_MASK_PRESSURE, PT_PEN, PostMessageW,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
+    SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_EX_TOPMOST, WindowFromPoint,
 };
 use windows::core::{HSTRING, w};
 
 use super::{ASK_SECONDS, Opened};
+use crate::draw::Stroke;
 
 pub const NAME: &str = "windows";
 pub const STOP_HINT: &str = "Press Esc twice at any time to stop it.";
@@ -95,7 +107,53 @@ fn target(app: &str) -> Result<freefall_client_core::privacy::TargetBinding, Str
 }
 
 pub fn find(app: &str) -> Result<(), String> {
-    target(app).map(|_| ())
+    target(app).map(|_| ()).or_else(|e| minimized(app).map(|_| ()).ok_or(e))
+}
+
+/// The app's topmost minimized window.
+fn minimized(app: &str) -> Option<HWND> {
+    probe::windows().into_iter().find_map(|(h, w)| {
+        let h = HWND(h as *mut _);
+        // SAFETY: a plain question about a window handle.
+        let is = !w.on_screen && unsafe { IsIconic(h) }.as_bool();
+        let path = is.then(|| probe::image_path(w.owner.pid)).flatten()?;
+        (winlist::exe_matches(&path, app) && !is_password_manager(&path, "")).then_some(h)
+    })
+}
+
+/// Bring the app to the front, out of the taskbar if it is minimized there.
+pub fn show(app: &str) {
+    let top = || {
+        let owner = target(app).ok()?;
+        let windows = probe::windows();
+        let (h, _) = windows.iter().find(|(_, w)| w.on_screen && w.owner == owner)?;
+        Some(HWND(*h as *mut _))
+    };
+    let window = top().or_else(|| {
+        let h = minimized(app)?;
+        // SAFETY: a plain call with a window handle.
+        let _ = unsafe { ShowWindowAsync(h, SW_RESTORE) };
+        let until = Instant::now() + Duration::from_secs(2);
+        while top().is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // It is still opening up; a picture now would show it half way.
+        std::thread::sleep(Duration::from_millis(300));
+        top()
+    });
+    let Some(h) = window else { return };
+    // SAFETY: plain calls with a window handle.
+    if unsafe { GetForegroundWindow() != h && !SetForegroundWindow(h).as_bool() } {
+        // Windows did not let us give it the keyboard; it can still be seen.
+        drop(Above::new(h));
+    }
+}
+
+/// Let the AI's program bring an app to the front: only the program the user
+/// just used may, and that is the orb.
+pub fn let_others_show() {
+    // SAFETY: a plain call. Refused means `show` cannot give the keyboard.
+    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
 }
 
 /// What the app of a process is called.
@@ -111,7 +169,144 @@ pub fn open(app: &str) -> Result<Opened, String> {
         backends,
         target,
         monitor: Box::new(move || monitor.drain()),
+        pen: Box::new(move |strokes, go_on| draw(target, strokes, go_on)),
     })
+}
+
+/// Pixels between two reports of the pen, and the time between them.
+const PEN_STEP: f64 = 6.0;
+const PEN_PAUSE: Duration = Duration::from_millis(4);
+
+/// A pen of our own, so the user keeps the mouse. Dropping it lifts the pen.
+struct SyntheticPen(HSYNTHETICPOINTERDEVICE, (i64, i64));
+
+impl SyntheticPen {
+    fn new() -> Result<SyntheticPen, String> {
+        // SAFETY: no pointers are passed; Drop destroys the device.
+        let device = unsafe { CreateSyntheticPointerDevice(PT_PEN, 1, POINTER_FEEDBACK_NONE) };
+        Ok(SyntheticPen(device.map_err(|e| format!("no pen: {e}"))?, (0, 0)))
+    }
+
+    fn report(&mut self, at: (i64, i64), flags: POINTER_FLAGS) -> Result<(), String> {
+        self.1 = at;
+        // Pen places count from the corner of all monitors together, which is
+        // not 0 0 when one stands left of or above the main one.
+        // SAFETY: plain questions.
+        let (left, top) = unsafe { (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN)) };
+        let place = POINT {
+            x: at.0 as i32 - left,
+            y: at.1 as i32 - top,
+        };
+        let mut info = POINTER_TYPE_INFO {
+            r#type: PT_PEN,
+            ..Default::default()
+        };
+        info.Anonymous.penInfo = POINTER_PEN_INFO {
+            pointerInfo: POINTER_INFO {
+                pointerType: PT_PEN,
+                pointerFlags: flags,
+                ptPixelLocation: place,
+                ..Default::default()
+            },
+            penMask: PEN_MASK_PRESSURE,
+            pressure: 512,
+            ..Default::default()
+        };
+        // SAFETY: the device is open until Drop, and the call copies `info`.
+        unsafe { InjectSyntheticPointerInput(self.0, &[info]) }.map_err(|e| format!("the pen did not move: {e}"))
+    }
+}
+
+impl Drop for SyntheticPen {
+    fn drop(&mut self) {
+        let _ = self.report(self.1, POINTER_FLAG_UP);
+        // SAFETY: the device is ours and not used after this.
+        unsafe { DestroySyntheticPointerDevice(self.0) };
+    }
+}
+
+/// Keeps a window above the others until it is dropped.
+struct Above(HWND);
+
+impl Above {
+    /// None when the user already keeps it there, which has to stay so.
+    fn new(h: HWND) -> Option<Above> {
+        // SAFETY: a plain question about a window handle.
+        let style = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32;
+        let above = (style & WS_EX_TOPMOST.0 == 0).then_some(Above(h))?;
+        above.set(HWND_TOPMOST);
+        Some(above)
+    }
+
+    fn set(&self, place: HWND) {
+        // SAFETY: a plain call with a window handle; a window that is gone is an error we do not need.
+        let _ = unsafe {
+            SetWindowPos(
+                self.0,
+                Some(place),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+        };
+    }
+}
+
+impl Drop for Above {
+    fn drop(&mut self) {
+        self.set(HWND_NOTOPMOST);
+    }
+}
+
+/// A pen draws on whatever is at its place, so the app is put on top first,
+/// and every point has to be on it.
+fn draw(
+    target: TargetBinding,
+    strokes: &[Stroke],
+    go_on: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    let windows = probe::windows();
+    let (h, _) = (windows.iter().find(|(_, w)| w.on_screen && w.owner == target)).ok_or("the app has no window")?;
+    let _above = Above::new(HWND(*h as *mut _));
+    std::thread::sleep(Duration::from_millis(100));
+    let on_app = |&(x, y): &(i64, i64)| {
+        let mut pid = 0;
+        // SAFETY: `pid` outlives the call.
+        unsafe {
+            let at = WindowFromPoint(POINT {
+                x: x as i32,
+                y: y as i32,
+            });
+            GetWindowThreadProcessId(at, Some(&mut pid));
+        }
+        pid == target.pid
+    };
+    let mut pen = SyntheticPen::new()?;
+    let touching = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+    for stroke in strokes {
+        go_on()?;
+        if !stroke.iter().all(on_app) {
+            return Err("another window is in front of the place to draw on".into());
+        }
+        pen.report(stroke[0], touching | POINTER_FLAG_DOWN)?;
+        for pair in stroke.windows(2) {
+            let ((x, y), (to_x, to_y)) = (pair[0], pair[1]);
+            let (dx, dy) = ((to_x - x) as f64, (to_y - y) as f64);
+            let steps = (dx.hypot(dy) / PEN_STEP).ceil().max(1.0);
+            for i in 1..=steps as i64 {
+                let part = i as f64 / steps;
+                std::thread::sleep(PEN_PAUSE);
+                let at = (x + (dx * part).round() as i64, y + (dy * part).round() as i64);
+                pen.report(at, touching | POINTER_FLAG_UPDATE)?;
+            }
+            go_on()?;
+        }
+        pen.report(stroke[stroke.len() - 1], POINTER_FLAG_INRANGE | POINTER_FLAG_UP)?;
+        std::thread::sleep(PEN_PAUSE);
+    }
+    Ok(())
 }
 
 /// OK/Cancel, not Yes/No: a stray "y" typed as the box opens must not agree.

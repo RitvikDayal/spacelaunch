@@ -24,6 +24,8 @@ pub struct Config {
     pub always_ask: Vec<String>,
     pub never_apps: Vec<String>,
     pub mode: Consent,
+    /// Bring an app to the front when starting to use it.
+    pub front: bool,
     /// The folder it writes what it learned to.
     skills: Option<PathBuf>,
     /// The user's own notes, such as an Obsidian vault. Only read.
@@ -99,6 +101,7 @@ fn parse(text: &str) -> Result<Config, String> {
         "always_ask",
         "never_apps",
         "mode",
+        "front",
         "speech",
         "mic",
         "skills",
@@ -140,6 +143,10 @@ fn parse(text: &str) -> Result<Config, String> {
             _ => return Err("\"mode\" must be \"ask\", \"no-ask\" or \"dry-run\"".into()),
         },
     };
+    let front = match &v["front"] {
+        Value::Null => true,
+        f => f.as_bool().ok_or("\"front\" must be true or false")?,
+    };
     let speech = match &v["speech"] {
         Value::Null => None,
         s => match read_agent(s).map_err(|e| format!("\"speech\": {e}"))? {
@@ -174,6 +181,7 @@ fn parse(text: &str) -> Result<Config, String> {
         skills: folder("skills")?,
         notes: folder("notes")?,
         mode,
+        front,
         speech,
         mic,
         hotkey: (hotkey.into(), key),
@@ -479,6 +487,7 @@ mod tests {
     fn asking_is_the_default() {
         assert_eq!(parse("{}").unwrap().mode, Consent::Ask);
         assert_eq!(parse(r#"{"mode":"no-ask"}"#).unwrap().mode, Consent::NoAsk);
+        assert!(parse("{}").unwrap().front && !parse(r#"{"front":false}"#).unwrap().front);
     }
 
     #[test]
@@ -500,6 +509,7 @@ mod tests {
             r#"{"agents":{"a":{"run":["x"],"key":"sk-1"}}}"#,
             r#"{"default":5}"#,
             r#"{"mode":"yolo"}"#,
+            r#"{"front":"no"}"#,
             r#"{"mode":true}"#,
             r#"{"speech":{"run":["x"]}}"#,
             r#"{"speech":{"url":"http://x"}}"#,

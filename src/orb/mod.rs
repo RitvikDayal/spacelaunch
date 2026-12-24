@@ -334,6 +334,7 @@ impl Orb {
 
     /// False when it could not be handed over.
     fn submit(&mut self, request: &str) -> bool {
+        crate::platform::let_others_show();
         if self.busy() {
             return false;
         }

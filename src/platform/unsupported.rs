@@ -44,3 +44,7 @@ pub fn app_of(_: isize) -> Option<String> {
 pub fn title(_: &str) -> Option<String> {
     None
 }
+
+pub fn show(_: &str) {}
+
+pub fn let_others_show() {}

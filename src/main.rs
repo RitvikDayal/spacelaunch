@@ -48,7 +48,8 @@ fn main() {
         (false, true) => Consent::DryRun,
         (false, false) => settings.mode,
     };
-    let session = Session::new(settings.never_apps.clone(), consent, settings.memory());
+    let mut session = Session::new(settings.never_apps.clone(), consent, settings.memory());
+    session.front = settings.front;
     let answer = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] | ["--text"] => {
             or_fail(platform::init());
