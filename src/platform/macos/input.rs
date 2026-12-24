@@ -24,8 +24,21 @@ const TYPE_GAP: Duration = Duration::from_millis(3);
 const EVENT_GAP: Duration = Duration::from_millis(8);
 /// The steps of a drag, without which many apps see only a click.
 const DRAG_STEPS: i32 = 10;
-/// What macOS itself adds to arrows and function keys.
-const OF_THE_KEY: u64 = 0x0020_0000 | 0x0080_0000;
+
+/// What a real keyboard adds to arrows and function keys. A new event cannot say:
+/// it still carries this from the last arrow, and "fn+cmd+v" pastes nothing.
+fn of_the_key(code: u16) -> u64 {
+    const NUMPAD: u64 = 0x0020_0000;
+    const FN: u64 = 0x0080_0000;
+    match code {
+        123..=126 => NUMPAD | FN,
+        // Help, Home, Page Up, Delete forward, End, Page Down, then F1 to F20.
+        114..=117 | 119 | 121 => FN,
+        122 | 120 | 99 | 118 | 96 | 97 | 98 | 100 | 101 | 109 | 103 | 111 => FN,
+        105 | 107 | 113 | 106 | 64 | 79 | 80 | 90 => FN,
+        _ => 0,
+    }
+}
 
 /// Where events go.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,26 +59,48 @@ pub fn send(event: Option<CFRetained<CGEvent>>, to: To) -> Result<(), String> {
 }
 
 /// The window of this app at a place, the topmost one.
-fn window_at(pid: u32, x: f64, y: f64) -> Option<u32> {
+fn window_at(pid: u32, x: f64, y: f64) -> Option<sys::Window> {
     let own = |w: &sys::Window| w.pid == pid && sys::holds(w.rect, x, y);
-    sys::on_screen().into_iter().find(own).map(|w| w.id)
+    sys::on_screen().into_iter().find(own)
 }
 
 pub fn mouse(kind: CGEventType, (x, y): (f64, f64), button: CGMouseButton, clicks: i64, to: To) -> Result<(), String> {
     let e = CGEvent::new_mouse_event(None, kind, CGPoint::new(x, y), button);
     CGEvent::set_flags(e.as_deref(), CGEventFlags(0));
     CGEvent::set_integer_value_field(e.as_deref(), CGEventField::MouseEventClickState, clicks);
-    if let To::App(pid) = to {
-        // Without the window the app does not know which of its own is meant.
-        let id = i64::from(window_at(pid, x, y).ok_or("off_target_window")?);
-        for f in [
-            CGEventField::MouseEventWindowUnderMousePointer,
-            CGEventField::MouseEventWindowUnderMousePointerThatCanHandleThisEvent,
-        ] {
-            CGEvent::set_integer_value_field(e.as_deref(), f, id);
-        }
-    }
+    aim(e.as_deref(), (x, y), to)?;
     send(e, to)
+}
+
+/// Where AppKit looks for the window of an event. Without a name in the headers.
+const WINDOW: CGEventField = CGEventField(51);
+
+/// Sets the place of an event in its window. macOS has it, but no header names it.
+fn set_place() -> Option<unsafe extern "C" fn(&CGEvent, CGPoint)> {
+    // SAFETY: looks a name up; a missing one is null, which is None.
+    unsafe {
+        let f = libc::dlsym(libc::RTLD_DEFAULT, c"CGEventSetWindowLocation".as_ptr());
+        std::mem::transmute::<*mut libc::c_void, Option<unsafe extern "C" fn(&CGEvent, CGPoint)>>(f)
+    }
+}
+
+/// Without the window an app does not know which of its own is meant.
+fn aim(e: Option<&CGEvent>, (x, y): (f64, f64), to: To) -> Result<(), String> {
+    let To::App(pid) = to else { return Ok(()) };
+    let window = window_at(pid, x, y).ok_or("off_target_window")?;
+    for f in [
+        CGEventField::MouseEventWindowUnderMousePointer,
+        CGEventField::MouseEventWindowUnderMousePointerThatCanHandleThisEvent,
+    ] {
+        CGEvent::set_integer_value_field(e, f, window.id.into());
+    }
+    // With a window but without the place in it, all would land in its corner.
+    if let (Some(e), Some(place)) = (e, set_place()) {
+        CGEvent::set_integer_value_field(Some(e), WINDOW, window.id.into());
+        // SAFETY: the function takes a live event and a point.
+        unsafe { place(e, CGPoint::new(x - window.rect[0], y - window.rect[1])) };
+    }
+    Ok(())
 }
 
 fn kinds(b: Button) -> (CGMouseButton, CGEventType, CGEventType, CGEventType) {
@@ -104,6 +139,16 @@ fn key_event(key: &str, held: &[String]) -> Result<(u16, u64), String> {
     Ok((code, flags_for(held.iter().map(String::as_str)) | shift))
 }
 
+/// A scroll as a wheel sends it: some apps take a single long jump for a mistake.
+fn in_steps(x: i32, y: i32) -> Vec<(i32, i32)> {
+    const LONGEST: i32 = 120;
+    let n = (x.abs().max(y.abs()) + LONGEST - 1) / LONGEST;
+    let part = |all: i32, i: i32| (i64::from(all) * i64::from(i) / i64::from(n)) as i32;
+    (1..=n)
+        .map(|i| (part(x, i) - part(x, i - 1), part(y, i) - part(y, i - 1)))
+        .collect()
+}
+
 pub struct MacInput {
     pub scale: Rc<Cell<f64>>,
     held: Held,
@@ -127,8 +172,7 @@ impl MacInput {
     fn key(&self, key: &str, down: bool, to: To) -> Result<(), String> {
         let (code, flags) = key_event(key, self.held.keys())?;
         let e = CGEvent::new_keyboard_event(None, code, down);
-        let own = CGEvent::flags(e.as_deref()).0 & OF_THE_KEY;
-        CGEvent::set_flags(e.as_deref(), CGEventFlags(own | flags));
+        CGEvent::set_flags(e.as_deref(), CGEventFlags(of_the_key(code) | flags));
         send(e, to)
     }
 
@@ -194,10 +238,14 @@ impl MacInput {
             PlannedEvent::Scroll { dx, dy } => {
                 let points = |lines: i64| ((lines * SCROLL_PX_PER_LINE) as f64 / self.scale.get()).round() as i32;
                 let (x, y) = (points(*dx), points(*dy));
-                let e = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 2, y, x, 0);
-                CGEvent::set_location(e.as_deref(), CGPoint::new(self.at.0, self.at.1));
-                CGEvent::set_flags(e.as_deref(), CGEventFlags(0));
-                send(e, to)?;
+                for (x, y) in in_steps(x, y) {
+                    let e = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 2, y, x, 0);
+                    CGEvent::set_location(e.as_deref(), CGPoint::new(self.at.0, self.at.1));
+                    CGEvent::set_flags(e.as_deref(), CGEventFlags(0));
+                    aim(e.as_deref(), self.at, to)?;
+                    send(e, to)?;
+                    std::thread::sleep(EVENT_GAP);
+                }
             }
             PlannedEvent::KeyDown { key } => {
                 // A modifier is part of its own event.
@@ -285,6 +333,26 @@ mod tests {
         assert_eq!(key_event("+", &[]), Ok((24, 0x0002_0000)), "a plus is a shifted =");
         assert_eq!(key_event("enter", &[]), key_event("return", &[]));
         assert!(key_event("nope", &[]).is_err());
+    }
+
+    #[test]
+    fn only_arrows_and_function_keys_carry_fn() {
+        let of = |k| of_the_key(key_code(k).unwrap());
+        assert_eq!(
+            (of("down"), of("home"), of("f5")),
+            (0x00a0_0000, 0x0080_0000, 0x0080_0000)
+        );
+        for k in ["v", "return", "tab", "cmd", "escape", "space"] {
+            assert_eq!(of(k), 0, "{k}");
+        }
+    }
+
+    #[test]
+    fn a_long_scroll_goes_in_steps_and_all_of_it() {
+        let steps = in_steps(0, -1000);
+        assert!(steps.iter().all(|s| s.1.abs() <= 120) && steps.len() == 9);
+        assert_eq!(steps.iter().map(|s| s.1).sum::<i32>(), -1000);
+        assert_eq!((in_steps(0, 40), in_steps(0, 0)), (vec![(0, 40)], vec![]));
     }
 
     #[test]

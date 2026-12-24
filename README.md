@@ -40,7 +40,7 @@ Below, `PATH` is the full path of the program.
 | Windows 11 | Works; see "Tested" |
 | Linux, X11 | Works through controls only, no clicks by coordinates. Needs `zenity`. The orb opens and takes requests, but needs the AI for each of them |
 | Linux, Wayland | Not tested. Build with `--features wayland` |
-| macOS 14 or newer, Apple silicon | New. Its tests pass, but it has not been tried with many apps yet. Build the app with `cargo build --release && sh installer/macos.sh` |
+| macOS 14 or newer, Apple silicon | New. Tried on macOS 27 with Safari, Zen, Finder, TextEdit, Calculator and System Settings, and few others yet. Build the app with `cargo build --release && sh installer/macos.sh` |
 
 ## The orb
 
@@ -229,7 +229,7 @@ On one Windows 11 laptop with two monitors, unless it says otherwise.
 | 600 screenshots, then 30 shares | About 60 MB throughout, no growth (0.1) |
 | Linux X11 (Debian 12 container) | The orb opens and takes typed text; typing and pressing arrive in a GTK app (0.1) |
 
-Of the services in Settings only OpenAI was used with a real key. Behind the orb, a ChatGPT plan through Codex filled in a form, and OpenCode answered; Gemini, Grok, Cursor and Copilot were not tried. Not tested: macOS with everyday apps, Ollama, LM Studio, the other services, online speech, Wayland, and most everyday apps. Reports are welcome.
+Of the services in Settings only OpenAI was used with a real key. Behind the orb, a ChatGPT plan through Codex filled in a form, and OpenCode answered; Gemini, Grok, Cursor and Copilot were not tried. Not tested: other Mac apps and macOS before 27, Ollama, LM Studio, the other services, online speech, Wayland, and most everyday apps. Reports are welcome.
 
 ## Code
 

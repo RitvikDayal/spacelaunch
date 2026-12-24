@@ -273,6 +273,11 @@ fn overlap(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
     (w > 0.0 && h > 0.0).then_some([x, y, w, h])
 }
 
+/// Whether both start at the same corner and are as wide: pages differ in length.
+fn same_place(a: [f64; 4], b: [f64; 4]) -> bool {
+    (0..3).all(|i| (a[i] - b[i]).abs() <= 2.0)
+}
+
 /// Whether its middle was scrolled out at the top or a side. What is further
 /// down stays: the list tells of it.
 fn is_scrolled_out([x, y, w, h]: [f64; 4], clip: [f64; 4]) -> bool {
@@ -381,6 +386,26 @@ fn is_password(el: &AXUIElement) -> bool {
 }
 
 impl Reader<'_> {
+    /// Zen lists the pages of tabs that are not shown too, each at the place of the one that is.
+    fn is_other_tab(&self, page: &Element, on: [f64; 4]) -> bool {
+        let middle = (on[0] + on[2] / 2.0, on[1] + on[3] / 2.0);
+        let mut at = element_at(&app(self.target.pid), middle);
+        let mut shown = None;
+        for _ in 0..DEEPEST {
+            let Some(e) = at else { break };
+            at = get::<AXUIElement>(&e, "AXParent");
+            // The outermost page: a frame in it is one as well.
+            if get::<CFString>(&e, "AXRole").is_some_and(|r| r.to_string() == "AXWebArea") {
+                shown = Some(e);
+            }
+        }
+        let Some(shown) = shown.filter(|s| s != page) else {
+            return false;
+        };
+        let rect = Answers::of(&shown, self.asked).and_then(|a| a.rect());
+        rect.is_some_and(|r| overlap(r, self.region).is_some_and(|r| same_place(r, on)))
+    }
+
     fn read(&mut self, el: Element, around: Around) -> Option<AxNode> {
         if self.found.len() >= MOST || around.depth > DEEPEST || Instant::now() > self.until {
             self.missed = true;
@@ -412,6 +437,9 @@ impl Reader<'_> {
         if own == "AXWebArea" {
             // As long as all of the page; its middle can be far below the window.
             on = on.and_then(|r| overlap(r, self.region)).or(on);
+        }
+        if own == "AXWebArea" && !around.web && on.is_some_and(|r| self.is_other_tab(&el, r)) {
+            return None;
         }
         if !in_menu_bar && on.is_some_and(|r| is_far(r, self.region)) {
             return None;
@@ -768,6 +796,8 @@ mod tests {
             Some([100.0, 100.0, 50.0, 300.0])
         );
         assert_eq!(overlap([0.0, 0.0, 50.0, 50.0], column), None);
+        assert!(same_place(column, [101.0, 100.0, 200.0, 90.0]));
+        assert!(!same_place(column, [100.0, 100.0, 150.0, 300.0]));
     }
 
     #[test]

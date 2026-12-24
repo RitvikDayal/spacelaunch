@@ -1,7 +1,7 @@
 //! Draws strokes given in points of the screen.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use freefall_client_core::privacy::TargetBinding;
 use objc2_core_foundation::CGPoint;
@@ -14,6 +14,9 @@ use crate::draw::Stroke;
 /// Points between two reports of the pen, and the time between them.
 const STEP: f64 = 6.0;
 const PAUSE: Duration = Duration::from_millis(4);
+const LAG: Duration = Duration::from_millis(150);
+/// Points between two looks at what lies over the canvas; each asks another program.
+const LOOK: f64 = 20.0;
 
 pub fn pointer() -> (f64, f64) {
     let p = CGEvent::location(CGEvent::new(None).as_deref());
@@ -23,6 +26,18 @@ pub fn pointer() -> (f64, f64) {
 /// Further off, the user must have moved the mouse.
 fn is_near(a: (f64, f64), b: (f64, f64)) -> bool {
     (a.0 - b.0).abs().max((a.1 - b.1).abs()) <= 4.0
+}
+
+/// The points of a stroke that are not close to the one before.
+fn apart(stroke: &Stroke) -> Stroke {
+    let mut out: Stroke = Vec::new();
+    for &(x, y) in stroke {
+        let far = |&(a, b): &(i64, i64)| ((x - a) as f64).hypot((y - b) as f64) >= LOOK;
+        if out.last().is_none_or(far) {
+            out.push((x, y));
+        }
+    }
+    out
 }
 
 /// What draws: a mouse only the app sees, or the user's own, which is theirs
@@ -46,8 +61,12 @@ impl Mouse {
         input::mouse(kind, at, CGMouseButton::Left, 1, self.to)?;
         self.at = Some(at);
         self.down = kind != CGEventType::LeftMouseUp;
-        // It has to be there before the next look at where it is.
         std::thread::sleep(PAUSE);
+        // The real pointer can lag behind, which would look as if the user had moved it.
+        let until = Instant::now() + LAG;
+        while is_real && !is_near(at, pointer()) && Instant::now() < until {
+            std::thread::sleep(PAUSE);
+        }
         Ok(())
     }
 }
@@ -91,7 +110,7 @@ pub fn draw(
         }
         // The Dock and banners are in windows as large as the screen, so the list cannot tell.
         let of_macos = |&(x, y): &(i64, i64)| ax::pid_at((x as f64, y as f64)).is_some_and(sys::is_overlay);
-        if real && stroke.iter().any(of_macos) {
+        if real && apart(stroke).iter().any(of_macos) {
             return Err("the Dock, the menu bar or a notification is in front of the place to draw on".into());
         }
         pen.go(stroke[0], CGEventType::LeftMouseDown)?;
@@ -119,4 +138,16 @@ pub fn draw(
         CGWarpMouseCursorPosition(CGPoint::new(home.0, home.1));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_curve_is_looked_at_in_steps() {
+        let line: Stroke = (0..=100).map(|x| (x, 0)).collect();
+        assert_eq!(apart(&line), [(0, 0), (20, 0), (40, 0), (60, 0), (80, 0), (100, 0)]);
+        assert_eq!(apart(&vec![(5, 5)]), [(5, 5)]);
+    }
 }
