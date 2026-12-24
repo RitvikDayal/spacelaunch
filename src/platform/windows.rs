@@ -28,18 +28,19 @@ use windows::Win32::UI::Input::Pointer::{
     POINTER_FLAG_UPDATE, POINTER_FLAGS, POINTER_INFO, POINTER_PEN_INFO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, FindWindowW, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
-    GetWindowLongPtrW, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IDOK, IsIconic, MB_DEFBUTTON2,
-    MB_ICONQUESTION, MB_OKCANCEL, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW, PEN_MASK_PRESSURE, PT_PEN, PostMessageW,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_EX_TOPMOST,
-    WindowFromPoint,
+    ASFW_ANY, AllowSetForegroundWindow, FindWindowW, GWL_EXSTYLE, GetClassNameW, GetCursorPos, GetForegroundWindow,
+    GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST,
+    IDOK, IsIconic, MB_DEFBUTTON2, MB_ICONQUESTION, MB_OKCANCEL, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW,
+    PEN_MASK_PRESSURE, PT_PEN, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursorPos, SetForegroundWindow,
+    SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_EX_TOPMOST, WindowFromPoint,
 };
 use windows::core::{HSTRING, w};
 
 use super::settings_pages::{PAGES, START};
 use super::{ASK_SECONDS, Opened};
 use crate::draw::Stroke;
+use crate::hand::BROWSERS;
 
 pub const NAME: &str = "windows";
 pub const STOP_HINT: &str = "Press Esc twice at any time to stop it.";
@@ -76,7 +77,8 @@ impl Family {
 
 fn short_name(path: &str) -> String {
     let file = path.rsplit('\\').next().unwrap_or(path);
-    file.strip_suffix(".exe").unwrap_or(file).to_string()
+    let bare = file.strip_suffix(".exe").or_else(|| file.strip_suffix(".EXE"));
+    bare.unwrap_or(file).to_string()
 }
 
 /// The app a window belongs to, by the name `apps` gives it.
@@ -85,6 +87,27 @@ pub fn app_of(window: isize) -> Option<String> {
     let (_, w) = windows.iter().find(|(h, _)| *h == window)?;
     let path = probe::image_path(w.owner.pid)?;
     (!is_password_manager(&path, "")).then(|| short_name(&path))
+}
+
+fn has_title(h: isize) -> bool {
+    // SAFETY: a plain question about a window handle.
+    unsafe { GetWindowTextLengthW(HWND(h as *mut _)) > 0 }
+}
+
+/// Whether one of Office's own dialogs, such as Excel's "Go To", has the
+/// keyboard. No program can read what is in them.
+pub fn is_unreadable() -> bool {
+    let mut name = [0u16; 32];
+    // SAFETY: the buffer is ours and outlives the call.
+    let n = unsafe { GetClassNameW(GetForegroundWindow(), &mut name) };
+    String::from_utf16_lossy(&name[..n.max(0) as usize]).starts_with("bosa_sdm")
+}
+
+/// Whether the user is in this app right now.
+pub fn is_front(app: &str) -> bool {
+    // SAFETY: only asks which window is in front.
+    let front = unsafe { GetForegroundWindow() };
+    app_of(front.0 as isize).is_some_and(|a| a.eq_ignore_ascii_case(app))
 }
 
 /// The title of the app's topmost window. For the user's eyes only: it can hold private text.
@@ -134,7 +157,9 @@ pub fn show(app: &str) {
     let top = || {
         let owner = target(app).ok()?;
         let windows = probe::windows();
-        let (h, _) = windows.iter().find(|(_, w)| w.on_screen && w.owner == owner)?;
+        let mut own = windows.iter().filter(|(_, w)| w.on_screen && w.owner == owner);
+        // A tooltip or "press F11 to exit" lies on top, has no title, and swallows keys.
+        let (h, _) = own.clone().find(|(h, _)| has_title(*h)).or_else(|| own.next())?;
         Some(HWND(*h as *mut _))
     };
     let window = top().or_else(|| {
@@ -537,6 +562,20 @@ pub fn installed() -> Result<Vec<(String, String)>, String> {
     Ok(text.lines().filter_map(app).chain(PAGES.iter().map(page)).collect())
 }
 
+/// Open an address or a folder, a page in this browser when it is one.
+pub fn visit(address: &str, app: Option<&str>) -> Result<(), String> {
+    let browser = app.filter(|a| address.starts_with("https:") && BROWSERS.contains(&a.to_lowercase().as_str()));
+    let path = browser.and_then(|a| probe::image_path(target(a).ok()?.pid));
+    Command::new(path.map_or_else(|| windows_dir().join("explorer.exe"), Into::into))
+        .arg(address)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 /// Start an app by an id that `installed` gave.
 pub fn launch(id: &str) -> Result<(), String> {
     let address = match id.starts_with(START) {
@@ -550,4 +589,20 @@ pub fn launch(id: &str) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_app_has_one_name_however_its_file_is_written() {
+        for (path, name) in [
+            (r"C:\Office16\EXCEL.EXE", "EXCEL"),
+            (r"C:\Edge\msedge.exe", "msedge"),
+            ("tool", "tool"),
+        ] {
+            assert_eq!(short_name(path), name);
+        }
+    }
 }

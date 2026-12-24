@@ -36,6 +36,9 @@ pub fn installed() -> Result<Vec<(String, String)>, String> {
 pub fn launch(_: &str) -> Result<(), String> {
     installed().map(|_| ())
 }
+pub fn visit(_: &str, _: Option<&str>) -> Result<(), String> {
+    Err(WHY.into())
+}
 
 /// shortcut: Windows only; without it the AI asks which app is meant.
 pub fn app_of(_: isize) -> Option<String> {
@@ -46,6 +49,12 @@ pub fn title(_: &str) -> Option<String> {
 }
 
 pub fn show(_: &str) {}
+pub fn is_front(_: &str) -> bool {
+    false
+}
+pub fn is_unreadable() -> bool {
+    false
+}
 
 pub fn let_others_show() {}
 

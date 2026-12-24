@@ -12,8 +12,10 @@ use serde_json::{Value, json};
 use crate::agent::said_in;
 use crate::hand::{MAX_LINES, SAID_NO, STOPPED, Shown, needs_no_look};
 use crate::link;
-use crate::mcp::{Session, is_installed, open_exactly};
+use crate::mcp::{Session, is_installed, open_exactly, visit};
 use crate::platform;
+use crate::sites::{self, Place};
+use crate::skills::{ABOUT, READY};
 
 /// "again" means the last scroll for this long.
 const AGAIN: Duration = Duration::from_secs(15);
@@ -31,6 +33,8 @@ pub enum Plan {
     /// The first of these names that exactly one control has.
     Press(Vec<String>),
     Open(String),
+    /// A search on a site.
+    Visit(Place),
     Lines(Vec<String>),
     /// These words, where the cursor is.
     Type(String),
@@ -151,6 +155,9 @@ pub fn plan(request: &str, learned: &str) -> Option<Plan> {
     if let Some(c) = AGAIN_MORE.captures(&said) {
         return Some(Plan::Again(if c.get(1).is_some() { 0.5 } else { 1.0 }));
     }
+    if let Some(place) = sites::asked(&said) {
+        return Some(Plan::Visit(place));
+    }
     // What was learned about this app knows better than the general rules.
     if let Some(lines) = task(&said, learned) {
         return Some(Plan::Lines(lines));
@@ -174,14 +181,23 @@ pub fn plan(request: &str, learned: &str) -> Option<Plan> {
     let name = OPEN.captures(&said)?[1].to_string();
     // "Date and time settings" is one name.
     let is_page = |n: &str| n.to_lowercase().ends_with(" settings") && is_installed(n);
-    (short(&name) && (!MORE_THAN_A_NAME.is_match(&name) || is_page(&name))).then_some(Plan::Open(name))
+    (short(&name) && (!MORE_THAN_A_NAME.is_match(&name) || is_page(&name) || sites::find(&name).is_some()))
+        .then_some(Plan::Open(name))
 }
 
 /// The lines of the one learned task this asks for, when it is only lines.
+/// What the user or an AI wrote comes before what came with the program.
 fn task(said: &str, learned: &str) -> Option<Vec<String>> {
-    let mut found = tasks(said, learned);
-    let (_, one) = found.next()?;
-    found.all(|(_, other)| other == one).then_some(one)
+    let ours = learned.find(READY).unwrap_or(learned.len());
+    let own = learned[..ours]
+        .rfind(ABOUT)
+        .filter(|_| ours < learned.len())
+        .unwrap_or(ours);
+    let (own, ready) = learned.split_at(own);
+    let found = |notes| tasks(said, notes).map(|(_, lines)| lines).collect::<Vec<_>>();
+    let mut files = std::iter::once(own).chain(ready.split(ABOUT)).map(found);
+    let ways = files.find(|f| !f.is_empty())?;
+    ways.iter().all(|w| *w == ways[0]).then(|| ways[0].clone())
 }
 
 /// The name of a learned task this asks for.
@@ -193,9 +209,19 @@ fn tasks<'a>(said: &'a str, learned: &'a str) -> impl Iterator<Item = (&'a str, 
     learned.split("\n## ").skip(1).filter_map(|section| {
         let (heading, steps) = section.split_once('\n')?;
         // The next app's notes can follow the last section.
-        let steps = steps.split("\nWhat you learned before about ").next()?;
+        let steps = steps.split(ABOUT).next()?;
         Some((heading.trim(), lines_for(said, heading.trim(), steps)?))
     })
+}
+
+/// The words that count: "close this tab" is "close the tab".
+fn bare(s: &str) -> String {
+    let small = |w: &&str| !["a", "an", "the", "this", "my"].contains(w);
+    s.to_lowercase()
+        .split_whitespace()
+        .filter(small)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The lines of a task with the words of this request, when it asks for that task.
@@ -216,15 +242,19 @@ pub fn lines_for(said: &str, heading: &str, steps: &str) -> Option<Vec<String>> 
     blanks.dedup();
     let blank = match blanks[..] {
         [] => {
-            let same = said.eq_ignore_ascii_case(heading);
+            // "new tab / open a new tab": other ways to ask for the same.
+            let same = heading.split(" / ").any(|h| bare(h) == bare(said));
             return same.then(|| lines.iter().map(|l| l.to_string()).collect());
         }
         [one] => one,
         _ => return None,
     };
     let verb = |s: &str| SEARCH.replace(s, "search for").to_lowercase();
-    let start = verb(&TASK.captures(heading)?[1]) + " ";
     let said = SEARCH.replace(said, "search for");
+    let starts = heading
+        .split(" / ")
+        .filter_map(|h| Some(verb(&TASK.captures(h)?[1]) + " "));
+    let start = starts.into_iter().find(|s| said.to_lowercase().starts_with(s))?;
     let words = said
         .get(start.len()..)
         .filter(|_| said.to_lowercase().starts_with(&start))?
@@ -268,10 +298,11 @@ impl Runner {
                 return self.act(app, &[line], format!("Pressed {name}."));
             }
             Plan::Open(name) => {
-                // "open settings" can also mean the button in this app.
                 if !is_installed(&name) {
-                    return Err(String::new());
+                    let place = sites::find(&name).ok_or("")?;
+                    return visit(&mut self.session, &place, Some(app));
                 }
+                // "open settings" can also mean the button in this app.
                 match self.on_screen(app, std::slice::from_ref(&name), |n| n > 0, Duration::ZERO) {
                     Ok(Some(_)) => return Err(String::new()),
                     Err(e) if e.contains(STOPPED) => return Err(e),
@@ -280,6 +311,7 @@ impl Runner {
                 }
                 return open_exactly(&mut self.session, &name);
             }
+            Plan::Visit(place) => return visit(&mut self.session, &place, Some(app)),
             Plan::Lines(lines) => return self.act(app, &lines, "Done.".into()),
             Plan::Type(words) => return self.act(app, &[format!("type {}", json!(words))], "Typed it.".into()),
             Plan::Undo(typed) => {
@@ -504,7 +536,6 @@ mod tests {
         for said in [
             "search for Panchayat and play it",
             "search for it",
-            "search for Panchayat on Netflix",
             "search",
             "search again",
             "look at the reviews",

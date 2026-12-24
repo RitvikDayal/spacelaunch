@@ -11,6 +11,7 @@ use crate::config::{self, Agent};
 use crate::hand::{Consent, Hand, Look, MAX_LINES, Shown, has_fixed_place};
 use crate::link::{self, State};
 use crate::platform;
+use crate::sites::{self, Place};
 use crate::skills::{Memory, is_about};
 
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -30,7 +31,7 @@ pub fn tools() -> Value {
     );
     json!([
         { "name": "apps", "description": "List the apps with a visible window, by name.", "inputSchema": none },
-        { "name": "open", "description": "Ask the user to start an installed app by its Start menu name, and see what `apps` calls it. On Windows it also opens a page of Settings at once: \"Bluetooth settings\", \"Display settings\", \"Sound settings\", \"Default apps settings\" and so on; those are in the app SystemSettings.",
+        { "name": "open", "description": "Ask the user to start an installed app by its Start menu name, and see what `apps` calls it. On Windows it also opens a page of Settings at once: \"Bluetooth settings\", \"Display settings\", \"Sound settings\", \"Default apps settings\" and so on; those are in the app SystemSettings. A website too, by name (\"YouTube\") or as a search (\"search YouTube for lo-fi\"), without any clicking.",
           "inputSchema": { "type": "object", "properties": { "app": { "type": "string" } }, "required": ["app"] } },
         { "name": "attach", "description": "Ask the user to share one app, then return its screenshot and controls.",
           "inputSchema": { "type": "object", "properties": { "app": { "type": "string" } }, "required": ["app"] } },
@@ -329,8 +330,23 @@ pub fn open_exactly(s: &mut Session, name: &str) -> Result<String, String> {
     })
 }
 
+/// Open a site or a folder; a page in this app when it is a browser.
+pub fn visit(s: &mut Session, place: &Place, app: Option<&str>) -> Result<String, String> {
+    may_open(s, &place.name)?;
+    if s.is_dry() {
+        return Ok(format!("DRY RUN: would open {:?}", place.name));
+    }
+    platform::visit(&place.address, app)?;
+    Ok(format!("Opening {}.", place.name))
+}
+
 /// Start an installed app, once the settings and the user agree.
 fn start_app(s: &mut Session, name: &str, id: &str) -> Result<(), String> {
+    may_open(s, name)?;
+    if s.is_dry() { Ok(()) } else { platform::launch(id) }
+}
+
+fn may_open(s: &mut Session, name: &str) -> Result<(), String> {
     ruled_out(&s.never, &[name.into()])?;
     if s.is_dry() {
         return Ok(());
@@ -339,7 +355,7 @@ fn start_app(s: &mut Session, name: &str, id: &str) -> Result<(), String> {
         ask(s, &format!("open {name}"), &format!("Open {name:?}?"))?;
     }
     link::tell(State::Thinking, &format!("Opening {name}"), None);
-    platform::launch(id)
+    Ok(())
 }
 
 /// `run` does the lines; it is told whether the model has seen the app.
@@ -409,6 +425,19 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
         "open" => {
             let wanted = args["app"].as_str().map(str::trim).filter(|a| !a.is_empty());
             let wanted = wanted.ok_or("app must be a name")?;
+            if let Some(place) = sites::known(wanted).filter(|_| !is_installed(wanted)) {
+                let front = s.hand.as_ref().map(|h| h.app().to_string());
+                let mut done = visit(s, &place, front.as_deref())?;
+                if !s.is_dry() {
+                    link::did(&place.name, &["open".into()]);
+                    std::thread::sleep(Duration::from_millis(1500));
+                    done += &format!(
+                        " It is in the browser. Open apps now:\n{}",
+                        platform::apps()?.join("\n")
+                    );
+                }
+                return Ok(vec![text(done)]);
+            }
             let known = platform::installed_once().clone()?;
             // It can have been installed since the list was made.
             let (name, id) = pick_app(known, wanted).or_else(|_| pick_app(platform::installed()?, wanted))?;

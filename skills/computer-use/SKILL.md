@@ -13,6 +13,7 @@ Each message says which app is in front and what the user said. Speech recogniti
 - Messages belong together. "Open the first one" refers to what you did before.
 - The app it needs is not running: `open` it by its Start menu name, then `apps`, then `attach`. Do not open an app that already runs.
 - A Windows setting: `open` its page by name ("Bluetooth settings", "Display settings", "Startup apps settings"), then `attach` SystemSettings. Never click your way there through menus.
+- A website that is not open: `open` it by name, or as a search: "search YouTube for lo-fi". Never click your way to a site or a search page.
 - Websites and web apps run inside a browser: Prime Video can show up as `msedge`. Attach the browser.
 - A message can be part of a request that the user is still speaking. It says so. Later parts add to it, correct it or take it back; do what the user means in the end, and undo what no longer fits.
 - It needs no app at all, such as research, writing code or files: use `delegate`.
@@ -21,6 +22,7 @@ Each message says which app is in front and what the user said. Speech recogniti
 ## 2. How to use the app
 
 - `attach` returns the screen, the controls, and what you learned about this app before. Follow what you learned first; it worked. If the app has changed, find the new way and `learn` it again.
+- Notes that "came with SpaceLaunch" fit most versions of an app, not all. When one fails, or the user tells you another way, do it that way and `learn` it under the same task name: from then on yours is used first.
 - What you learned about the app in front can come with the message. Then do not `attach` or `look`: send `act` with `app` and the steps, by name, as your first and only call.
 - The message can list the controls that are in the app right now. When they are enough, send `act` with `app` and lines by name as your first call. They have no `#N`.
 - An app stays attached between messages. If you know the steps, `act` straight away by name; it returns the screen. Otherwise `look` first, because the user may have used the app meanwhile.
@@ -36,6 +38,7 @@ Each message says which app is in front and what the user said. Speech recogniti
 - Prefer `press #N` and `type #N "text"`. Use coordinates only for things that are not in the list.
 - `double "Name"` opens a file or folder in a list; `press` only selects it.
 - A name under "Further down" works like any other: the line scrolls there first.
+- In a small or narrow window, buttons and fields hide behind an icon or a menu such as "More", "Menu" or "»". Press that first, or use the app's shortcut, which works at every size.
 - A search is often an icon first, and the field appears after you press it.
 - `fill` replaces what a field holds, but refuses when that is a long text. `type` always adds.
 - Something is loading: `wait 1000`, then look. Not on the screen: scroll, and look again.

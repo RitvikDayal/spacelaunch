@@ -17,8 +17,8 @@ mod os;
 mod settings_pages;
 
 pub use os::{
-    Family, NAME, STOP_HINT, app_of, apps, ask, find, init, installed, launch, let_others_show, names, open, raise,
-    show, title,
+    Family, NAME, STOP_HINT, app_of, apps, ask, find, init, installed, is_front, is_unreadable, launch,
+    let_others_show, names, open, raise, show, title, visit,
 };
 
 /// No answer is a no. Codex drops a tool call after 60 seconds, and a late
