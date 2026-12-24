@@ -1447,15 +1447,21 @@ impl Orb {
             let way = i.pointer.press_origin().zip(i.pointer.latest_pos());
             way.map_or(0.0, |(a, b)| a.distance(b))
         });
+        // Only what this press started ends with a drag, not what is said by shortcut.
+        let listens = self.talk.on && !self.by_key;
         match (self.pressed, down) {
             (None, true) if ui.input(|i| i.pointer.primary_pressed()) => self.pressed = Some(Instant::now()),
-            (Some(t), true) if is_drag(moved, t.elapsed(), self.talk.on) && desk::button_down() => {
+            (Some(t), true) if is_drag(moved, t.elapsed(), listens) && desk::button_down() => {
                 self.pressed = None;
-                if self.talk.stop() {
+                if listens {
+                    self.talk.stop();
                     self.voice.cancel();
                     if self.questions.is_empty() {
                         self.show(if self.working() { State::Thinking } else { State::Idle }, "");
                     }
+                }
+                if self.flipped && t.elapsed() < Duration::from_secs(1) {
+                    self.flip_hands_free();
                 }
                 self.grab(ui.ctx());
             }
