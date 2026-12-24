@@ -357,11 +357,11 @@ fn work(
     let mut last = (Value::Null, 0);
     let (mut why, mut failed) = (None::<String>, 0);
     let mut acted = false;
-    let mut lessons = 0;
+    let mut unsaved = 0;
     for _ in 0..MAX_STEPS {
         let mut reply = chat(&json!(messages))?;
         let mut results = Vec::new();
-        let mut only_learned = true;
+        let (mut only_learned, mut only_lessons) = (true, true);
         while let Some(name) = reply.call(results.len())? {
             let i = results.len();
             // Whether it is the same call a third time shows only at its end.
@@ -372,7 +372,6 @@ fn work(
             };
             let args = reply.whole_arguments(i)?.unwrap_or_default();
             eprintln!("> {name} {args}");
-            lessons += usize::from(name == "learn");
             let this = json!([name, args]);
             last = if last.0 == this { (this, last.1 + 1) } else { (this, 1) };
             results.push(match written {
@@ -385,7 +384,7 @@ fn work(
                     "you already did exactly this twice. Do something else, or tell the user what is in the way".into(),
                 ),
                 // The user waits for the answer while it rewords what it learned.
-                Ok(Written::Whole(_)) if name == "learn" && lessons > 2 => {
+                Ok(Written::Whole(_)) if name == "learn" && unsaved > 1 => {
                     Err("enough tries to save this. Answer the user".into())
                 }
                 Ok(Written::Whole(args)) => tool(Use::Tool(&name, &args)),
@@ -393,10 +392,12 @@ fn work(
             });
             if let Some(result) = results.last() {
                 acted |= name == "act" && result.is_ok();
+                only_lessons &= name == "learn";
                 only_learned &= name == "learn" && result.is_ok();
                 let repeated = last.1 > 2;
-                // Not saved is not a failed task: what was asked is done.
-                match failure(result).filter(|_| name != "learn") {
+                match failure(result) {
+                    // It says nothing about the task itself.
+                    _ if name == "learn" => unsaved += usize::from(result.is_err()),
                     Some(e) if !repeated => (why, failed) = (Some(e), failed + 1),
                     Some(_) => failed += 1,
                     None => (why, failed) = (None, 0),
@@ -431,10 +432,11 @@ fn work(
                 { "type": "text", "text": now(messages, acted) },
                 { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{data}") } } ] }));
         }
-        if lessons > MAX_FAILED {
-            let said = "As far as I can tell it is done, but I could not save the steps for next time.";
+        if only_lessons && (unsaved > 1 && !said.is_empty() || unsaved > MAX_FAILED) {
+            let sorry = "I could not save the steps for next time. Please check that what you asked for is done.";
+            let said = if said.is_empty() { sorry.into() } else { said };
             messages.push(json!({ "role": "assistant", "content": said }));
-            return Ok(said.into());
+            return Ok(said);
         }
         if failed >= MAX_FAILED {
             let why = why.map_or(String::new(), |w| format!(": {w}"));
@@ -774,6 +776,64 @@ mod tests {
         assert_eq!(ask(4).unwrap(), "It is 408.");
         assert!(ask(usize::MAX).unwrap().contains("could not save"));
         assert_eq!(tried, 4, "twice for each request");
+
+        // What it says beside them is its answer, and lessons that are saved have no limit.
+        let call = |i: usize, name: &str| json!({ "id": i.to_string(), "function": { "name": name, "arguments": json!({ "n": i }).to_string() } });
+        let told = |said: &str, calls: Vec<Value>| says(json!({ "content": said, "tool_calls": calls }));
+        let user = || vec![json!({ "role": "user", "content": "x" })];
+        let mut n = 0;
+        let answer = run(
+            &mut user(),
+            false,
+            |_| {
+                n += 1;
+                told("It is 408.", vec![call(n, "learn")])
+            },
+            |_| Err("not saved".into()),
+        );
+        assert_eq!((answer.unwrap().as_str(), n), ("It is 408.", 2));
+        let mut saved = 0;
+        let answer = run(
+            &mut user(),
+            false,
+            |_| told("Done.", (1..=6).map(|i| call(i, "learn")).collect()),
+            |_| {
+                saved += 1;
+                Ok(vec![])
+            },
+        );
+        assert_eq!((answer.unwrap().as_str(), saved), ("Done.", 6));
+        // Words beside a step are not the answer yet.
+        let mut turns = vec![
+            told("It plays.", vec![]),
+            told("Now play.", vec![call(3, "look")]),
+            told("", vec![call(1, "learn"), call(2, "learn")]),
+        ];
+        let answer = run(
+            &mut user(),
+            false,
+            |_| turns.pop().unwrap(),
+            |what| match what {
+                Use::Tool("learn", _) => Err("not saved".into()),
+                _ => Ok(vec![]),
+            },
+        );
+        assert_eq!(answer.unwrap(), "It plays.");
+        // Steps that fail are still a failure with a lesson after each.
+        let mut n = 0;
+        let answer = run(
+            &mut user(),
+            false,
+            |_| {
+                n += 1;
+                told("", vec![call(2 * n, "look"), call(2 * n + 1, "learn")])
+            },
+            |what| match what {
+                Use::Tool("learn", _) => Ok(vec![]),
+                _ => Err("no such control".into()),
+            },
+        );
+        assert!(answer.unwrap().contains("How do you do this?"));
     }
 
     #[test]
