@@ -169,6 +169,8 @@ pub fn chat<'a>(
     let (name, think) = (model.name.clone(), model.think);
     // Some models only take tools when told not to reason, others do not know the word.
     let mut no_effort = false;
+    // Some want a word on their thinking in every answer, also where they gave none.
+    let mut wants_thoughts = false;
     Ok(move |messages: &Value| {
         let mut messages = std::borrow::Cow::Borrowed(messages);
         let functions: Vec<Value> = tools()
@@ -195,6 +197,12 @@ pub fn chat<'a>(
                 body["messages"] = messages.clone().into_owned();
                 if no_effort {
                     body["reasoning_effort"] = json!("none");
+                }
+                let sent = body["messages"].as_array_mut().filter(|_| wants_thoughts);
+                for m in sent.into_iter().flatten().filter(|m| m["role"] == "assistant") {
+                    if m["reasoning_content"].is_null() {
+                        m["reasoning_content"] = json!("");
+                    }
                 }
             }
             let send = || {
@@ -242,6 +250,10 @@ pub fn chat<'a>(
                     && (text.contains("reasoning_effort") || text.contains("reasoning.effort"))
                 {
                     no_effort = true;
+                    continue;
+                }
+                if status == 400 && !wants_thoughts && text.contains("reasoning_content") {
+                    wants_thoughts = true;
                     continue;
                 }
                 let about_pictures = text.contains("image") || text.contains("vision") || text.contains("multimodal");
@@ -345,6 +357,7 @@ fn work(
     let mut last = (Value::Null, 0);
     let (mut why, mut failed) = (None::<String>, 0);
     let mut acted = false;
+    let mut lessons = 0;
     for _ in 0..MAX_STEPS {
         let mut reply = chat(&json!(messages))?;
         let mut results = Vec::new();
@@ -359,6 +372,7 @@ fn work(
             };
             let args = reply.whole_arguments(i)?.unwrap_or_default();
             eprintln!("> {name} {args}");
+            lessons += usize::from(name == "learn");
             let this = json!([name, args]);
             last = if last.0 == this { (this, last.1 + 1) } else { (this, 1) };
             results.push(match written {
@@ -370,6 +384,10 @@ fn work(
                 Ok(Written::Whole(_)) if last.1 > 2 => Err(
                     "you already did exactly this twice. Do something else, or tell the user what is in the way".into(),
                 ),
+                // The user waits for the answer while it rewords what it learned.
+                Ok(Written::Whole(_)) if name == "learn" && lessons > 2 => {
+                    Err("enough tries to save this. Answer the user".into())
+                }
                 Ok(Written::Whole(args)) => tool(Use::Tool(&name, &args)),
                 Err(e) => Err(e),
             });
@@ -377,7 +395,8 @@ fn work(
                 acted |= name == "act" && result.is_ok();
                 only_learned &= name == "learn" && result.is_ok();
                 let repeated = last.1 > 2;
-                match failure(result) {
+                // Not saved is not a failed task: what was asked is done.
+                match failure(result).filter(|_| name != "learn") {
                     Some(e) if !repeated => (why, failed) = (Some(e), failed + 1),
                     Some(_) => failed += 1,
                     None => (why, failed) = (None, 0),
@@ -570,10 +589,12 @@ mod tests {
             let refused = r#"{"error":{"message":"tools conflict with the default 'reasoning_effort'"}}"#;
             let fine = r#"{"choices":[{"message":{"content":"hi"}}]}"#;
             let blind = r#"{"error":{"message":"this model does not support image input"}}"#;
+            let thoughtless = r#"{"error":{"message":"The `reasoning_content` must be passed back"}}"#;
             let mut asked = vec![];
             for (status, body) in [
                 ("400 Bad Request", refused),
                 ("404 Not Found", blind),
+                ("400 Bad Request", thoughtless),
                 ("200 OK", fine),
                 ("200 OK", fine),
             ] {
@@ -590,6 +611,7 @@ mod tests {
                 asked.push((
                     text.contains(r#""reasoning_effort":"none""#),
                     text.contains("image_url"),
+                    text.contains(r#""reasoning_content":"""#),
                 ));
                 write!(s, "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
@@ -605,12 +627,21 @@ mod tests {
         let pictures = Cell::new(true);
         let mut ask = chat(&model, &pictures).unwrap();
         for _ in 0..2 {
-            let picture = json!([{ "role": "user", "content": [{ "type": "image_url" }] }]);
+            let picture = json!([
+                { "role": "user", "content": [{ "type": "image_url" }] },
+                { "role": "assistant", "content": "seen" },
+            ]);
             assert_eq!(ask(&picture).unwrap().message().unwrap()["content"], "hi");
         }
         assert_eq!(
             seen.join().unwrap(),
-            [(false, true), (true, true), (true, false), (true, false)]
+            [
+                (false, true, false),
+                (true, true, false),
+                (true, false, false),
+                (true, false, true),
+                (true, false, true)
+            ]
         );
         assert!(!pictures.get(), "it may not click on what it cannot see");
     }
@@ -708,6 +739,33 @@ mod tests {
         assert_eq!(ask(&mut m), "It is 408.");
         assert_eq!(m.last().unwrap()["role"], "tool", "every call has its result");
         assert_eq!(ask(&mut m), "later", "without words it is asked again");
+    }
+
+    #[test]
+    fn trying_to_save_what_it_learned_ends() {
+        let learn = |n: usize| {
+            let steps = json!({ "steps": format!("press {n}") }).to_string();
+            says(json!({ "tool_calls": [{ "id": "1", "function": { "name": "learn", "arguments": steps } }] }))
+        };
+        let mut m = vec![json!({ "role": "user", "content": "x" })];
+        let (mut turn, mut tried) = (0, 0);
+        let answer = run(
+            &mut m,
+            false,
+            |_| {
+                turn += 1;
+                if turn < 7 {
+                    learn(turn)
+                } else {
+                    says(json!({ "content": "It is 408." }))
+                }
+            },
+            |_| {
+                tried += 1;
+                Err("not saved".into())
+            },
+        );
+        assert_eq!((answer.unwrap().as_str(), tried), ("It is 408.", 2));
     }
 
     #[test]
