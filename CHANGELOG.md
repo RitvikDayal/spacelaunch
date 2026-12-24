@@ -4,6 +4,10 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+## 0.5.1 (2026-12-24)
+
+Teach SpaceLaunch a task once, and the next time it runs without an AI.
+
 **New**
 - Teach it a task in one go: add "and remember how to do this" to a request, or say "remember how you did that" afterwards. The next time you say the same words in that app, it runs without an AI. The orb tells you whether that worked: "Next time this needs no AI."
 
@@ -15,6 +19,12 @@ What changed for users, newest first. A pull request that users notice adds a li
 - "Duplicate the slide" in PowerPoint said "Done" when nothing had happened. The AI does it now.
 - "No, that was wrong" right after a task was saved takes it back.
 - Steps that differ only in how long the AI waited now count as the same.
+- Windows lists the app as "SpaceLaunch", without the version twice.
+
+**Good to know**
+- This works for steps in one app that use its buttons, menus, fields and keys. Drawing, clicks at a place on the screen, and tasks across two apps still need the AI each time.
+- Use the same words in the same app. In a search, the thing you search for can change.
+- Requests with "this", such as "delete this row", are not saved, because next time it is another row.
 
 ## 0.5.0 (2026-12-24)
 
