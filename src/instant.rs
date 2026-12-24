@@ -102,6 +102,11 @@ pub fn is_clear(said: &str) -> bool {
 }
 
 /// The answer to a question, when these words are clearly one.
+/// The end of hands-free.
+pub fn is_stop_listening(said: &str) -> bool {
+    plain(said).eq_ignore_ascii_case("stop listening")
+}
+
 pub fn yes_or_no(said: &str) -> Option<bool> {
     let said = said.trim();
     if NO.is_match(said) {

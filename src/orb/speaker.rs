@@ -28,6 +28,17 @@ impl Speaker {
         self.speak("");
     }
 
+    pub fn is_speaking(&self) -> bool {
+        use windows::Win32::Media::Speech::{SPRS_IS_SPEAKING, SPVOICESTATUS};
+        let mut now = SPVOICESTATUS::default();
+        // SAFETY: the status outlives the call.
+        let asked = self
+            .voice
+            .as_ref()
+            .map(|v| unsafe { v.GetStatus(&mut now, std::ptr::null_mut()) });
+        asked.is_some_and(|r| r.is_ok()) && now.dwRunningState == SPRS_IS_SPEAKING.0 as u32
+    }
+
     fn speak(&self, text: &str) {
         use windows::Win32::Media::Speech::{SPF_ASYNC, SPF_IS_NOT_XML, SPF_PURGEBEFORESPEAK};
         let how = (SPF_ASYNC.0 | SPF_IS_NOT_XML.0 | SPF_PURGEBEFORESPEAK.0) as u32;
@@ -44,6 +55,9 @@ impl Speaker {
         let _ = spoken(answer);
     }
     pub fn hush(&self) {}
+    pub fn is_speaking(&self) -> bool {
+        false
+    }
 }
 
 /// An answer as one would say it: no Markdown signs, no addresses, not endless.
