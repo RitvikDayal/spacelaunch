@@ -987,8 +987,8 @@ impl Orb {
         const GAP: f32 = 92.0;
         let top = if self.below { orb.y + GAP } else { orb.y - GAP - height };
         let area = Rect::from_min_size(pos2(orb.x - TEXT_WIDTH / 2.0, top), vec2(TEXT_WIDTH, height));
-        if !typing {
-            // White words must read on a white window too.
+        if long.is_some() {
+            // Scrolling words have no outline, and must read on a white window too.
             let least = if answers { 200.0 } else { 0.0 };
             let wide = title.size().x.max(body.size().x).max(least);
             let haze = Shadow {
@@ -1014,6 +1014,12 @@ impl Orb {
                         });
                 });
             } else {
+                // An outline, so white words read on a white window too.
+                for i in 0..12 {
+                    let by = Vec2::angled(i as f32 * std::f32::consts::TAU / 12.0) * 1.4;
+                    let dark = Color32::from_rgb(21, 24, 29);
+                    p.galley_with_override_text_color(pos2(orb.x, y) + by, g.clone(), dark);
+                }
                 p.galley(pos2(orb.x, y), g, Color32::WHITE);
             }
             y += h;
