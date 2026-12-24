@@ -5,7 +5,7 @@ Keys work on the video when no text field has the cursor. In a narrow window the
 ## search for <words>
 press "Search"
 fill "Search" "<words>"
-press Enter
+press "Search"
 
 ## pause / play / resume / pause video / play video / resume video
 press k

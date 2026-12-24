@@ -1,3 +1,4 @@
+use std::io::IsTerminal;
 use std::process::exit;
 
 use spacelaunch::agent::{self, Model};
@@ -10,7 +11,8 @@ const USAGE: &str = "usage:
   spacelaunch \"use gemini to prepare notes on X\"        start the AI you name with your request
   spacelaunch orb                                        the orb: hold it and say what you want
   spacelaunch settings                                   AIs and their keys, voice, permissions
-  spacelaunch [--text]                                   tools for an AI app (MCP over stdio)
+  spacelaunch [--text]                                   tools for an AI app (MCP over stdio);
+                                                         in a terminal or by double click: the orb
   spacelaunch run --model NAME [--url URL] [--text] TASK  use a model directly
 
 --url   the model server's chat API; default http://127.0.0.1:11434/v1 (Ollama).
@@ -56,6 +58,8 @@ fn main() {
     let mut session = Session::new(settings.never_apps.clone(), consent, settings.memory());
     session.front = settings.front;
     let answer = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        // A double click, or a person in a terminal: an AI app talks through a pipe.
+        [] if !no_ask && !dry_run && std::io::stdin().is_terminal() => return or_fail(orb::run(&settings)),
         [] | ["--text"] => {
             or_fail(platform::init());
             let (input, output) = (std::io::stdin().lock(), std::io::stdout().lock());
