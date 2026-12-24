@@ -152,7 +152,8 @@ fn same_app(a: &str, b: &str) -> bool {
     let name = |s: &str| {
         let s = s.trim().to_lowercase();
         let s = s.rsplit(['/', '\\']).next().unwrap_or_default().to_string();
-        s.strip_suffix(".exe").map(String::from).unwrap_or(s)
+        let bare = s.strip_suffix(".exe").or(s.strip_suffix(".app"));
+        bare.map(String::from).unwrap_or(s)
     };
     name(a) == name(b)
 }
@@ -279,6 +280,11 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
         .and_then(|a| a.trim().rsplit(['/', '\\']).next())
         .filter(|a| !a.is_empty() && a.chars().count() <= 100)
         .ok_or("app must be a name from `apps`")?;
+    // "Electron" is Visual Studio Code: one app has one name, for the question and for a no.
+    #[cfg(target_os = "macos")]
+    let proper = platform::proper(app);
+    #[cfg(target_os = "macos")]
+    let app = proper.as_deref().unwrap_or(app);
     // "Prime Video" is the browser that shows it, once that is attached.
     let is_it =
         |h: &Hand| same_app(h.app(), app) || is_about(app, h.app(), &platform::title(h.app()).unwrap_or_default());
@@ -619,7 +625,7 @@ mod tests {
             never: vec!["Slack".into()],
             ..Default::default()
         };
-        for app in ["slack", "SLACK.EXE", r"C:\Apps\slack.exe"] {
+        for app in ["slack", "Slack.app", "SLACK.EXE", r"C:\Apps\slack.exe"] {
             assert!(
                 call(&mut s, true, "attach", &json!({ "app": app }))
                     .unwrap_err()

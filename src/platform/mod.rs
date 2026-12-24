@@ -27,7 +27,7 @@ pub use os::{
 #[cfg(target_os = "macos")]
 pub use os::access;
 #[cfg(target_os = "macos")]
-pub(crate) use os::{front_window, owner, pointer, raise_window, to_front};
+pub(crate) use os::{front_window, owner, pointer, proper, raise_window, to_front};
 
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use os::jpeg;

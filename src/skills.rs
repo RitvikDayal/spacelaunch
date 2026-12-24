@@ -46,10 +46,13 @@ const COME_WITH: &[(&[&str], &str)] = &[
     (&["google docs"], include_str!("../skills/apps/google-docs.md")),
     (&["firefox", "zen"], include_str!("../skills/apps/firefox.md")),
     (&["chrome", "msedge", "brave", "vivaldi", "opera", "google chrome", "microsoft edge", "brave browser", "arc"], include_str!("../skills/apps/chrome.md")),
+    #[cfg(target_os = "macos")]
     (&["safari"], include_str!("../skills/apps/safari.md")),
     (&BROWSERS, include_str!("../skills/apps/browser.md")),
     (&["explorer"], include_str!("../skills/apps/file-explorer.md")),
+    #[cfg(target_os = "macos")]
     (&["finder"], include_str!("../skills/apps/finder.md")),
+    #[cfg(target_os = "macos")]
     (&["textedit"], include_str!("../skills/apps/textedit.md")),
     (&["notepad"], include_str!("../skills/apps/notepad.md")),
     (&["winword", "microsoft word"], include_str!("../skills/apps/word.md")),

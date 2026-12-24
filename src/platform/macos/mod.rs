@@ -139,6 +139,11 @@ pub fn is_unreadable() -> bool {
     false
 }
 
+/// What Finder calls the app that goes by this name.
+pub fn proper(app: &str) -> Option<String> {
+    app_of_pid(somewhere(app)?.pid)
+}
+
 /// The title of the app's topmost window. For the user's eyes only: it can hold private text.
 pub fn title(app: &str) -> Option<String> {
     top(sys::on_screen(), app)

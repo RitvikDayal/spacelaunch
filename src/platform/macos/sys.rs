@@ -13,9 +13,20 @@ use objc2_core_graphics::{CGWindowListCopyWindowInfo, CGWindowListOption};
 
 /// What macOS keeps over the whole screen, seen or not: the Dock (20),
 /// Notification Centre (23), the menu bar and its icons (24, 25).
-// shortcut: a stroke of the real mouse under the Dock or a banner is not refused; ask Accessibility what is there if it matters.
 fn is_cover(layer: i64) -> bool {
     matches!(layer, 20 | 23..=25)
+}
+
+/// Whether a process shows the Dock, notifications or the menu bar.
+pub fn is_overlay(pid: u32) -> bool {
+    const THEY: [&str; 5] = [
+        "Dock",
+        "NotificationCenter",
+        "ControlCenter",
+        "MenuBarAgent",
+        "SystemUIServer",
+    ];
+    path(pid).is_some_and(|p| THEY.contains(&app_name(&p).replace(' ', "").as_str()))
 }
 
 #[derive(Debug, Clone)]

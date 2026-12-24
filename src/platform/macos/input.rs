@@ -28,7 +28,7 @@ const DRAG_STEPS: i32 = 10;
 const OF_THE_KEY: u64 = 0x0020_0000 | 0x0080_0000;
 
 /// Where events go.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum To {
     App(u32),
     /// As if from the user's own mouse and keyboard.
@@ -98,6 +98,8 @@ fn key_event(key: &str, held: &[String]) -> Result<(u16, u64), String> {
     // "enter" and the like have a name of their own here.
     let name = normalize_key(key, false).unwrap_or_else(|| key.to_string());
     let code = key_code(&name).ok_or_else(|| format!("bad_command: unknown key {key:?}"))?;
+    // "ctrl" and "alt" are names of the user's too.
+    let held: Vec<String> = held.iter().filter_map(|k| normalize_key(k, false)).collect();
     let shift = if key == "+" { flags_for(["shift"]) } else { 0 };
     Ok((code, flags_for(held.iter().map(String::as_str)) | shift))
 }
@@ -107,6 +109,8 @@ pub struct MacInput {
     held: Held,
     at: (f64, f64),
     button: Option<Button>,
+    /// Where the last events went, and so where what is held is let go.
+    to: To,
 }
 
 impl MacInput {
@@ -116,6 +120,7 @@ impl MacInput {
             held: Held::default(),
             at: (0.0, 0.0),
             button: None,
+            to: To::System,
         }
     }
 
@@ -214,8 +219,8 @@ impl MacInput {
     fn release(&mut self, events: Vec<PlannedEvent>) -> Result<Vec<String>, String> {
         let names = self.held.names();
         let mut clicks = 1;
-        // Only `System` leaves anything held between two lines.
-        let done = events.iter().try_for_each(|e| self.one(e, &mut clicks, To::System));
+        let to = self.to;
+        let done = events.iter().try_for_each(|e| self.one(e, &mut clicks, to));
         self.held.clear();
         self.button = None;
         done.map(|()| names)
@@ -242,6 +247,9 @@ impl Input for MacInput {
             && sys::front() != Some(t.pid)
         {
             return Err("key_behind".into());
+        }
+        if self.held.names().is_empty() {
+            self.to = to;
         }
         let mut clicks = 0;
         for e in events {
@@ -272,8 +280,21 @@ mod tests {
     fn a_shortcut_carries_the_keys_that_are_held() {
         let held = ["cmd".to_string(), "shift".into()];
         assert_eq!(key_event("z", &held), Ok((6, 0x0012_0000)));
+        let aliases = ["ctrl".to_string(), "alt".into()];
+        assert_eq!(key_event("tab", &aliases).map(|k| k.1), Ok(0x000c_0000));
         assert_eq!(key_event("+", &[]), Ok((24, 0x0002_0000)), "a plus is a shifted =");
         assert_eq!(key_event("enter", &[]), key_event("return", &[]));
         assert!(key_event("nope", &[]).is_err());
+    }
+
+    #[test]
+    fn what_was_pressed_in_one_app_is_let_go_there() {
+        // This process has no window, so the press fails before anything is sent.
+        let me = std::process::id();
+        let mut input = MacInput::new(Rc::new(Cell::new(1.0)));
+        let target = TargetBinding { pid: me, start_time: 0 };
+        let down = [PlannedEvent::MouseDown { button: Button::Left }];
+        assert!(input.post(&down, Mode::Background, Some(target)).is_err());
+        assert_eq!(input.to, To::App(me));
     }
 }

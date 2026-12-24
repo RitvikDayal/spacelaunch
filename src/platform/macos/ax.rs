@@ -27,6 +27,42 @@ const LONGEST_NAME: usize = 100;
 
 pub type Element = CFRetained<AXUIElement>;
 
+/// What a click at this place would reach, in this app or on the whole screen.
+fn element_at(el: &AXUIElement, (x, y): (f64, f64)) -> Option<Element> {
+    let mut v: *const AXUIElement = null();
+    // SAFETY: writes one element, which is ours to release.
+    let e = unsafe { el.copy_element_at_position(x as f32, y as f32, NonNull::from(&mut v)) };
+    let v = NonNull::new(v.cast_mut()).filter(|_| e == AXError::Success)?;
+    // SAFETY: as above.
+    Some(unsafe { CFRetained::from_raw(v) })
+}
+
+/// The process whose control is at this place of the screen.
+pub fn pid_at(at: (f64, f64)) -> Option<u32> {
+    // SAFETY: takes nothing.
+    let all = unsafe { AXUIElement::new_system_wide() };
+    // SAFETY: a plain setting.
+    unsafe { all.set_messaging_timeout(PATIENCE) };
+    let el = element_at(&all, at)?;
+    let mut pid = 0;
+    // SAFETY: writes one number.
+    let e = unsafe { el.pid(NonNull::from(&mut pid)) };
+    (e == AXError::Success).then_some(pid as u32)
+}
+
+/// Whether `a` is `b` or inside it.
+fn is_within(a: &Element, b: &AXUIElement) -> bool {
+    let mut at = Some(a.clone());
+    for _ in 0..DEEPEST {
+        match at {
+            Some(e) if *e == *b => return true,
+            Some(e) => at = get::<AXUIElement>(&e, "AXParent"),
+            None => return false,
+        }
+    }
+    false
+}
+
 pub fn app(pid: u32) -> Element {
     // SAFETY: any number will do; one without an app only answers with errors.
     let el = unsafe { AXUIElement::new_application(pid as i32) };
@@ -321,15 +357,39 @@ struct Reader<'a> {
     frame: [u32; 2],
     asked: &'a CFArray,
     until: Instant,
+    /// Something could not be read, or was too much to read.
+    missed: bool,
     found: Vec<(AxNode, Element)>,
+}
+
+/// What stands for a focus that the list does not show: typing then asks first,
+/// as it does for a password field. `focus`: whether it is on a password, if known.
+fn unseen_focus(target: TargetBinding, focus: Option<bool>, missed: bool, listed: bool) -> Option<AxNode> {
+    (!listed && focus.unwrap_or(missed)).then(|| AxNode {
+        role: "field".into(),
+        secure: true,
+        focused: true,
+        owner: Some(target),
+        ..Default::default()
+    })
+}
+
+fn is_password(el: &AXUIElement) -> bool {
+    ["AXRole", "AXSubrole"]
+        .iter()
+        .any(|n| get::<CFString>(el, n).is_some_and(|r| r.to_string() == "AXSecureTextField"))
 }
 
 impl Reader<'_> {
     fn read(&mut self, el: Element, around: Around) -> Option<AxNode> {
         if self.found.len() >= MOST || around.depth > DEEPEST || Instant::now() > self.until {
+            self.missed = true;
             return None;
         }
-        let a = Answers::of(&el, self.asked)?;
+        let Some(a) = Answers::of(&el, self.asked) else {
+            self.missed = true;
+            return None;
+        };
         let (own, sub) = (a.text("AXRole")?, a.text("AXSubrole").unwrap_or_default());
         let focused = a.is("AXFocused").unwrap_or(false);
         let as_name = Around {
@@ -500,6 +560,11 @@ fn click(target: TargetBinding, el: &AXUIElement) -> Result<&'static str, String
     let asked: &CFArray = unsafe { asked.cast_unchecked() };
     let [x, y, w, h] = Answers::of(el, asked).and_then(|a| a.rect()).ok_or("stale_target")?;
     let at = (x + w / 2.0, y + h / 2.0);
+    // Another window of the app can lie over it.
+    let hit = element_at(&app(target.pid), at).ok_or("stale_target")?;
+    if !is_within(&hit, el) && !is_within(&CFRetained::from(el), &hit) {
+        return Err("bad_command: something else of the app lies over it".into());
+    }
     for kind in [CGEventType::LeftMouseDown, CGEventType::LeftMouseUp] {
         input::mouse(kind, at, CGMouseButton::Left, 1, To::App(target.pid))?;
     }
@@ -561,6 +626,7 @@ impl Accessibility for MacAx {
             // SAFETY: only the type of what it holds is forgotten.
             asked: unsafe { asked.cast_unchecked() },
             until: Instant::now() + LONGEST_READ,
+            missed: false,
             found: Vec::new(),
         };
         // Its windows, its menu bar and, in some apps, an open menu.
@@ -578,10 +644,13 @@ impl Accessibility for MacAx {
         if sys::front() != Some(target.pid) {
             roots.retain(|r| get::<CFString>(r, "AXRole").is_none_or(|r| r.to_string() != "AXMenuBar"));
         }
-        let tree = roots
+        let mut tree: Vec<AxNode> = roots
             .into_iter()
             .filter_map(|r| reader.read(r, Around::default()))
             .collect();
+        let focus = get::<AXUIElement>(&app, "AXFocusedUIElement").map(|f| is_password(&f));
+        let listed = reader.found.iter().any(|(n, _)| n.secure && n.focused);
+        tree.extend(unseen_focus(target, focus, reader.missed, listed));
         self.found = reader.found;
         Ok(tree)
     }
@@ -619,6 +688,7 @@ impl Accessibility for MacAx {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freefall_client_core::privacy::types_into_secure;
 
     #[test]
     fn a_control_is_what_it_is_used_as() {
@@ -698,6 +768,20 @@ mod tests {
             Some([100.0, 100.0, 50.0, 300.0])
         );
         assert_eq!(overlap([0.0, 0.0, 50.0, 50.0], column), None);
+    }
+
+    #[test]
+    fn a_password_that_could_not_be_read_still_counts() {
+        let target = TargetBinding { pid: 1, start_time: 1 };
+        let asks = |focus, missed, listed| {
+            let n = unseen_focus(target, focus, missed, listed);
+            types_into_secure(n.as_slice(), target, None)
+        };
+        assert!(asks(Some(true), false, false), "left out of the list");
+        assert!(asks(None, true, false), "nobody knows");
+        assert!(!asks(None, false, false), "all was read, and nothing has the focus");
+        assert!(!asks(Some(false), true, false), "the focus is elsewhere");
+        assert!(!asks(Some(true), false, true), "the list says it already");
     }
 
     #[test]

@@ -200,11 +200,15 @@ pub fn run() -> Result<(), String> {
         return Ok(());
     }
     orb::drop_console();
+    let viewport = egui::ViewportBuilder::default()
+        .with_title(TITLE)
+        .with_inner_size([1000.0, 690.0])
+        .with_min_inner_size([820.0, 560.0]);
+    // Empty: the Dock keeps the icon of the app instead of the toolkit's.
+    #[cfg(target_os = "macos")]
+    let viewport = viewport.with_icon(egui::IconData::default());
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(TITLE)
-            .with_inner_size([1000.0, 690.0])
-            .with_min_inner_size([820.0, 560.0]),
+        viewport,
         centered: true,
         ..Default::default()
     };

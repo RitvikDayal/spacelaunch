@@ -8,7 +8,7 @@ use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{CGEvent, CGEventType, CGMouseButton, CGWarpMouseCursorPosition};
 
 use super::input::{self, To};
-use super::{monitor, sys};
+use super::{ax, monitor, sys};
 use crate::draw::Stroke;
 
 /// Points between two reports of the pen, and the time between them.
@@ -68,8 +68,8 @@ pub fn draw(
     go_on: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<(), String> {
     let us = std::env::current_exe().ok();
-    // Our own windows let clicks through.
-    let is_ours = |pid| sys::path(pid).map(PathBuf::from) == us;
+    // The orb and its bubble float and let clicks through; the settings do not.
+    let is_ours = |w: &sys::Window| w.layer > 0 && sys::path(w.pid).map(PathBuf::from) == us;
     let on_app = |windows: &[sys::Window], &(x, y): &(i64, i64)| {
         let at = windows.iter().find(|w| sys::holds(w.rect, x as f64, y as f64));
         at.is_some_and(|w| w.pid == target.pid)
@@ -85,9 +85,14 @@ pub fn draw(
         go_on()?;
         let mut windows = sys::on_screen();
         // Behind another window an app still gets what is sent only to it.
-        windows.retain(|w| if real { !is_ours(w.pid) } else { w.pid == target.pid });
+        windows.retain(|w| if real { !is_ours(w) } else { w.pid == target.pid });
         if !stroke.iter().all(|p| on_app(&windows, p)) {
             return Err("another window is in front of the place to draw on".into());
+        }
+        // The Dock and banners are in windows as large as the screen, so the list cannot tell.
+        let of_macos = |&(x, y): &(i64, i64)| ax::pid_at((x as f64, y as f64)).is_some_and(sys::is_overlay);
+        if real && stroke.iter().any(of_macos) {
+            return Err("the Dock, the menu bar or a notification is in front of the place to draw on".into());
         }
         pen.go(stroke[0], CGEventType::LeftMouseDown)?;
         if i == 0 {
