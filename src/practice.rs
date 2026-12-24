@@ -254,7 +254,9 @@ impl Practice {
             all.retain(|o| *o != last);
             self.write(&all);
         }
-        if let Some((app, title, (task, steps))) = made.filter(|_| SAVED_WRONG.is_match(said.trim())) {
+        if let Some((app, title, (task, steps))) =
+            made.filter(|_| SAVED_WRONG.is_match(said.trim()) && !said.to_lowercase().contains("thank"))
+        {
             memory.forget(&app, &title, &task, &steps);
         }
     }
@@ -593,6 +595,7 @@ mod tests {
         let shown = p.made.clone();
         for fine in [
             "No problem, thanks",
+            "No, thanks",
             "undo that",
             "undo the sort",
             "No more of that, open mail",
