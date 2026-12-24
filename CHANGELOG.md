@@ -10,6 +10,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 - Ask for something while the orb still works, and it waits its turn, up to five requests. Each runs in the window you were in when you said it. Esc twice, or a request that fails, drops what waits.
 
 **Better**
+- The orb's words are plain white on a dark, slightly see-through panel, without the outline that made them hard to read.
 - Typing where the keyboard already is, such as in Notepad, no longer asks first. Web pages still ask.
 
 **Fixed**
