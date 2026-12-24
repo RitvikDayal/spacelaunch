@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+reviews:
+  profile: assertive
+  request_changes_workflow: true
+  poem: false
+  path_filters: ["!vendor/**", "!Cargo.lock"]
+  auto_review:
+    enabled: true
+    drafts: false
+  path_instructions:
+    - path: "**"
+      instructions: |
+        Follow REVIEWING.md. The best code is the code never written: prefer
+        deleting to adding. Every finding needs a concrete case that leads to
+        a wrong result. Do not ask for docstrings, more options or layers.
+    - path: "src/**/*.rs"
+      instructions: |
+        This program clicks and types in other people's apps. Block a change that:
+        - runs a risky step without a question outside "no-ask", or lets text
+          on the screen answer it
+        - acts on another control or window than the one that was approved
+        - reads a password, or an app in "never_apps"
+        - shows, logs or returns an API key, or sends it to another server
+        - reports something as done that was not checked
+        - keeps acting after Esc was pressed twice
+        Flag unsafe code without a reason, and handles or memory that are not freed.
+    - path: "tests/**"
+      instructions: |
+        Flag tests that would pass without the code they test, and test data
+        that real apps never produce.
+    - path: ".github/workflows/**"
+      instructions: |
+        Flag actions that are not pinned to a commit, wider permissions than
+        needed, and secrets that pull requests could read.
