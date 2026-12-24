@@ -5,17 +5,16 @@
 <title>SpaceLaunch: what is new and what is next</title>
 <meta name="description" content="Every release of SpaceLaunch, what is being built now, and what is missing.">
 <link rel="icon" href="/spacelaunch/icon.png">
-<link rel="canonical" href="https://ritvikdayal.github.io/spacelaunch/changelog/"><meta property="og:type" content="website"><meta property="og:title" content="What is new in SpaceLaunch"><meta property="og:description" content="Every release, and what is still missing."><meta property="og:url" content="https://ritvikdayal.github.io/spacelaunch/changelog/"><meta property="og:image" content="https://ritvikdayal.github.io/spacelaunch/social.png"><meta property="og:image:alt" content="A rocket with a blue glass orb in its nose stands behind the name SpaceLaunch"><meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://ritvikdayal.github.io/spacelaunch/changelog/"><meta property="og:type" content="website"><meta property="og:title" content="What is new in SpaceLaunch"><meta property="og:description" content="Every release, and what is still missing."><meta property="og:url" content="https://ritvikdayal.github.io/spacelaunch/changelog/"><meta property="og:image" content="https://ritvikdayal.github.io/spacelaunch/social.png"><meta property="og:image:alt" content="A glass orb in front of an app window with a flowchart it has just made"><meta name="twitter:card" content="summary_large_image">
 <style>
-:root{color-scheme:light dark;--bg:#f5f7fb;--ink:#101a33;--soft:#4d5a78;--line:#c9d2e4;--blue:#1f4fe0}
-@media(prefers-color-scheme:dark){:root{--bg:#0b1224;--ink:#f0f4ff;--soft:#a9b5d1;--line:#2c3a5c;--blue:#8fb0ff}}
+:root{color-scheme:dark;--bg:#0d1d47;--ink:#f4f7ff;--soft:#c2cfee;--line:#3a4f8c;--blue:#b9ccff}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:400 1.0625rem/1.6 "Mona Sans Variable",system-ui,sans-serif}
 header,main,footer{width:min(46rem,100%);margin:auto;padding-inline:1.5rem}
 header{display:flex;justify-content:space-between;gap:1rem;padding-block:1.6rem}
 header a{font-weight:560;text-decoration:none}
 a{color:inherit;text-underline-offset:.2em}a:hover{color:var(--blue)}a:focus-visible{outline:2px solid var(--blue);outline-offset:4px;border-radius:3px}
-h1{margin:3.5rem 0 .6rem;font-size:clamp(2.3rem,7vw,3.6rem);line-height:1.05;letter-spacing:-.035em;font-weight:600;text-wrap:balance}
+h1{margin:3.5rem 0 .6rem;font-size:clamp(2.3rem,7vw,3.6rem);line-height:1.05;letter-spacing:-.03em;font-weight:600;font-stretch:112%;text-wrap:balance}
 .lead{margin:0 0 3.5rem;color:var(--soft);max-width:34rem}
 ol{list-style:none;margin:0;padding:0}
 ol>li{position:relative;padding:0 0 3.5rem 3rem}
@@ -30,7 +29,7 @@ ul{margin:0;padding:0;list-style:none}ul li{margin:.7rem 0;max-width:38rem}b{fon
 footer{padding-block:2rem 3rem;color:var(--soft);font-size:.95rem}
 </style>
   <script type="module" crossorigin src="/spacelaunch/assets/modulepreload-polyfill-BnyTyFZV.js"></script>
-  <link rel="stylesheet" crossorigin href="/spacelaunch/assets/index-CAzc0Qqr.css">
+  <link rel="stylesheet" crossorigin href="/spacelaunch/assets/index-CKw4Jm5H.css">
 </head>
 <body>
 <header><a href="../">SpaceLaunch</a><a href="https://github.com/RitvikDayal/spacelaunch/releases/latest">Download for Windows</a></header>
@@ -42,9 +41,39 @@ footer{padding-block:2rem 3rem;color:var(--soft);font-size:.95rem}
   <h2>Not there yet</h2><p class="when">Known gaps. No dates, no promises.</p>
   <ul>
     <li><b>A Mac version.</b> Today it runs on Windows, with experimental support for Linux.</li>
-    <li><b>More languages.</b> Speech is understood in English only.</li>
+    <li><b>Commands in other languages.</b> Speech works in 25 European languages, but what needs no AI, such as “scroll down”, is English only.</li>
     <li><b>Shortcuts on Linux.</b> Pressing Ctrl, Alt or Shift combinations works on Windows only.</li>
-    <li><b>Your other devices.</b> We are looking into asking on one device and having the work done on another.</li>
+  </ul></li>
+<li style="--c:#1fb866"><i class="orb"></i>
+  <h2>0.5.1</h2><p class="when"><time datetime="2026-12-24">24 December 2026</time></p>
+  <ul>
+    <li><b>Teach it a task in one go.</b> Add “and remember how to do this” to a request, or say “remember how you did that” afterwards. The next time you say the same words in that app, it runs without an AI. The orb tells you whether that worked.</li>
+    <li><b>Changing words.</b> After “look up Pune on the map” worked twice, “look up Goa on the map” needs no AI. Titles written with capitals work in a learned search too.</li>
+    <li><b>Office.</b> Learned steps in Excel, Word and PowerPoint also work when another tab of the ribbon is open.</li>
+    <li><b>Fixed.</b> What you taught it is now saved under your own words, so it no longer goes back to the AI. “Duplicate the slide” in PowerPoint no longer says “Done” when nothing happened. “No, that was wrong” right after a task was saved takes it back.</li>
+    <li><b>Good to know.</b> This is for steps in one app that use its buttons, menus, fields and keys. Drawing, clicks at a place on the screen, and tasks across two apps still need the AI. Requests with “this”, such as “delete this row”, are not saved.</li>
+  </ul></li>
+<li style="--c:#1fb866"><i class="orb"></i>
+  <h2>0.5.0</h2><p class="when"><time datetime="2026-12-24">24 December 2026</time></p>
+  <ul>
+    <li><b>Shows you around.</b> The first time it starts, it checks your microphone, asks which AI to use and when to ask you, and lets you try it in Notepad.</li>
+    <li><b>Hands-free.</b> Press the shortcut once to start listening and again to stop. It is off by default, because it takes everything said near it as a request. A “yes” still takes a click.</li>
+    <li><b>Requests wait their turn.</b> Ask for up to five things while the orb still works.</li>
+    <li><b>The orb your way.</b> Small, medium or large, with or without movement, and a small dot while idle if you like. It can start with Windows.</li>
+    <li><b>No AI for now.</b> The orb can do only what needs no AI, unless you name one.</li>
+    <li><b>Better.</b> The orb’s words are easier to read. Typing where the keyboard already is, such as in Notepad, no longer asks first. Web pages still ask.</li>
+    <li><b>Good to know.</b> Hands-free was tested with a pretend AI and typed words, not yet with real speech. Close an orb of 0.4.0 or older before you update.</li>
+  </ul></li>
+<li style="--c:#1fb866"><i class="orb"></i>
+  <h2>0.4.0</h2><p class="when"><time datetime="2026-12-24">24 December 2026</time></p>
+  <ul>
+    <li><b>An installer for Windows.</b> It installs for you only and needs no administrator. It is not signed, so Windows may warn you the first time.</li>
+    <li><b>Works with a ChatGPT plan,</b> through Codex. OpenCode works too. Gemini, Grok, Cursor and Copilot are set up the same way, and have not been tried yet.</li>
+    <li><b>25 European languages</b> for your voice, turned into text on your computer. Only English and French have been tried. Commands that need no AI stay English only.</li>
+    <li><b>Standing instructions</b> that every AI gets.</li>
+    <li><b>Answers read aloud,</b> with the voice of Windows. Off by default.</li>
+    <li><b>A backup AI</b> that steps in when the main one is down or used up. Not tried yet with a plan that is really used up.</li>
+    <li><b>Fixed.</b> Searching on an open YouTube page works with the mouse on the list of suggestions, and the orb opens without a black window beside it.</li>
   </ul></li>
 <li style="--c:#1fb866"><i class="orb"></i>
   <h2>0.3.1</h2><p class="when"><time datetime="2026-12-24">24 December 2026</time></p>
@@ -94,5 +123,5 @@ footer{padding-block:2rem 3rem;color:var(--soft);font-size:.95rem}
   </ul></li>
 </ol>
 </main>
-<footer>Full details are on <a href="https://github.com/RitvikDayal/spacelaunch/releases">GitHub</a>. Built with parts of <a href="https://github.com/walidboulanouar/freefall">Freefall</a>. Not affiliated with NASA, Anthropic, OpenAI or any AI named here.</footer>
+<footer>Full details are on <a href="https://github.com/RitvikDayal/spacelaunch/releases">GitHub</a>. Built with parts of <a href="https://github.com/walidboulanouar/freefall">Freefall</a>. Not affiliated with Anthropic, OpenAI or any AI named here.</footer>
 </body></html>
