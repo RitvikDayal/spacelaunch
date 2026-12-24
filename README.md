@@ -29,7 +29,7 @@ cargo install --locked --git https://github.com/RitvikDayal/spacelaunch
 
 Below, `PATH` is the full path of the program.
 
-| System | State in 0.2 |
+| System | State |
 |---|---|
 | Windows 11 | Works; see "Tested" |
 | Linux, X11 | Works through controls only, no clicks by coordinates. Needs `zenity`. The orb opens and takes requests, but needs the AI for each of them |
