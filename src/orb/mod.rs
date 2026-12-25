@@ -952,7 +952,11 @@ impl Orb {
                     self.front = now;
                 }
                 Crew::Answer(_, a)
-                    if self.working() || self.talk.on || self.talk.reading || !self.questions.is_empty() =>
+                    if self.working()
+                        || self.talk.on
+                        || self.talk.reading
+                        || self.typing.is_some()
+                        || !self.questions.is_empty() =>
                 {
                     self.crew_news.push_back(a.unwrap_or_else(|e| e));
                 }
@@ -1428,6 +1432,10 @@ impl Orb {
         while !self.early.running
             && let Some(said) = self.early.waiting.pop_front()
         {
+            if crew::may_begin(&said) {
+                self.early.left.push(said);
+                continue;
+            }
             crate::platform::let_others_show();
             let request = self.look_at(&said);
             let message = self.for_quick(&request);
@@ -1435,7 +1443,7 @@ impl Orb {
             if can && self.wake_quick().and_then(|q| q.ask(&message)).is_ok() {
                 self.given = Some(request);
                 self.early.running = true;
-            } else if crew::may_begin(&said) || !self.part(request) {
+            } else if !self.part(request) {
                 self.early.left.push(said);
             }
         }
