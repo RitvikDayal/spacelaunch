@@ -2,6 +2,8 @@
 
 **Your AI sees one app. Not your screen.**
 
+A free, open source [alternative to OpenAI Skydive for Windows](https://ritvikdayal.github.io/spacelaunch/skydive-alternative/).
+
 Computer use for Windows, macOS and Linux, by voice or from the AI app you already have. You approve each app, and SpaceLaunch asks again before anything risky. One Rust program: no background service, no account, no telemetry.
 
 It works in four ways:
@@ -19,6 +21,12 @@ What is new in each version: [CHANGELOG.md](CHANGELOG.md).
 
 **On Windows**, download `spacelaunch-setup-x64.exe` from [Releases](https://github.com/RitvikDayal/spacelaunch/releases/latest) and open it. It installs for you only, needs no administrator, and adds SpaceLaunch to the Start menu. It is not signed, so Windows may warn you the first time: "More info", then "Run anyway". The first time, the orb shows you around: it tries your microphone, asks which AI to use and when to ask you, and has you practise in Notepad. Uninstalling keeps your settings, saved keys and the speech model.
 
+Or install it from PowerShell, which also checks the download:
+
+```
+irm https://ritvikdayal.github.io/spacelaunch/install.ps1 | iex
+```
+
 **On a Mac** (macOS 14 or newer, Apple silicon): the download comes with one of the next releases, and until then you can build it with the command in the table below. With the download, unpack `spacelaunch-macos-arm64.zip`, move SpaceLaunch to Applications and open it. It is not signed by Apple, so macOS stops it the first time: allow it in System Settings, under Privacy & Security. The first run then asks for two things there: **Accessibility**, to press and type for you and to hear Esc, and **Screen & System Audio Recording**, to see the app you use. The microphone is asked for when you first speak. macOS can forget these after an update; turn SpaceLaunch off and on again in both lists then. When an AI app or a terminal starts SpaceLaunch, macOS asks for that app instead.
 
 **On Linux**, or on Windows without installing, download the archive and unpack it. You can check that a download was built here, from this code:
@@ -34,6 +42,8 @@ cargo install --locked --git https://github.com/RitvikDayal/spacelaunch
 ```
 
 Below, `PATH` is the full path of the program.
+
+The tools for an AI app start in about 30 ms and take 3 MB of memory before they use an app (0.6.0 on a Windows 11 laptop, median of 15 starts).
 
 | System | State |
 |---|---|
