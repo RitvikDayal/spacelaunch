@@ -55,8 +55,10 @@ mod os {
         unsafe { GetAsyncKeyState(key) < 0 }
     }
 
+    /// Whether Esc is down, or was since the last look: a tap can fall between two.
     pub fn escape_down() -> bool {
-        held(VK_ESCAPE.0 as i32)
+        // SAFETY: a plain question about one key.
+        unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) != 0 }
     }
 
     /// Either button: which one is the main one depends on the user's settings.

@@ -125,15 +125,16 @@ pub struct Session {
 
 /// How often Esc is looked at. A quick tap lasts longer.
 const PACE: Duration = Duration::from_millis(15);
-/// An AI that thinks longer than this between two tools is not at it.
-const AT_IT: Duration = Duration::from_secs(60);
+/// Esc has other uses too. After this long without a tool it was not meant for the AI.
+const AT_IT: Duration = Duration::from_secs(600);
 
 /// Notes when Esc is pressed twice, as long as somebody holds what it returns.
 fn watch() -> Arc<Mutex<Option<Instant>>> {
     let seen = Arc::new(Mutex::new(None));
     let theirs = Arc::downgrade(&seen);
     std::thread::spawn(move || {
-        let (mut was_down, mut last) = (false, None::<Instant>);
+        // The first look can tell of a press long ago.
+        let (mut was_down, mut last) = (true, None::<Instant>);
         while let Some(seen) = theirs.upgrade() {
             let down = orb::escape_down();
             if down && !was_down {
@@ -184,10 +185,22 @@ impl Session {
     /// The user asked for something new.
     pub fn go_on(&mut self) {
         self.escaped();
+        self.drop_stopped();
+        self.halted = false;
+    }
+
+    fn drop_stopped(&mut self) {
         if self.hand.as_mut().is_some_and(|h| h.stopped().is_some()) {
             self.hand = None;
         }
-        self.halted = false;
+    }
+
+    /// The AI is at it from now on, so Esc twice is meant for it.
+    pub fn begin(&mut self) {
+        if self.watch.is_none() && !self.is_dry() {
+            self.watch = Some(watch());
+        }
+        self.used = Some(Instant::now());
     }
 
     /// When Esc was last pressed twice, once.
@@ -197,7 +210,10 @@ impl Session {
 
     /// Err when the user pressed Esc twice. The app is not shared from then on.
     fn check_stop(&mut self) -> Result<(), String> {
-        let seen = self.escaped().is_some();
+        let seen = self
+            .escaped()
+            .zip(self.used)
+            .is_some_and(|(at, used)| at < used + AT_IT);
         let Some(why) = self.hand.as_mut().and_then(Hand::stopped).or(seen.then(stopped)) else {
             return Ok(());
         };
@@ -216,19 +232,14 @@ impl Session {
         tool: impl FnOnce(&mut Session) -> Result<Vec<Value>, String>,
     ) -> Result<Vec<Value>, String> {
         if self.by_orb && !cfg!(target_os = "linux") {
-            // Such an orb ends its AI, so what is still here was not stopped.
-            self.go_on();
+            // Such an orb ends its AI, so this one was not at it when the user pressed Esc.
+            self.drop_stopped();
         } else {
-            if self.watch.is_none() && !self.is_dry() {
-                self.watch = Some(watch());
-            }
-            // Esc has other uses too, so without an app it counts only while the AI is at it.
-            let before = self.escaped().zip(self.used).filter(|(at, used)| *at < *used + AT_IT);
-            if before.is_some() {
-                self.halted = true;
-                return Err(stopped());
+            if self.used.is_none() {
+                self.begin();
             }
             self.check_stop()?;
+            self.used = Some(Instant::now());
         }
         let result = tool(self);
         link::tell(State::Thinking, "", None);

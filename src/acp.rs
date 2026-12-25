@@ -137,10 +137,8 @@ impl<R: BufRead, W: Write> App<R, W> {
         }
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let settings = std::env::var("SPACELAUNCH_CONFIG").ok();
-        let env: Vec<Value> = settings
-            .map(|v| json!({ "name": "SPACELAUNCH_CONFIG", "value": v }))
-            .into_iter()
-            .collect();
+        let mut env = vec![json!({ "name": crate::orb::BY_ORB, "value": "1" })];
+        env.extend(settings.map(|v| json!({ "name": "SPACELAUNCH_CONFIG", "value": v })));
         let tools = json!([{ "name": "spacelaunch", "command": exe, "args": [], "env": env }]);
         let session = self.call("session/new", json!({ "cwd": room, "mcpServers": tools }))?;
         let id = session["sessionId"].as_str().ok_or("it opened no session")?;

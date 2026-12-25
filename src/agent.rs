@@ -457,6 +457,7 @@ fn work(
 
 pub fn start(task: &str, images: bool, model: &Model, mut session: Session) -> Result<String, String> {
     session.thousandths = model.thousandths;
+    session.begin();
     let mut messages = vec![
         json!({ "role": "system", "content": INSTRUCTIONS }),
         json!({ "role": "user", "content": task }),
