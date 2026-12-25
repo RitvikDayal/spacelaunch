@@ -102,7 +102,7 @@ const LONG_WORK: Duration = Duration::from_secs(60);
 const LISTED: usize = 12;
 
 const STOPPED: &str = "Stopped.";
-const OFF: &str = "Sessions are off. Set \"projects\" in the settings file to the folders they may work in.";
+const OFF: &str = "Sessions are off. Name the folders they may work in on the page Sessions of the settings.";
 
 fn re(s: &str) -> Regex {
     Regex::new(&format!("(?is){s}")).unwrap()

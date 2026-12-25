@@ -108,7 +108,7 @@ fn main() {
                 Ok(None) => Err("No session is called that.".into()),
                 Err(e) => Err(e),
             },
-            None => Err("not an order I know. Try \"what's running\", \"start claude in PROJECT to TASK\", \"tell the NAME session to TASK\", or open, stop or read the NAME session. The folders are \"projects\" in the settings".into()),
+            None => Err("not an order I know. Try \"what's running\", \"start claude in PROJECT to TASK\", \"tell the NAME session to TASK\", or open, stop or read the NAME session. The folders are on the page Sessions of the settings".into()),
         },
         // Keeps one session of an AI that has no list of its own.
         ["work", id] => return or_fail(crew::work(id)),
