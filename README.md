@@ -2,7 +2,7 @@
 
 **Your AI sees one app. Not your screen.**
 
-Computer use for Windows and Linux, by voice or from the AI app you already have. You approve each app, and SpaceLaunch asks again before anything risky. One Rust program: no background service, no account, no telemetry.
+Computer use for Windows, macOS and Linux, by voice or from the AI app you already have. You approve each app, and SpaceLaunch asks again before anything risky. One Rust program: no background service, no account, no telemetry.
 
 It works in four ways:
 
@@ -18,6 +18,8 @@ What is new in each version: [CHANGELOG.md](CHANGELOG.md).
 ## Install
 
 **On Windows**, download `spacelaunch-setup-x64.exe` from [Releases](https://github.com/RitvikDayal/spacelaunch/releases/latest) and open it. It installs for you only, needs no administrator, and adds SpaceLaunch to the Start menu. It is not signed, so Windows may warn you the first time: "More info", then "Run anyway". The first time, the orb shows you around: it tries your microphone, asks which AI to use and when to ask you, and has you practise in Notepad. Uninstalling keeps your settings, saved keys and the speech model.
+
+**On a Mac** (macOS 14 or newer, Apple silicon): the download comes with one of the next releases, and until then you can build it with the command in the table below. With the download, unpack `spacelaunch-macos-arm64.zip`, move SpaceLaunch to Applications and open it. It is not signed by Apple, so macOS stops it the first time: allow it in System Settings, under Privacy & Security. The first run then asks for two things there: **Accessibility**, to press and type for you and to hear Esc, and **Screen & System Audio Recording**, to see the app you use. The microphone is asked for when you first speak. macOS can forget these after an update; turn SpaceLaunch off and on again in both lists then. When an AI app or a terminal starts SpaceLaunch, macOS asks for that app instead.
 
 **On Linux**, or on Windows without installing, download the archive and unpack it. You can check that a download was built here, from this code:
 
@@ -38,7 +40,7 @@ Below, `PATH` is the full path of the program.
 | Windows 11 | Works; see "Tested" |
 | Linux, X11 | Works through controls only, no clicks by coordinates. Needs `zenity`. The orb opens and takes requests, but needs the AI for each of them |
 | Linux, Wayland | Not tested. Build with `--features wayland` |
-| macOS | Not written yet; it says so and exits |
+| macOS 14 or newer, Apple silicon | New. Tried on macOS 27 with Safari, Zen, Finder, TextEdit, Calculator and System Settings, and few others yet. Build the app with `cargo build --release && sh installer/macos.sh` |
 
 ## The orb
 
@@ -50,7 +52,7 @@ Hold the orb or **Ctrl+Space**, say what you want, and let go. A short click ope
 
 | Request | How it is done |
 |---|---|
-| "scroll down a bit", "again", "go back", "click Settings", "open Calculator" | At once, without an AI (Windows only so far) |
+| "scroll down a bit", "again", "go back", "click Settings", "open Calculator" | At once, without an AI (Windows and macOS) |
 | "undo that", right after it typed or drew something | At once, without an AI |
 | "dictate thanks, see you tomorrow" | Types those words where your cursor is, without an AI |
 | "open YouTube", "search Amazon for a desk lamp", "google how to tie a tie", "go to example.com", "open the downloads folder" | At once: it opens the address, in the browser you are in |
@@ -70,7 +72,7 @@ Hold the orb or **Ctrl+Space**, say what you want, and let go. A short click ope
 
 None of this needs an AI of its own. Your AI can do the same for you, but only in the folders you named, and you are asked before it starts, tells, opens or stops one. It reads their answers without asking. While hands-free is on, only the questions work by voice, because a video could say the rest. Each session uses the plan or key of its own app, with that app's own rules on what it may do; without a window, Codex may only change files in its folder. Claude Code sessions that ask for a permission wait until you open them.
 
-**Skills that come with it** are in [`skills/apps`](skills/apps): browsers, YouTube, Netflix, Prime Video, Gmail, Google Docs, File Explorer, Notepad, Word, Excel, PowerPoint, VS Code, Slack, Discord, Teams, Zoom, Spotify, VLC and Obsidian, and about 50 websites it can open or search by name ([`src/sites.rs`](src/sites.rs)). They use shortcuts, names and addresses, never places on the screen, so the size of the window does not matter. They need Windows so far. Does your app do it another way? Tell it once: "no, press Library first". The AI saves your way in your own skills folder, and yours is used before the one that came with it.
+**Skills that come with it** are in [`skills/apps`](skills/apps): browsers, YouTube, Netflix, Prime Video, Gmail, Google Docs, File Explorer, Finder, Safari, Notepad, TextEdit, Word, Excel, PowerPoint, VS Code, Slack, Discord, Teams, Zoom, Spotify, VLC and Obsidian, and about 50 websites it can open or search by name ([`src/sites.rs`](src/sites.rs)). They use shortcuts, names and addresses, never places on the screen, so the size of the window does not matter. They need Windows or macOS. Does your app do it another way? Tell it once: "no, press Library first". The AI saves your way in your own skills folder, and yours is used before the one that came with it.
 
 **It learns, whichever AI does the work.** SpaceLaunch keeps the steps that worked for a request, with what you said as a blank: "search for tides" becomes "search for ...". The next time, the AI gets them as a hint. When the same steps have worked twice, or at once when you add "and remember how to do this", they are saved in a small text file per app that you can read and change, and from then on the task runs without an AI. If it stops working, the AI takes over, and its new way replaces the old one once it has worked twice. On a website it does not know by name, this starts once there is a file for that site; the AI can write the first one. Requests with "this" or "again", places on the screen, and text the AI made up are not kept. When it is stuck it asks you how you do it, and remembers the answer.
 
@@ -134,16 +136,16 @@ An AI started this way can only use your desktop if you also did its setup above
 
 ## Settings
 
-Right-click the orb and choose Settings, or run `spacelaunch settings`: connect AIs, save their keys, and choose the microphone, what it may do without asking, and whether it starts with Windows. "Show me how it works" in the same menu repeats the first run.
+Right-click the orb and choose Settings, or run `spacelaunch settings`: connect AIs, save their keys, and choose the microphone, what it may do without asking, and whether it opens when you sign in. "Show me how it works" in the same menu repeats the first run.
 
-A key you save there (Windows only so far):
+A key you save there (Windows and macOS):
 
-- is kept encrypted by Windows in its Credential Manager, for your account on this computer. It is not in the settings file.
+- is kept encrypted for your account on this computer, by Windows in its Credential Manager or by macOS in your keychain. It is not in the settings file.
 - is never shown again, not even part of it. You can replace or remove it.
 - belongs to one server, and is not sent to any other, also when the settings change.
 - cannot be reached by the AI: SpaceLaunch refuses to open its own window.
 
-What this cannot stop: a program that already runs under your Windows account can ask Windows for the key, as with any app that saves one. Use a key with a spending limit.
+What this cannot stop: a program that already runs under your account can ask the system for the key, as with any app that saves one. Use a key with a spending limit.
 
 The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows, `~/.config/spacelaunch/config.json` elsewhere, or the file named in `SPACELAUNCH_CONFIG`. A misspelled setting is an error, never ignored.
 
@@ -183,10 +185,10 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
 - `projects`: folders in which AI sessions may be started, also in the folders inside them, two levels down. Without it, sessions are off.
 - `always_ask`: controls whose name contains one of these always need your yes.
 - `never_apps`: apps that can never be shared, by the name `apps` lists.
-- `front`: bring an app to the front when starting to use it. Windows only.
+- `front`: bring an app to the front when starting to use it. Windows and macOS.
 - `live`: with Claude, start on clear parts of a request at a short pause, before you let go. It is told to leave sending, buying and deleting until you are done.
 - `backup`: the AI that takes over a request when the default one is down or its quota is used up. It then gets your request and, like any AI, asks before it sees an app. It does not take over once something was done in an app, when you named an AI, or when the request was started while you were still speaking. It does not know the talk so far.
-- `speak`: read the AI's answers aloud with the voice of Windows. It stops when you speak to the orb, type to it, or press Esc twice. Windows only.
+- `speak`: read the AI's answers aloud with the voice of the system. It stops when you speak to the orb, type to it, or press Esc twice. Windows and macOS.
 - `mode`: how much it asks. `--no-ask` and `--dry-run` on the command line set it for one run.
 
 | Mode | What it does |
@@ -204,7 +206,7 @@ In the default mode:
 - You approve each app in a system dialog before the AI sees it. Only that app's windows are captured. No answer in 40 seconds is a no, and a no holds for two minutes. What runs without an AI, such as "scroll down" or a task it has learned, does not ask this: you just said it, and no screenshot goes to a model. Risky steps in it still ask.
 - It asks again before a control that may send, delete, pay, sign in or close, before one it cannot read, and before Enter or a drag. Typing asks when the keyboard is not in a text field.
 - Password fields are never read or typed into. Password managers are not listed. Dangerous shell text is refused, also when typed in pieces.
-- Your pointer is left alone, with one exception on Windows: when an app takes a drag or a drawing only from the real mouse, SpaceLaunch uses yours for that moment. It stops as soon as you move or press anything, and puts the pointer back when done. Drawing with the pen moves the pointer too, and puts it back. On Windows an app comes to the front when the AI starts to use it; set `"front": false` to leave it where it is and never use your mouse; shortcuts then do not work. In the app you are using, filling a field also puts the cursor there. You can also answer a question by voice: hold and say "yes" or "no"; anything unclear changes nothing. Esc twice stops everything until you share the app again.
+- Your pointer is left alone, with one exception on Windows and macOS: when an app takes a drag or a drawing only from the real mouse, SpaceLaunch uses yours for that moment. It stops as soon as you move or press anything, and puts the pointer back when done. Drawing with the pen moves the pointer too, and puts it back. There an app comes to the front when the AI starts to use it; set `"front": false` to leave it where it is and never use your mouse; shortcuts then do not work. In the app you are using, filling a field also puts the cursor there. You can also answer a question by voice: hold and say "yes" or "no"; anything unclear changes nothing. Esc twice stops everything until you share the app again.
 - It refuses to press a control that moved, changed or now belongs to another question.
 - After typing or scrolling it checks that something changed, and says so when nothing did.
 - A model that gets no picture cannot click by coordinates, only by name. After four failed tries in a row it asks you.
@@ -215,11 +217,12 @@ Screenshots go to the AI you use, and that app may keep copies.
 
 ## Limits
 
-- No shortcuts that reach beyond the app, such as Win keys or Alt+Tab. Other shortcuts need the app in front on Windows.
-- Drawing with the pen (`draw`, `curve`) works on Windows only, and the app has to be in front while it draws. Word keeps only the rough shape of a stroke, so use Paint for pictures.
+- No shortcuts that reach beyond the app, such as Win keys, Alt+Tab, Cmd+Tab or Cmd+Space. Other shortcuts need the app in front.
+- Drawing with the pen (`draw`, `curve`) works on Windows and macOS, and the app has to be in front while it draws. Word keeps only the rough shape of a stroke, so use Paint for pictures.
 - One app and one request at a time. Other AI sessions run beside it, as many as you start.
 - Edge, Chrome and apps built on them ignore keys while another window is in front of them, and their drop-down lists may not open there. It says so.
 - It cannot use Windows Terminal, or apps running as administrator. A minimized window has to be opened by you on Linux, or with `"front": false`.
+- On macOS it does nothing in an app while a password field or Terminal's Secure Keyboard Entry holds the keyboard, because Esc twice could not stop it then.
 - If the app moves to another monitor, share it again.
 - On Windows each share leaves one small system handle open until the program ends.
 - Some AI apps shrink large screenshots, so clicks by coordinates can be off. Controls by number are not affected.
@@ -240,7 +243,7 @@ On one Windows 11 laptop with two monitors, unless it says otherwise.
 | 600 screenshots, then 30 shares | About 60 MB throughout, no growth (0.1) |
 | Linux X11 (Debian 12 container) | The orb opens and takes typed text; typing and pressing arrive in a GTK app (0.1) |
 
-Of the services in Settings only OpenAI was used with a real key. Behind the orb, a ChatGPT plan through Codex filled in a form, and OpenCode answered; Gemini, Grok, Cursor and Copilot were not tried. Not tested: Ollama, LM Studio, the other services, online speech, Wayland, and most everyday apps. Reports are welcome.
+Of the services in Settings only OpenAI was used with a real key. Behind the orb, a ChatGPT plan through Codex filled in a form, and OpenCode answered; Gemini, Grok, Cursor and Copilot were not tried. Not tested: other Mac apps and macOS before 27, Ollama, LM Studio, the other services, online speech, Wayland, and most everyday apps. Reports are welcome.
 
 ## Code
 

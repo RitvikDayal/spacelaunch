@@ -37,7 +37,23 @@ fn or_fail<T>(r: Result<T, String>) -> T {
     })
 }
 
+/// The process that started this one.
+fn parent() -> Option<u32> {
+    #[cfg(unix)]
+    return Some(std::os::unix::process::parent_id());
+    #[cfg(not(unix))]
+    None
+}
+
 fn main() {
+    #[cfg(target_os = "macos")]
+    {
+        config::find_more_programs();
+        // For the first run, which waits until the user turns these on.
+        if std::env::args().skip(1).eq(["access"]) {
+            return println!("{}", platform::access::report());
+        }
+    }
     // Opens even when the settings are wrong, because it says what is.
     if std::env::args().skip(1).eq(["settings"]) {
         return or_fail(window::run());
@@ -45,6 +61,11 @@ fn main() {
     #[cfg(windows)]
     if std::env::args_os().nth(1).is_some_and(|a| a == "in-window") {
         return or_fail(config::in_window(std::env::args_os().skip(2)));
+    }
+    // SpaceLaunch.app was opened: macOS itself starts it, and an AI app never does that.
+    let is_app = cfg!(target_os = "macos") && std::env::args().len() == 1 && parent() == Some(1);
+    if is_app && config::load().is_err() {
+        return or_fail(window::run());
     }
     let settings = or_fail(config::load());
     risk::always_ask(&settings.always_ask);
@@ -66,7 +87,7 @@ fn main() {
     session.sessions = !settings.projects.is_empty();
     let answer = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         // A double click, or a person in a terminal: an AI app talks through a pipe.
-        [] if !no_ask && !dry_run && std::io::stdin().is_terminal() => return or_fail(orb::run(&settings)),
+        [] if is_app || !no_ask && !dry_run && std::io::stdin().is_terminal() => return or_fail(orb::run(&settings)),
         [] | ["--text"] => {
             or_fail(platform::init());
             let (input, output) = (std::io::stdin().lock(), std::io::stdout().lock());

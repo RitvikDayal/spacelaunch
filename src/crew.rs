@@ -740,7 +740,7 @@ fn in_terminal(program: &Path, args: &[String], folder: &Path) -> Result<(), Str
     c.args(args).current_dir(folder);
     c.env("NoDefaultCurrentDirectoryInExePath", "1");
     config::in_a_terminal(c)
-        .spawn()
+        .and_then(|mut c| c.spawn())
         .map(|_| ())
         .map_err(|e| format!("No terminal: {e}"))
 }

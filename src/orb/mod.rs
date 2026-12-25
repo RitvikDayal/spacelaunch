@@ -62,6 +62,16 @@ const TRY: u64 = u64::MAX;
 const OPEN: u64 = 1 << 63;
 /// The orb's radius at the usual size, and as a dot.
 const ROUND: (f32, f32) = (36.0, 9.0);
+/// Screen units per point of the window library. macOS counts the screen in
+/// points too, whatever the sharpness of each display.
+fn scale(ctx: &Context) -> f32 {
+    if cfg!(target_os = "macos") {
+        1.0
+    } else {
+        ctx.pixels_per_point()
+    }
+}
+
 /// The name of the font for titles.
 const STRONG: &str = "strong";
 /// How many requests can wait.
@@ -390,14 +400,34 @@ fn is_first_run() -> bool {
     config::path().is_some_and(|p| !p.exists())
 }
 
+#[cfg(target_os = "macos")]
+pub use desk::in_dock;
 pub use desk::{calm as is_calm, drop_console, start_with_system, starts_with_system};
 pub use voice::microphones;
 
-/// The system's own font, when it is where Windows keeps it.
+/// Where the system keeps its own font, plain and strong, with the number in the file.
+const FONTS: [(&str, u32); 2] = if cfg!(target_os = "macos") {
+    [
+        ("/System/Library/Fonts/HelveticaNeue.ttc", 0),
+        ("/System/Library/Fonts/HelveticaNeue.ttc", 10),
+    ]
+} else {
+    [
+        (r"C:\Windows\Fonts\segoeui.ttf", 0),
+        (r"C:\Windows\Fonts\seguisb.ttf", 0),
+    ]
+};
+
+/// The system's own font, when it is there.
 pub fn fonts(ctx: &Context) {
     let mut f = FontDefinitions::default();
-    if let Ok(b) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
-        f.font_data.insert("system".into(), Arc::new(FontData::from_owned(b)));
+    let read = |(file, index): (&str, u32)| {
+        let mut data = FontData::from_owned(std::fs::read(file).ok()?);
+        data.index = index;
+        Some(Arc::new(data))
+    };
+    if let Some(data) = read(FONTS[0]) {
+        f.font_data.insert("system".into(), data);
         f.families
             .entry(FontFamily::Proportional)
             .or_default()
@@ -405,8 +435,8 @@ pub fn fonts(ctx: &Context) {
     }
     // Without that file, the plain one stands in.
     let mut strong = f.families[&FontFamily::Proportional].clone();
-    if let Ok(b) = std::fs::read(r"C:\Windows\Fonts\seguisb.ttf") {
-        f.font_data.insert(STRONG.into(), Arc::new(FontData::from_owned(b)));
+    if let Some(data) = read(FONTS[1]) {
+        f.font_data.insert(STRONG.into(), data);
         strong.insert(0, STRONG.into());
     }
     f.families.insert(FontFamily::Name(STRONG.into()), strong);
@@ -424,6 +454,10 @@ impl Orb {
     ) -> Result<Orb, String> {
         let ctx = &cc.egui_ctx;
         fonts(ctx);
+        #[cfg(target_os = "macos")]
+        desk::in_dock(false);
+        #[cfg(target_os = "macos")]
+        desk::see_through(TITLE);
         let (tx, news) = channel();
         let wake = ctx.clone();
         link::listen(move |n| {
@@ -555,7 +589,7 @@ impl Orb {
 
     /// Move to where the orb belongs now.
     fn fly(&mut self) {
-        let k = self.ctx.pixels_per_point();
+        let k = scale(&self.ctx);
         let screen = self.orb.and_then(|o| desk::screen_at(o.at.into()));
         self.flight = screen.map(|s| self.home(s, k));
     }
@@ -575,11 +609,16 @@ impl Orb {
         let Some(g) = &mut self.guide else { return };
         let to = match go {
             Go::Unblock => {
+                #[cfg(target_os = "macos")]
+                platform::access::Right::Hear.request();
+                #[cfg(not(target_os = "macos"))]
                 if let Err(e) = platform::launch("ms-settings:privacy-microphone") {
                     g.mic = Some(e);
                 }
                 return;
             }
+            #[cfg(target_os = "macos")]
+            Go::Allow(right) => return right.request(),
             Go::To(step) => Some(step),
             Go::End => None,
         };
@@ -1497,7 +1536,9 @@ impl Orb {
         let quiet = self.since.elapsed();
         // The user's own click is the end of being shown where; the first moment
         // can still hold the click that asked for it.
-        let clicked = |since: Instant| cfg!(windows) && since.elapsed().as_millis() > 500 && desk::button_down();
+        let clicked = |since: Instant| {
+            cfg!(any(windows, target_os = "macos")) && since.elapsed().as_millis() > 500 && desk::button_down()
+        };
         if self.ring.is_some_and(|(_, t)| t.elapsed() > POINTS || clicked(t)) {
             (self.goal, self.ring) = (None, None);
         }
@@ -1575,7 +1616,7 @@ impl Orb {
         // Where it was pressed, or it would trail behind a quick hand.
         let at = ctx.input(|i| i.pointer.press_origin());
         match desk::pointer().and(at) {
-            Some(at) => self.held_at = Some(at.to_vec2() * ctx.pixels_per_point()),
+            Some(at) => self.held_at = Some(at.to_vec2() * scale(ctx)),
             None => ctx.send_viewport_cmd(ViewportCommand::StartDrag),
         }
     }
@@ -1883,7 +1924,7 @@ impl Orb {
     }
 
     fn cursor_window(&self, ctx: &Context, shown: bool, mut pose: Pose, seconds: f32) {
-        let k = ctx.pixels_per_point();
+        let k = scale(ctx);
         let corner = self.cursor.at - Vec2::splat(CURSOR_SIZE / 2.0) * k;
         let mut window = window(CURSOR_TITLE, Vec2::splat(CURSOR_SIZE)).with_mouse_passthrough(true);
         if !desk::place(CURSOR_TITLE, corner.into()) {
@@ -1891,7 +1932,7 @@ impl Orb {
         }
         ctx.show_viewport_immediate(ViewportId::from_hash_of("cursor"), window, |ctx, _| {
             // This monitor may scale differently from the orb's.
-            let middle = CURSOR_SIZE / 2.0 * k / ctx.pixels_per_point();
+            let middle = CURSOR_SIZE / 2.0 * k / scale(ctx);
             (pose.orb, pose.cursor) = (NOWHERE, pos2(middle, middle));
             let panel = egui::CentralPanel::default().frame(egui::Frame::NONE);
             panel.show(ctx, |ui| {
@@ -1934,8 +1975,15 @@ fn open_notepad() -> Result<(), String> {
         std::fs::write(&text, "").map_err(|e| e.to_string())?;
     }
     platform::let_others_show();
-    let editor = if cfg!(windows) { "notepad.exe" } else { "xdg-open" };
+    let (editor, first): (_, &[&str]) = if cfg!(windows) {
+        ("notepad.exe", &[])
+    } else if cfg!(target_os = "macos") {
+        ("/usr/bin/open", &["-a", "TextEdit"])
+    } else {
+        ("xdg-open", &[])
+    };
     Command::new(editor)
+        .args(first)
         .arg(text)
         .spawn()
         .map(|_| ())
@@ -1968,7 +2016,7 @@ impl eframe::App for Orb {
         self.mood.step(self.mood_state(), self.voice.level(), dt, pace);
         self.tap *= (-dt * 7.0).exp();
 
-        let k = ctx.pixels_per_point();
+        let k = scale(ctx);
         let Some(window) = ctx.input(|i| i.viewport().inner_rect) else {
             return ctx.request_repaint();
         };
@@ -2022,7 +2070,7 @@ impl eframe::App for Orb {
         // Always open on Windows: a new window catches clicks for a moment, and
         // the action it flies to would find its target covered. Elsewhere it can
         // be opaque, and would hide the orb.
-        if cfg!(windows) || far || self.goal.is_some() {
+        if cfg!(any(windows, target_os = "macos")) || far || self.goal.is_some() {
             self.cursor_window(ctx, far, pose, seconds);
             // Windows can forget this while the window is open, and a black square covers the orb.
             if self.flown < 3 || self.flown.is_multiple_of(30) {

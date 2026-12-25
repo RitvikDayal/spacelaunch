@@ -12,6 +12,7 @@ jobs:
           - { os: windows-latest, bin: spacelaunch.exe, file: spacelaunch-windows-x64.zip }
           # The oldest supported Ubuntu, so the program runs on newer systems too.
           - { os: ubuntu-22.04, bin: spacelaunch, file: spacelaunch-linux-x64.tar.gz }
+          - { os: macos-15, bin: spacelaunch, file: spacelaunch-macos-arm64.zip }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -19,7 +20,11 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - run: cargo test --locked
       - run: cargo build --locked --release
-      - name: Pack
+      - if: runner.os == 'macOS'
+        name: Pack the app
+        run: sh installer/macos.sh && ditto -c -k --keepParent target/macos/SpaceLaunch.app "${{ matrix.file }}"
+      - if: runner.os != 'macOS'
+        name: Pack
         shell: bash
         run: |
           mkdir out && cp "target/release/${{ matrix.bin }}" LICENSE NOTICE README.md out/
