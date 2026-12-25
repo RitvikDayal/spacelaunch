@@ -301,6 +301,8 @@ fn do_later(workers: &[Worker]) -> Vec<String> {
             }
         }
     }
+    // An answer is gone once the session is told something new.
+    due.sort_by_key(|(_, _, d, _)| !matches!(d, Deed::Say(_)));
     let run = |(w, order, deed, well): (Worker, Order, Deed, bool)| {
         if !well {
             return format!("{} did not finish, so this was left out: {}", w.name, deed.brief());
