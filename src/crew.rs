@@ -551,12 +551,18 @@ fn claude_command() -> Result<Command, String> {
 
 /// What it printed, or what went wrong.
 fn ask_claude(mut c: Command) -> Result<String, String> {
-    fn all_of(mut from: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+    // A helper it leaves behind can hold the pipes open, so nobody waits for their end.
+    fn all_of(mut from: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
+        let (to, got) = channel();
         std::thread::spawn(move || {
-            let mut all = Vec::new();
-            let _ = from.read_to_end(&mut all);
-            all
-        })
+            let mut part = [0; 4096];
+            while let Ok(n @ 1..) = from.read(&mut part) {
+                if to.send(part[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        got
     }
     let failed = |e: std::io::Error| format!("Claude Code did not start: {e}");
     let mut child = c
@@ -577,8 +583,14 @@ fn ask_claude(mut c: Command) -> Result<String, String> {
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    let words = |h: Option<std::thread::JoinHandle<Vec<u8>>>| {
-        let all = h.and_then(|h| h.join().ok()).unwrap_or_default();
+    let until = Instant::now() + Duration::from_secs(1);
+    let words = |got: Option<Receiver<Vec<u8>>>| {
+        let next = || {
+            got.as_ref()?
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+                .ok()
+        };
+        let all: Vec<u8> = std::iter::from_fn(next).flatten().collect();
         String::from_utf8_lossy(&all).trim().to_string()
     };
     let (said, wrong) = (words(said), words(wrong));
@@ -723,28 +735,7 @@ fn program(settings: &Config, who: &str) -> Result<(PathBuf, String, Vec<String>
     Ok((found, stem, args.to_vec()))
 }
 
-/// Run a program in the console window this process got for it. Without this step it
-/// would write to our own output, and that is where an AI app listens to us.
-#[cfg(windows)]
-pub fn in_window(mut run: impl Iterator<Item = std::ffi::OsString>) -> Result<(), String> {
-    let console = |name| {
-        let file = fs::OpenOptions::new().read(true).write(true).open(name);
-        file.map(Stdio::from).map_err(|e| format!("No console: {e}"))
-    };
-    let mut c = Command::new(run.next().ok_or("no program")?);
-    c.args(run)
-        .stdin(console("CONIN$")?)
-        .stdout(console("CONOUT$")?)
-        .stderr(console("CONOUT$")?);
-    c.status().map(|_| ()).map_err(|e| e.to_string())
-}
-
 fn in_terminal(program: &Path, args: &[String], folder: &Path) -> Result<(), String> {
-    #[cfg(windows)]
-    let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-    #[cfg(windows)]
-    c.arg("in-window").arg(program);
-    #[cfg(not(windows))]
     let mut c = Command::new(program);
     c.args(args).current_dir(folder);
     c.env("NoDefaultCurrentDirectoryInExePath", "1");

@@ -556,12 +556,36 @@ pub(crate) fn on_its_own(c: &mut Command) {
     std::os::unix::process::CommandExt::process_group(c, 0);
 }
 
+/// A window of its own for this command; `in_window` runs it there.
 #[cfg(windows)]
-pub(crate) fn in_a_terminal(mut c: Command) -> Command {
+pub(crate) fn in_a_terminal(c: Command) -> Command {
     const CREATE_NEW_CONSOLE: u32 = 0x10;
     let flags = CREATE_NEW_CONSOLE | CREATE_BREAKAWAY_FROM_JOB;
-    std::os::windows::process::CommandExt::creation_flags(&mut c, flags);
-    c
+    let mut t = Command::new(std::env::current_exe().unwrap_or_else(|_| "spacelaunch".into()));
+    t.arg("in-window").arg(c.get_program()).args(c.get_args());
+    t.envs(c.get_envs().filter_map(|(k, v)| Some((k, v?))));
+    if let Some(d) = c.get_current_dir() {
+        t.current_dir(d);
+    }
+    std::os::windows::process::CommandExt::creation_flags(&mut t, flags);
+    t
+}
+
+/// Run a program in the console window this process got for it. Without this step it
+/// would write to our own output, and that is where an AI app listens to us.
+#[cfg(windows)]
+pub fn in_window(mut run: impl Iterator<Item = std::ffi::OsString>) -> Result<(), String> {
+    let console = |name| {
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(name);
+        file.map(std::process::Stdio::from)
+            .map_err(|e| format!("No console: {e}"))
+    };
+    let mut c = Command::new(run.next().ok_or("no program")?);
+    c.args(run)
+        .stdin(console("CONIN$")?)
+        .stdout(console("CONOUT$")?)
+        .stderr(console("CONOUT$")?);
+    c.status().map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[cfg(not(windows))]

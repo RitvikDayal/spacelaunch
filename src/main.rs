@@ -44,7 +44,7 @@ fn main() {
     }
     #[cfg(windows)]
     if std::env::args_os().nth(1).is_some_and(|a| a == "in-window") {
-        return or_fail(crew::in_window(std::env::args_os().skip(2)));
+        return or_fail(config::in_window(std::env::args_os().skip(2)));
     }
     let settings = or_fail(config::load());
     risk::always_ask(&settings.always_ask);
