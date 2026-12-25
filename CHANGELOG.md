@@ -2,6 +2,12 @@
 
 What changed for users, newest first. A pull request that users notice adds a line under "Unreleased".
 
+## Unreleased
+
+**Fixed**
+- More buttons ask first, such as Deploy, Upload, Turn off, Withdraw, Paste and Reveal, also with a number in the name.
+- After a click on an empty part of a page, typing asks first. The letters can be shortcuts there.
+
 ## 0.6.0 (2026-12-25)
 
 One place for all your AI sessions, and Esc twice now always holds.

@@ -279,7 +279,6 @@ impl View {
     }
     /// Whether what is typed goes into a text. On a web page, letters can be shortcuts.
     fn has_cursor(&self) -> bool {
-        let edits = |e: &AxElement| e.role == "field" || e.role == "document" && e.value.is_some();
         let mut focused = self.elements.iter().filter(|e| e.focused).peekable();
         focused.peek().is_some() && focused.all(edits)
     }
@@ -858,6 +857,8 @@ impl Hand {
                 }
                 Err(e) => {
                     let how = self.seen.as_ref().map_or(String::new(), |v| v.choosing(&line));
+                    // A tab in a text can have moved the keyboard before it failed.
+                    self.in_text = false;
                     out += &format!("FAILED: {r}: {e}\n{how}Later lines were not run.\n");
                     break;
                 }
@@ -1437,7 +1438,7 @@ impl Hand {
                 let (x, y) = line.point().ok_or("no point")?;
                 let under = now.at(x, y);
                 let drag = matches!(line, Line::Drag { .. });
-                self.in_text = !drag && under.first().is_some_and(|el| risk::takes_text(el));
+                self.in_text = !drag && under.first().is_some_and(|el| edits(el));
                 if drag {
                     return Ok(Some((what, "a drag can move or change things".into())));
                 }
@@ -1490,7 +1491,7 @@ impl Hand {
             Line::Press { .. } => {
                 let keys = cmd.keys.clone().unwrap_or_default();
                 let has = |k: &str| keys.iter().any(|p| p == k);
-                if has("tab") {
+                if has("tab") || has("escape") {
                     self.in_text = false;
                 }
                 if keys == ["return"] && self.just_typed {
@@ -1512,6 +1513,11 @@ impl Hand {
             _ => None,
         })
     }
+}
+
+/// Whether letters go into its text. A page without a value can take them as shortcuts.
+fn edits(el: &AxElement) -> bool {
+    risk::takes_text(el) && (el.role != "document" || el.value.is_some())
 }
 
 /// Whether two pictures differ around these strokes. Elsewhere a text cursor

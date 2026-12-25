@@ -757,6 +757,32 @@ fn typing_asks_unless_the_keyboard_is_in_a_text() {
 }
 
 #[test]
+fn a_click_is_no_proof_that_letters_go_into_a_text() {
+    let click = "click 200 115";
+    for (role, value, lines, asks) in [
+        ("field", None, vec![click, r#"type "x""#], false),
+        ("document", Some(""), vec![click, r#"type "x""#], false),
+        ("document", None, vec![click, r#"type "x""#], true),
+        ("field", None, vec![click, "press Escape", r#"type "x""#], true),
+        ("field", None, vec![click, "type \"a\tb\"", r#"type "x""#], true),
+    ] {
+        let mut r = rig(true);
+        {
+            let mut tree = r.fake.tree.borrow_mut();
+            let it = &mut tree[0].children[0];
+            (it.role, it.value) = (role.into(), value.map(String::from));
+        }
+        let out: String = lines.iter().map(|l| act(&mut r, &[l]).unwrap()).collect();
+        let asked = r.asked.borrow();
+        assert_eq!(
+            asked.iter().any(|q| q.contains(r#"type "x""#)),
+            asks,
+            "{role} {lines:?} {asked:?} {out}"
+        );
+    }
+}
+
+#[test]
 fn a_key_after_a_fill_needs_the_keyboard_in_that_field() {
     for (focused, runs) in [(false, false), (true, true)] {
         let mut r = rig_mode(true, |_| (), Consent::NoAsk);

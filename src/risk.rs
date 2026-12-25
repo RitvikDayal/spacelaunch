@@ -15,6 +15,11 @@ static RISKY: LazyLock<Regex> = LazyLock::new(|| {
         r"card number|cvv|cvc|security code|verification code|one.time code|otp|iban|",
         r"accept|agree|allow|authori[sz]e|approve|grant|confirm|close|quit|exit|shut ?down|restart|reboot|empty|clear all|run|",
         r"pin|account number|routing number|(recovery|seed) phrase|private key|social security|ssn|",
+        r"destroy|deploy|upload|wipe|terminate|revoke|(de|in)activate|disable|turn off|switch off|force stop|end (task|process|session)|",
+        r"clear (browsing|history|data|cache|storage|cookies|site)|drop (table|database|column|schema)|merge pull request|",
+        r"block (user|sender|account|contact|this|number)|withdraw|donate|sell|book now|reserve|leave (group|team|server|organi[sz]ation)|",
+        // What is copied can be a secret, and shown dots are one.
+        r"paste|reveal|unmask|show (key|secret|token)|",
         // Other languages in Latin letters. Names with accents or another script ask anyway.
         r"invia|elimina|cancella|rimuovi|acquista|paga|conferma|accedi|",
         r"verwijder(en)?|verzend(en)?|verstuur|betaal|betalen|kopen|",
@@ -104,7 +109,11 @@ pub fn reason(el: &AxElement) -> Option<String> {
         return Some(OWN_WORD.into());
     }
     for n in &names {
-        if RISKY.is_match(&CAMEL.replace_all(n, "$1 $2").replace('_', " ")) {
+        if RISKY.is_match(
+            &CAMEL
+                .replace_all(n, "$1 $2")
+                .replace(|c: char| c == '_' || c.is_ascii_digit(), " "),
+        ) {
             return Some("its name suggests an action that may be hard to undo".into());
         }
         if n.chars().any(|c| !c.is_ascii() && !PLAIN.contains(&c)) {
@@ -170,10 +179,37 @@ mod tests {
             "Access token",
             "Expiry date",
             "Empty Recycle Bin",
+            "Delete2",
+            "2Send",
+            "Destroy droplet",
+            "Deploy to production",
+            "Upload",
+            "Turn off",
+            "Disable protection",
+            "Deactivate account",
+            "Clear browsing data",
+            "Merge pull request",
+            "Revoke access",
+            "End task",
+            "Withdraw",
+            "Block user",
+            "Wipe disk",
+            "Paste",
+            "Reveal",
         ] {
             assert!(reason(&button(n)).is_some(), "{n:?}");
         }
-        for n in ["Bold", "Next page", "Postcard view", "Search…"] {
+        for n in [
+            "Bold",
+            "Next page",
+            "Postcard view",
+            "Search…",
+            "Heading 2",
+            "Merge & Center",
+            "Uploads",
+            "Block quote",
+            "Drop shadow",
+        ] {
             assert!(reason(&button(n)).is_none(), "{n:?}");
         }
     }
