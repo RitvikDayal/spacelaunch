@@ -238,17 +238,18 @@ fn minutes(said: &str) -> Option<u64> {
     let ones = "one two three four five six seven eight nine ten eleven twelve".split(' ');
     let tens = "twenty thirty forty fifty sixty seventy eighty ninety".split(' ');
     let (mut all, mut unit, mut n, mut half) = (0, 0, None, false);
-    let (mut after_ten, mut after_a) = (false, false);
+    let (mut after_ten, mut after_a, mut after_and) = (false, false, false);
     for w in said.to_lowercase().replace('-', " ").split(' ') {
         let (was_ten, was_a) = (std::mem::take(&mut after_ten), std::mem::take(&mut after_a));
+        let was_and = std::mem::take(&mut after_and);
         match w {
-            "and" => {}
+            "and" => after_and = true,
             // "half an hour" and "two and a half hours".
-            "a" | "an" if half || n.is_some() => {}
+            "a" | "an" if half || n.is_some() => after_and = was_and,
             "a" | "an" => (n, after_a) = (Some(1), true),
-            "half" if half => return None,
+            "half" if half || n.is_some_and(|n| n > 1) && !was_and => return None,
             // The "a" in "a half" is no hour of its own.
-            "half" => (n, half) = (n.filter(|_| !was_a), true),
+            "half" => (n, half) = (n.filter(|_| was_and && !was_a), true),
             "hour" | "hours" | "hr" | "hrs" | "min" | "mins" | "minute" | "minutes" => {
                 unit = if w.starts_with('h') { 60 } else { 1 };
                 if n.is_none() && !half || half && unit == 1 {
@@ -1654,6 +1655,9 @@ mod tests {
             ("in 2 hrs start claude in web to tidy up", 120),
             ("in 2 hours 30 minutes start claude in web to tidy up", 150),
             ("in thirty-five mins start claude in web to tidy up", 35),
+            ("in one half hour start claude in web to tidy up", 30),
+            ("in one and a half hours start claude in web to tidy up", 90),
+            ("in two half hours start claude in web to tidy up", 0),
             ("in two three hours start claude in web to tidy up", 0),
             ("in 5-10 minutes start claude in web to tidy up", 0),
             ("in half a minute start claude in web to tidy up", 0),
