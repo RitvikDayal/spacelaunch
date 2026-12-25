@@ -259,7 +259,7 @@ struct Request {
 enum Crew {
     Answer(u64, Result<String, String>),
     /// It was about something else.
-    Not(u64, String),
+    Not(u64, String, Option<isize>),
     News(String),
 }
 
@@ -315,6 +315,9 @@ struct Orb {
     orders: Orders,
     /// Shown once nothing else is.
     crew_news: VecDeque<String>,
+    /// What was last said about them, after which answer of the AI. Not `answer`
+    /// itself: a question mark there has the next request taken for a reply.
+    crew_said: (String, String),
     keys: Receiver<GlobalHotKeyEvent>,
     /// Dropping it would give the shortcut back.
     _manager: Option<GlobalHotKeyManager>,
@@ -528,6 +531,7 @@ impl Orb {
             crew,
             orders: Orders::default(),
             crew_news: VecDeque::new(),
+            crew_said: Default::default(),
             keys,
             _manager: manager,
             press: Press::default(),
@@ -894,18 +898,20 @@ impl Orb {
         self.show(State::Thinking, request);
         let (to, ctx, request) = (self.crew.0.clone(), self.ctx.clone(), request.to_string());
         let (begun, stops) = (self.orders.begin(), self.orders.stops.clone());
+        let front = self.front;
         std::thread::spawn(move || {
             platform::let_others_show();
             let found = crew::look_up(&order, &settings, false);
+            let wanted = || stops.load(Ordering::SeqCst) == begun;
             // Esc twice came first.
-            if stops.load(Ordering::SeqCst) != begun {
+            if !wanted() {
                 return;
             }
             let refused = "Click me and type that, or turn hands-free off and say it again.";
             let _ = to.send(match found {
-                Ok(None) => Crew::Not(begun, request),
+                Ok(None) => Crew::Not(begun, request, front),
                 Ok(Some(d)) if overheard && d.question().is_some() => Crew::Answer(begun, Err(refused.into())),
-                Ok(Some(d)) => Crew::Answer(begun, d.act(&settings)),
+                Ok(Some(d)) => Crew::Answer(begun, d.act(&settings, settings.mode, &wanted)),
                 Err(e) => Crew::Answer(begun, Err(e)),
             });
             ctx.request_repaint();
@@ -918,17 +924,26 @@ impl Orb {
         while let Ok(c) = self.crew.1.try_recv() {
             match c {
                 Crew::News(n) => self.crew_news.push_back(n),
-                Crew::Not(begun, _) | Crew::Answer(begun, _) if !self.orders.end(begun) => {
+                Crew::Not(begun, ..) | Crew::Answer(begun, _) if !self.orders.end(begun) => {
                     // It was done before the stop, so the user has to know.
                     if let Crew::Answer(_, Ok(a)) = c {
                         self.crew_news.push_back(a);
                     }
                 }
                 // Not over what the user says now.
-                Crew::Not(_, request) if self.talk.on || self.talk.reading => {
-                    self.next.push_back((request, self.front));
+                Crew::Not(_, request, front) if self.talk.on || self.talk.reading => {
+                    self.next.push_back((request, front));
                 }
-                Crew::Not(_, request) => drop(self.submit_here(&request)),
+                // About the window the user was in then.
+                Crew::Not(_, request, front) => {
+                    if front != self.front && front.is_some_and(|w| !desk::raise(w)) {
+                        self.fail(&format!("The window for \u{201c}{request}\u{201d} is closed."));
+                        continue;
+                    }
+                    let now = std::mem::replace(&mut self.front, front);
+                    self.submit_here(&request);
+                    self.front = now;
+                }
                 Crew::Answer(_, a) if self.working() || self.talk.on || self.talk.reading => {
                     self.crew_news.push_back(a.unwrap_or_else(|e| e));
                 }
@@ -947,6 +962,7 @@ impl Orb {
     }
 
     fn say(&mut self, what: &str) {
+        self.crew_said = (self.answer.clone(), what.into());
         self.show(State::Done, shorten(what));
         if !self.talk.on && config::load().is_ok_and(|c| c.speak) {
             self.speaker.say(what);
@@ -1699,7 +1715,9 @@ impl Orb {
         }
         r.context_menu(|ui| {
             if ui.button("Copy the last answer").clicked() {
-                ui.ctx().copy_text(self.answer.clone());
+                let (before, said) = &self.crew_said;
+                let newer = !said.is_empty() && *before == self.answer;
+                ui.ctx().copy_text(if newer { said } else { &self.answer }.clone());
                 ui.close();
             }
             if ui.button("Settings").clicked() {
