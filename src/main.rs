@@ -104,6 +104,7 @@ fn main() {
         ["sessions"] if settings.projects.is_empty() => or_fail(Err(crew::OFF.into())),
         ["sessions"] => return println!("{}", crew::table(&crew::all())),
         ["sessions", order] => match crew::heard(order, &settings) {
+            Some(crew::Order::After(..) | crew::Order::Forget) => Err("only the orb can wait for a session. Tell it there".into()),
             Some(order) => match crew::look_up(&order, &settings, false) {
                 Ok(Some(deed)) => deed.act(&settings, consent, &|| true),
                 Ok(None) => Err("No session is called that.".into()),

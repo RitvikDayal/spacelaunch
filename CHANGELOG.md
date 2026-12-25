@@ -8,6 +8,7 @@ One place for all your AI sessions, and SpaceLaunch runs on macOS.
 
 **New**
 - Start, follow and stop Claude Code, Codex and OpenCode sessions by voice, by typing, or with `spacelaunch sessions`: "start claude in money manager to fix the login test", "who needs me", "what did the money manager session say". The orb tells you when one is done or needs you. Off until you name your project folders in the settings, on the new page Sessions.
+- Line up work for them: "when the money manager session is done, tell it to run the tests". If the session fails, the next step is left out and the orb says so.
 - SpaceLaunch runs on macOS 14 and newer, on Apple silicon: the orb, the tools for AI apps, keys in the keychain, answers read aloud, and opening when you sign in. The first run asks for what macOS wants you to allow. It was tried with Safari, Zen, Finder, TextEdit, Calculator and System Settings, so reports about other apps are welcome.
 - The skills that come with it know the shortcuts of a Mac, and there are new ones for Finder, Safari and TextEdit.
 

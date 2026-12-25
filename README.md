@@ -68,6 +68,7 @@ Hold the orb or **Ctrl+Space**, say what you want, and let go. A short click ope
 | "what's running", "who needs me" | Every Claude Code session on the computer, and the Codex and OpenCode ones started here; those that need you come first |
 | "start claude in money manager to fix the login test" | It works without a window. The orb tells you when it is done or needs you. Add "in a terminal" for a window |
 | "tell the money manager session to add a test" | It goes on, and still knows the talk |
+| "when the money manager session is done, tell it to run the tests", "after the web session is done, start codex in api to update the client" | It waits for that session, also for hours, and says what it did. "What's running" lists what waits, "forget what waits" drops it. The orb has to stay open |
 | "what did the money manager session say", "open the ... session", "stop the ... session" | Its last answer; the talk in a terminal; the end of it |
 
 None of this needs an AI of its own. Your AI can do the same for you, but only in the folders you named, and you are asked before it starts, tells, opens or stops one. It reads their answers without asking. While hands-free is on, only the questions work by voice, because a video could say the rest. Each session uses the plan or key of its own app, with that app's own rules on what it may do; without a window, Codex may only change files in its folder. Claude Code sessions that ask for a permission wait until you open them.
