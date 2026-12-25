@@ -98,6 +98,10 @@ pub fn is_control(el: &AxElement) -> bool {
     !matches!(el.role.as_str(), "document" | "text" | "image" | "row" | "menubar")
 }
 
+fn is_risky(words: &str) -> bool {
+    RISKY.is_match(words) || RISKY_FIRST.is_match(words)
+}
+
 /// Why using this control needs a yes, or None. Words the list cannot judge,
 /// in another script or with accents, ask: that also covers lookalike letters.
 pub fn reason(el: &AxElement) -> Option<String> {
@@ -116,7 +120,7 @@ pub fn reason(el: &AxElement) -> Option<String> {
     for n in &names {
         let spaced = CAMEL.replace_all(n, "$1 $2");
         let words = spaced.replace(|c: char| c == '_' || c.is_ascii_digit(), " ");
-        if RISKY.is_match(&words) || RISKY_FIRST.is_match(&words) {
+        if is_risky(&words) {
             return Some("its name suggests an action that may be hard to undo".into());
         }
         if n.chars().any(|c| !c.is_ascii() && !PLAIN.contains(&c)) {
@@ -125,7 +129,7 @@ pub fn reason(el: &AxElement) -> Option<String> {
     }
     let backs_out = names.first().is_some_and(|n| BACKS_OUT.is_match(n.trim()));
     match &el.dialog {
-        Some(d) if !backs_out && (RISKY.is_match(d) || UNSAVED.is_match(d) || !d.is_ascii()) => {
+        Some(d) if !backs_out && (is_risky(d) || UNSAVED.is_match(d) || !d.is_ascii()) => {
             Some(format!("it answers a dialog: {d:?}"))
         }
         _ => None,
@@ -237,6 +241,11 @@ mod tests {
         assert!(reason(&under("Cancel")).is_none());
         assert!(reason(&under("Cancel subscription")).is_some());
         assert!(reason(&under("No")).is_some());
+        let destroys = AxElement {
+            dialog: Some("Destroy droplet?".into()),
+            ..button("OK")
+        };
+        assert!(reason(&destroys).is_some());
         let unsaved = AxElement {
             dialog: Some("Do you want to keep the changes to Report? They are not saved.".into()),
             ..button("No")
