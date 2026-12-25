@@ -83,6 +83,11 @@ pub fn is_search(el: &AxElement) -> bool {
 /// The reason for a word from `always_ask`, which asks in every mode.
 pub const OWN_WORD: &str = "your settings say to ask about it";
 
+/// Something to use, so not a page or what is only shown on it.
+pub fn is_control(el: &AxElement) -> bool {
+    !matches!(el.role.as_str(), "document" | "text" | "image" | "row" | "menubar")
+}
+
 /// Why using this control needs a yes, or None. Words the list cannot judge,
 /// in another script or with accents, ask: that also covers lookalike letters.
 pub fn reason(el: &AxElement) -> Option<String> {

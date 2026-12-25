@@ -12,6 +12,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 - Esc twice holds in `no-ask` mode too: the AI cannot use an app again before you say yes, and an AI run by `spacelaunch run` ends at once.
 - Esc twice also drops the requests that wait in the orb while an answer is on show, and stops a step whose control is just being looked up.
 - On Windows, when another program changes the settings file, SpaceLaunch waits until you have looked at it in the settings window.
+- On a page with too many controls to read them all, a click on a place where none was read asks first. A button there could be missed before.
 
 **Changed**
 - The orb uses about half as much of the processor while it waits for you.

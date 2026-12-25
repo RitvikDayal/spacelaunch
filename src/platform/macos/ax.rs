@@ -544,6 +544,8 @@ pub struct MacAx {
     woken: Option<TargetBinding>,
     /// What the last list was made of. The session reads it anew right before it acts.
     found: Vec<(AxNode, Element)>,
+    /// Something could not be read, or was too much to read.
+    cut: bool,
 }
 
 /// Browsers and apps made with one list their pages only when asked to.
@@ -724,9 +726,14 @@ impl Accessibility for MacAx {
             .collect();
         let focus = get::<AXUIElement>(&app, "AXFocusedUIElement").map(|f| is_password(&f).unwrap_or(true));
         let listed = reader.found.iter().any(|(n, _)| n.secure && n.focused);
+        self.cut = reader.missed;
         tree.extend(unseen_focus(target, focus, reader.missed, listed));
         self.found = reader.found;
         Ok(tree)
+    }
+
+    fn was_cut(&self) -> bool {
+        self.cut
     }
 
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {

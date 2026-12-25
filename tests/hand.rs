@@ -24,6 +24,7 @@ struct Rig {
     ctrl: Rc<Cell<u32>>,
     /// During which read of the controls the user presses Esc twice.
     esc_at: Rc<Cell<Option<u32>>>,
+    cut: Rc<Cell<bool>>,
 }
 
 /// The fake screen with a window that tests can move.
@@ -56,6 +57,8 @@ struct Interrupted(
     Box<dyn Accessibility>,
     Rc<Cell<Option<u32>>>,
     Rc<RefCell<Vec<UserEvent>>>,
+    /// Whether it was too much to read.
+    Rc<Cell<bool>>,
 );
 
 impl Accessibility for Interrupted {
@@ -65,6 +68,9 @@ impl Accessibility for Interrupted {
         }
         self.1.set(self.1.get().and_then(|n| n.checked_sub(1)));
         self.0.tree(target, region, frame)
+    }
+    fn was_cut(&self) -> bool {
+        self.3.get()
     }
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
         self.0.act(target, element, action)
@@ -121,7 +127,8 @@ fn rig_mode(yes: bool, change: impl Fn(&mut AxNode) + 'static, consent: Consent)
     let asked: Rc<RefCell<Vec<String>>> = Rc::default();
     let user: Rc<RefCell<Vec<UserEvent>>> = Rc::default();
     let esc_at: Rc<Cell<Option<u32>>> = Rc::default();
-    backends.ax = Box::new(Interrupted(backends.ax, esc_at.clone(), user.clone()));
+    let cut: Rc<Cell<bool>> = Rc::default();
+    backends.ax = Box::new(Interrupted(backends.ax, esc_at.clone(), user.clone(), cut.clone()));
     let drawn: Rc<RefCell<Vec<Stroke>>> = Rc::default();
     let ctrl: Rc<Cell<u32>> = Rc::default();
     let held = ctrl.clone();
@@ -154,6 +161,7 @@ fn rig_mode(yes: bool, change: impl Fn(&mut AxNode) + 'static, consent: Consent)
         drawn,
         ctrl,
         esc_at,
+        cut,
     }
 }
 
@@ -264,6 +272,20 @@ fn some_things_never_run_even_with_a_yes() {
             "{bad}"
         );
     }
+}
+
+#[test]
+fn a_click_on_a_page_too_long_to_read_asks() {
+    let mut r = rig(false);
+    let page = node("document", "News", [0, 0, 1280, 700]);
+    r.fake.tree.borrow_mut()[0].children.push(page);
+    assert!(act(&mut r, &["click 600 600"]).unwrap().contains("ok:"));
+    // The controls stay the same, but now some are missing.
+    r.cut.set(true);
+    let out = act(&mut r, &["click 600 600"]).unwrap();
+    assert!(out.contains("the user said no"), "{out}");
+    assert!(act(&mut r, &["click 150 210"]).unwrap().contains("ok:"), "it is known");
+    assert_eq!(r.asked.borrow().len(), 1);
 }
 
 #[test]

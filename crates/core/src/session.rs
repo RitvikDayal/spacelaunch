@@ -178,7 +178,7 @@ pub struct Client<T: Transport> {
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
-    last_table: Option<(Vec<AxElement>, [u32; 2])>,
+    last_table: Option<(Vec<AxElement>, [u32; 2], bool, bool)>,
     table_serial: u32,
     arbiter: InputArbiter,
     /// Commands not finished yet, the running one first.
@@ -429,7 +429,8 @@ impl<T: Transport> Client<T> {
             return Ok(());
         }
         let (elements, truncated) = privacy::element_table(&tree, target, size);
-        if self.last_table.as_ref() == Some(&(elements.clone(), size))
+        let cut = self.b.ax.was_cut();
+        if self.last_table.as_ref() == Some(&(elements.clone(), size, truncated, cut))
             && let Some((table, _)) = self.tables.back()
         {
             let table = table.clone();
@@ -441,6 +442,7 @@ impl<T: Transport> Client<T> {
                     frame: size,
                     elements: None,
                     truncated: None,
+                    cut,
                     unchanged: Some(true),
                 },
             );
@@ -451,7 +453,7 @@ impl<T: Transport> Client<T> {
         while self.tables.len() > KEEP_TABLES {
             self.tables.pop_front();
         }
-        self.last_table = Some((elements.clone(), size));
+        self.last_table = Some((elements.clone(), size, truncated, cut));
         self.send(
             ev::AX_ELEMENTS,
             &AxElements {
@@ -460,6 +462,7 @@ impl<T: Transport> Client<T> {
                 frame: size,
                 elements: Some(elements),
                 truncated: truncated.then_some(true),
+                cut,
                 unchanged: None,
             },
         )
