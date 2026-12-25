@@ -19,7 +19,7 @@ What is new in each version: [CHANGELOG.md](CHANGELOG.md).
 
 **On Windows**, download `spacelaunch-setup-x64.exe` from [Releases](https://github.com/RitvikDayal/spacelaunch/releases/latest) and open it. It installs for you only, needs no administrator, and adds SpaceLaunch to the Start menu. It is not signed, so Windows may warn you the first time: "More info", then "Run anyway". The first time, the orb shows you around: it tries your microphone, asks which AI to use and when to ask you, and has you practise in Notepad. Uninstalling keeps your settings, saved keys and the speech model.
 
-**On a Mac** (macOS 14 or newer, Apple silicon), download `spacelaunch-macos-arm64.zip`, unpack it, move SpaceLaunch to Applications and open it. It is not signed by Apple, so macOS stops it the first time: allow it in System Settings, under Privacy & Security. The first run then asks for two things there: **Accessibility**, to press and type for you and to hear Esc, and **Screen & System Audio Recording**, to see the app you use. The microphone is asked for when you first speak. macOS can forget these after an update; turn SpaceLaunch off and on again in both lists then. When an AI app or a terminal starts SpaceLaunch, macOS asks for that app instead.
+**On a Mac** (macOS 14 or newer, Apple silicon): the download comes with one of the next releases, and until then you can build it with the command in the table below. With the download, unpack `spacelaunch-macos-arm64.zip`, move SpaceLaunch to Applications and open it. It is not signed by Apple, so macOS stops it the first time: allow it in System Settings, under Privacy & Security. The first run then asks for two things there: **Accessibility**, to press and type for you and to hear Esc, and **Screen & System Audio Recording**, to see the app you use. The microphone is asked for when you first speak. macOS can forget these after an update; turn SpaceLaunch off and on again in both lists then. When an AI app or a terminal starts SpaceLaunch, macOS asks for that app instead.
 
 **On Linux**, or on Windows without installing, download the archive and unpack it. You can check that a download was built here, from this code:
 
@@ -27,7 +27,7 @@ What is new in each version: [CHANGELOG.md](CHANGELOG.md).
 gh attestation verify spacelaunch-windows-x64.zip --repo RitvikDayal/spacelaunch
 ```
 
-**Or build it** with [Rust](https://rustup.rs) 1.88 or newer:
+**Or build it** with [Rust](https://rustup.rs) 1.89 or newer:
 
 ```
 cargo install --locked --git https://github.com/RitvikDayal/spacelaunch
@@ -60,6 +60,17 @@ Hold the orb or **Ctrl+Space**, say what you want, and let go. A short click ope
 | Something it learned before, such as "search for tides" | At once, when the saved steps are only lines to send |
 | "where do I save this?", "how do I turn on captions?" | By your AI, which points: a ring around the place and a few words, until you click. It presses nothing |
 | Anything else | By your AI: `claude` unless the settings name another |
+
+**Your other AI sessions.** One place for the Claude Code, Codex and OpenCode sessions on your computer, by voice, by typing or with `spacelaunch sessions`. It is off until you name the folders they may work in, with `"projects"` in the settings.
+
+| Say | What happens |
+|---|---|
+| "what's running", "who needs me" | Every Claude Code session on the computer, and the Codex and OpenCode ones started here; those that need you come first |
+| "start claude in money manager to fix the login test" | It works without a window. The orb tells you when it is done or needs you. Add "in a terminal" for a window |
+| "tell the money manager session to add a test" | It goes on, and still knows the talk |
+| "what did the money manager session say", "open the ... session", "stop the ... session" | Its last answer; the talk in a terminal; the end of it |
+
+None of this needs an AI of its own. Your AI can do the same for you, but only in the folders you named, and you are asked before it starts, tells, opens or stops one. It reads their answers without asking. While hands-free is on, only the questions work by voice, because a video could say the rest. Each session uses the plan or key of its own app, with that app's own rules on what it may do; without a window, Codex may only change files in its folder. Claude Code sessions that ask for a permission wait until you open them.
 
 **Skills that come with it** are in [`skills/apps`](skills/apps): browsers, YouTube, Netflix, Prime Video, Gmail, Google Docs, File Explorer, Finder, Safari, Notepad, TextEdit, Word, Excel, PowerPoint, VS Code, Slack, Discord, Teams, Zoom, Spotify, VLC and Obsidian, and about 50 websites it can open or search by name ([`src/sites.rs`](src/sites.rs)). They use shortcuts, names and addresses, never places on the screen, so the size of the window does not matter. They need Windows or macOS. Does your app do it another way? Tell it once: "no, press Library first". The AI saves your way in your own skills folder, and yours is used before the one that came with it.
 
@@ -159,7 +170,8 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
   "instructions": "Call me Sam. Use Outlook for mail.",
   "speech": { "url": "https://api.openai.com/v1", "model": "MODEL", "key_env": "OPENAI_API_KEY" },
   "skills": "C:/Users/me/notes/app-skills",
-  "notes": "C:/Users/me/notes"
+  "notes": "C:/Users/me/notes",
+  "projects": ["C:/Users/me/code"]
 }
 ```
 
@@ -170,6 +182,7 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
 - `instructions`: what you want every AI to know or do. They go to Claude and to models you use by key or on this computer; other AI apps have a file of their own for this.
 - `skills`: the folder for what it learned; without it, a `skills` folder beside the settings. What has worked only once is in `practice.json` beside the settings.
 - `notes`: a folder of your own notes the AI may search, for example an Obsidian vault. Without it, it has none.
+- `projects`: folders in which AI sessions may be started, also in the folders inside them, two levels down. Without it, sessions are off.
 - `always_ask`: controls whose name contains one of these always need your yes.
 - `never_apps`: apps that can never be shared, by the name `apps` lists.
 - `front`: bring an app to the front when starting to use it. Windows and macOS.
@@ -206,7 +219,7 @@ Screenshots go to the AI you use, and that app may keep copies.
 
 - No shortcuts that reach beyond the app, such as Win keys, Alt+Tab, Cmd+Tab or Cmd+Space. Other shortcuts need the app in front.
 - Drawing with the pen (`draw`, `curve`) works on Windows and macOS, and the app has to be in front while it draws. Word keeps only the rough shape of a stroke, so use Paint for pictures.
-- One app and one request at a time.
+- One app and one request at a time. Other AI sessions run beside it, as many as you start.
 - Edge, Chrome and apps built on them ignore keys while another window is in front of them, and their drop-down lists may not open there. It says so.
 - It cannot use Windows Terminal, or apps running as administrator. A minimized window has to be opened by you on Linux, or with `"front": false`.
 - On macOS it does nothing in an app while a password field or Terminal's Secure Keyboard Entry holds the keyboard, because Esc twice could not stop it then.

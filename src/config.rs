@@ -55,6 +55,8 @@ pub struct Config {
     pub instructions: String,
     /// Part of the microphone's name; None is the system's default.
     pub mic: Option<String>,
+    /// The folders AI sessions may work in. None: no sessions.
+    pub projects: Vec<PathBuf>,
     /// Held to talk to the orb, and the Windows number of its key.
     pub hotkey: (String, i32),
 }
@@ -158,7 +160,7 @@ fn words(v: &Value, key: &str) -> Result<Vec<String>, String> {
 
 /// A misspelled setting is an error: a safety word that is silently ignored
 /// would be worse than not starting.
-fn parse(text: &str) -> Result<Config, String> {
+pub(crate) fn parse(text: &str) -> Result<Config, String> {
     let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
     let known_keys = [
         "default",
@@ -180,6 +182,7 @@ fn parse(text: &str) -> Result<Config, String> {
         "mic",
         "skills",
         "notes",
+        "projects",
         "hotkey",
     ];
     let top = v.as_object().ok_or("the settings must be an object")?;
@@ -284,7 +287,15 @@ fn parse(text: &str) -> Result<Config, String> {
             .map(Some)
             .ok_or(format!("{key:?} must be the full path of a folder")),
     };
+    let projects: Vec<PathBuf> = words(&v["projects"], "projects")?
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
+    if projects.iter().any(|p| !p.is_absolute()) {
+        return Err("\"projects\" must be full paths of folders".into());
+    }
     Ok(Config {
+        projects,
         skills: folder("skills")?,
         notes: folder("notes")?,
         mode,
@@ -568,20 +579,57 @@ pub fn assistant(name: &str, agent: &Agent, instructions: &str) -> Result<Option
     Ok(Some((c, steers)))
 }
 
+/// Stopping the AI that asked for a program must not end it.
 #[cfg(windows)]
-fn in_a_terminal(mut c: Command) -> std::io::Result<Command> {
+const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+
+/// Have it go on without a window when we end.
+pub(crate) fn on_its_own(c: &mut Command) {
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::os::windows::process::CommandExt::creation_flags(c, CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB);
+    }
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(c, 0);
+}
+
+/// A window of its own for this command; `in_window` runs it there.
+#[cfg(windows)]
+pub(crate) fn in_a_terminal(c: Command) -> std::io::Result<Command> {
     const CREATE_NEW_CONSOLE: u32 = 0x10;
-    // Stopping the AI that asked for this window must not close it.
-    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
     let flags = CREATE_NEW_CONSOLE | CREATE_BREAKAWAY_FROM_JOB;
-    std::os::windows::process::CommandExt::creation_flags(&mut c, flags);
-    Ok(c)
+    let mut t = Command::new(std::env::current_exe()?);
+    t.arg("in-window").arg(c.get_program()).args(c.get_args());
+    t.envs(c.get_envs().filter_map(|(k, v)| Some((k, v?))));
+    if let Some(d) = c.get_current_dir() {
+        t.current_dir(d);
+    }
+    std::os::windows::process::CommandExt::creation_flags(&mut t, flags);
+    Ok(t)
+}
+
+/// Run a program in the console window this process got for it. Without this step it
+/// would write to our own output, and that is where an AI app listens to us.
+#[cfg(windows)]
+pub fn in_window(mut run: impl Iterator<Item = std::ffi::OsString>) -> Result<(), String> {
+    let console = |name| {
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(name);
+        file.map(std::process::Stdio::from)
+            .map_err(|e| format!("No console: {e}"))
+    };
+    let mut c = Command::new(run.next().ok_or("no program")?);
+    c.args(run)
+        .stdin(console("CONIN$")?)
+        .stdout(console("CONOUT$")?)
+        .stderr(console("CONOUT$")?);
+    c.status().map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Terminal opens files, not commands, so the command goes into a file that
 /// removes itself.
 #[cfg(target_os = "macos")]
-fn in_a_terminal(c: Command) -> std::io::Result<Command> {
+pub(crate) fn in_a_terminal(c: Command) -> std::io::Result<Command> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut text = "#!/bin/sh\nrm -f \"$0\"\n".to_string();
     if let Some(d) = c.get_current_dir() {
@@ -616,7 +664,7 @@ fn quoted(word: &str) -> String {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn in_a_terminal(c: Command) -> std::io::Result<Command> {
+pub(crate) fn in_a_terminal(c: Command) -> std::io::Result<Command> {
     let mut t = Command::new("x-terminal-emulator");
     t.arg("-e").arg(c.get_program()).args(c.get_args());
     if let Some(d) = c.get_current_dir() {

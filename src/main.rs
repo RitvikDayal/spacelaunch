@@ -5,11 +5,13 @@ use spacelaunch::agent::{self, Model};
 use spacelaunch::config::{self, Agent};
 use spacelaunch::hand::Consent;
 use spacelaunch::mcp::Session;
-use spacelaunch::{acp, instant, mcp, orb, platform, risk, settings as window};
+use spacelaunch::{acp, crew, instant, mcp, orb, platform, risk, settings as window};
 
 const USAGE: &str = "usage:
   spacelaunch \"use gemini to prepare notes on X\"        start the AI you name with your request
   spacelaunch orb                                        the orb: hold it and say what you want
+  spacelaunch sessions [ORDER]                           AI sessions on this computer; an order is
+                                                         such as \"start claude in web to fix the tests\"
   spacelaunch settings                                   AIs and their keys, voice, permissions
   spacelaunch [--text]                                   tools for an AI app (MCP over stdio);
                                                          in a terminal or by double click: the orb
@@ -56,6 +58,10 @@ fn main() {
     if std::env::args().skip(1).eq(["settings"]) {
         return or_fail(window::run());
     }
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|a| a == "in-window") {
+        return or_fail(config::in_window(std::env::args_os().skip(2)));
+    }
     // SpaceLaunch.app was opened: macOS itself starts it, and an AI app never does that.
     let is_app = cfg!(target_os = "macos") && std::env::args().len() == 1 && parent() == Some(1);
     if is_app && config::load().is_err() {
@@ -78,6 +84,7 @@ fn main() {
     };
     let mut session = Session::new(settings.never_apps.clone(), consent, settings.memory());
     session.front = settings.front;
+    session.sessions = !settings.projects.is_empty();
     session.by_orb = std::env::var_os(orb::BY_ORB).is_some();
     // Not for what is started from here.
     // SAFETY: there is no other thread yet.
@@ -98,6 +105,18 @@ fn main() {
             let (input, output) = (std::io::stdin().lock(), std::io::stdout().lock());
             return or_fail(instant::serve(input, output, session.direct()));
         }
+        ["sessions"] if settings.projects.is_empty() => or_fail(Err(crew::OFF.into())),
+        ["sessions"] => return println!("{}", crew::table(&crew::all())),
+        ["sessions", order] => match crew::heard(order, &settings) {
+            Some(order) => match crew::look_up(&order, &settings, false) {
+                Ok(Some(deed)) => deed.act(&settings, consent, &|| true),
+                Ok(None) => Err("No session is called that.".into()),
+                Err(e) => Err(e),
+            },
+            None => Err("not an order I know. Try \"what's running\", \"start claude in PROJECT to TASK\", \"tell the NAME session to TASK\", or open, stop or read the NAME session. The folders are \"projects\" in the settings".into()),
+        },
+        // Keeps one session of an AI that has no list of its own.
+        ["work", id] => return or_fail(crew::work(id)),
         ["talk", name] => {
             let (_, chosen) = or_fail(settings.agent(name));
             let (input, output) = (std::io::stdin().lock(), std::io::stdout().lock());

@@ -15,6 +15,7 @@ pub mod voice;
 use std::collections::VecDeque;
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -27,6 +28,7 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
 use crate::agent::Model;
 use crate::config::{self, Agent, Config};
+use crate::crew;
 use crate::hand::Consent;
 use crate::instant::{self, Overheard, PEEK, Plan};
 use crate::keys;
@@ -110,6 +112,33 @@ fn is_drag(moved: f32, held: Duration, listens: bool) -> bool {
         moved > 16.0 && held < Duration::from_secs(1)
     } else {
         moved > 6.0
+    }
+}
+
+/// Orders to other sessions that are being looked up or done.
+#[derive(Default)]
+struct Orders {
+    open: usize,
+    /// How often the user stopped everything.
+    stops: Arc<AtomicU64>,
+}
+
+impl Orders {
+    fn begin(&mut self) -> u64 {
+        self.open += 1;
+        self.stops.load(Ordering::SeqCst)
+    }
+
+    /// One came back. False: the user stopped it meanwhile, so nothing may come of it.
+    fn end(&mut self, begun: u64) -> bool {
+        let counts = begun == self.stops.load(Ordering::SeqCst);
+        self.open -= usize::from(counts);
+        counts
+    }
+
+    fn stop(&mut self) {
+        self.open = 0;
+        self.stops.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -230,6 +259,14 @@ struct Request {
     learned: String,
 }
 
+/// From the other AI sessions on this computer. The number says which stop it came after.
+enum Crew {
+    Answer(u64, Result<String, String>),
+    /// It was about something else.
+    Not(u64, String, Option<isize>),
+    News(String),
+}
+
 struct Orb {
     liquid: Liquid,
     mood: Mood,
@@ -277,6 +314,14 @@ struct Orb {
     /// How many were started.
     brains: u64,
     answers: (Sender<Answer>, Receiver<Answer>),
+    /// What orders to sessions came to, and what sessions have to say.
+    crew: (Sender<Crew>, Receiver<Crew>),
+    orders: Orders,
+    /// Shown once nothing else is.
+    crew_news: VecDeque<String>,
+    /// What was last said about them, until the AI answers. Not `answer` itself:
+    /// a question mark there has the next request taken for a reply.
+    crew_said: String,
     keys: Receiver<GlobalHotKeyEvent>,
     /// Dropping it would give the shortcut back.
     _manager: Option<GlobalHotKeyManager>,
@@ -434,6 +479,15 @@ impl Orb {
             let _ = tx.send(e);
             wake.request_repaint();
         }));
+        let crew: (Sender<Crew>, _) = channel();
+        let (news_to, repaint) = (crew.0.clone(), cc.egui_ctx.clone());
+        std::thread::spawn(move || {
+            crew::watch(|n| {
+                let heard = news_to.send(Crew::News(n)).is_ok();
+                repaint.request_repaint();
+                heard
+            });
+        });
         let manager = hotkey.parse::<HotKey>().ok().and_then(|key| {
             let m = GlobalHotKeyManager::new().ok()?;
             m.register(key).ok()?;
@@ -480,6 +534,10 @@ impl Orb {
             unheard: Vec::new(),
             brains: 0,
             answers: channel(),
+            crew,
+            orders: Orders::default(),
+            crew_news: VecDeque::new(),
+            crew_said: String::new(),
             keys,
             _manager: manager,
             press: Press::default(),
@@ -649,7 +707,7 @@ impl Orb {
     }
 
     fn working(&self) -> bool {
-        [&self.brain, &self.quick].into_iter().flatten().any(|b| b.busy)
+        self.orders.open > 0 || [&self.brain, &self.quick].into_iter().flatten().any(|b| b.busy)
     }
 
     fn hold(&mut self) {
@@ -732,7 +790,7 @@ impl Orb {
                 Some(Overheard::StopListening) => self.flip_hands_free(),
                 Some(Overheard::No) => self.answer(false),
                 Some(Overheard::Request) => {
-                    self.submit(&t);
+                    let _ = self.order(&t, true) || self.submit(&t);
                 }
                 None => {}
             },
@@ -818,6 +876,12 @@ impl Orb {
     /// False when it could not be handed over.
     fn submit(&mut self, request: &str) -> bool {
         self.speaker.hush();
+        // Sessions need no screen, so this never waits for what is on it.
+        self.order(request, false) || self.submit_here(request)
+    }
+
+    /// The same for what is not about other sessions.
+    fn submit_here(&mut self, request: &str) -> bool {
         if !self.must_wait(request) {
             return self.run(request);
         }
@@ -828,6 +892,97 @@ impl Orb {
         self.next.push_back((request.into(), self.front));
         self.show(State::Thinking, format!("After this: {request}"));
         true
+    }
+
+    /// Whether this was for the other AI sessions; it is on its way then.
+    /// `overheard`: a video can have said it, so it may only ask, not do.
+    fn order(&mut self, request: &str, overheard: bool) -> bool {
+        let Ok(settings) = config::load() else { return false };
+        let Some(order) = crew::heard(request, &settings) else {
+            return false;
+        };
+        self.typing = None;
+        self.show(State::Thinking, request);
+        let (to, ctx, request) = (self.crew.0.clone(), self.ctx.clone(), request.to_string());
+        let (begun, stops) = (self.orders.begin(), self.orders.stops.clone());
+        let front = self.front;
+        std::thread::spawn(move || {
+            platform::let_others_show();
+            let found = crew::look_up(&order, &settings, false);
+            let wanted = || stops.load(Ordering::SeqCst) == begun;
+            // Esc twice came first.
+            if !wanted() {
+                return;
+            }
+            let refused = "Click me and type that, or turn hands-free off and say it again.";
+            let _ = to.send(match found {
+                Ok(None) => Crew::Not(begun, request, front),
+                Ok(Some(d)) if overheard && d.question().is_some() => Crew::Answer(begun, Err(refused.into())),
+                Ok(Some(d)) => Crew::Answer(begun, d.act(&settings, settings.mode, &wanted)),
+                Err(e) => Crew::Answer(begun, Err(e)),
+            });
+            ctx.request_repaint();
+        });
+        true
+    }
+
+    /// Show what came from the other sessions, and never over something else.
+    fn hear_crew(&mut self) {
+        while let Ok(c) = self.crew.1.try_recv() {
+            match c {
+                Crew::News(n) => self.crew_news.push_back(n),
+                Crew::Not(begun, ..) | Crew::Answer(begun, _) if !self.orders.end(begun) => {
+                    // It was done before the stop, so the user has to know.
+                    if let Crew::Answer(_, Ok(a)) = c {
+                        self.crew_news.push_back(a);
+                    }
+                }
+                // Not over what the user says now.
+                Crew::Not(_, request, front) if self.talk.on || self.talk.reading => {
+                    self.next.push_back((request, front));
+                }
+                // About the window the user was in then.
+                Crew::Not(_, request, front) => {
+                    if front != self.front && front.is_some_and(|w| !desk::raise(w)) {
+                        self.fail(&format!("The window for \u{201c}{request}\u{201d} is closed."));
+                        continue;
+                    }
+                    let now = std::mem::replace(&mut self.front, front);
+                    self.submit_here(&request);
+                    self.front = now;
+                }
+                Crew::Answer(_, a)
+                    if self.working()
+                        || self.talk.on
+                        || self.talk.reading
+                        || self.typing.is_some()
+                        || !self.questions.is_empty() =>
+                {
+                    self.crew_news.push_back(a.unwrap_or_else(|e| e));
+                }
+                Crew::Answer(_, Ok(a)) => self.say(&a),
+                Crew::Answer(_, Err(e)) => {
+                    self.show(State::Stopped, shorten(&e));
+                    self.crew_said = e;
+                }
+            }
+        }
+        let calm = self.state == State::Idle && self.text.is_empty() && self.typing.is_none();
+        if self.crew_news.is_empty() || !calm || self.working() || self.talk.on || self.talk.reading {
+            return;
+        }
+        if self.questions.is_empty() && self.guide.is_none() {
+            let news: Vec<_> = self.crew_news.drain(..).collect();
+            self.say(&news.join("\n"));
+        }
+    }
+
+    fn say(&mut self, what: &str) {
+        self.crew_said = what.into();
+        self.show(State::Done, shorten(what));
+        if !self.talk.on && config::load().is_ok_and(|c| c.speak) {
+            self.speaker.say(what);
+        }
     }
 
     /// The next request that waits, once the answer before it was there to read.
@@ -1110,6 +1265,7 @@ impl Orb {
         if self.talk.stop() || listened {
             self.voice.cancel();
         }
+        self.orders.stop();
         // Dropping it ends it, and with it the sharing.
         (self.brain, self.doing, self.untouched) = (None, None, None);
         self.practice.is_over();
@@ -1200,13 +1356,14 @@ impl Orb {
         while let Ok(n) = self.news.try_recv() {
             self.hear(n);
         }
+        self.hear_crew();
         while let Ok((id, said)) = self.answers.1.try_recv() {
             let (answer, taken) = match said {
                 Said::Last(answer, taken) => (answer, taken),
                 Said::Early(a) => {
                     if !self.early.live && self.brain.as_ref().is_some_and(|b| b.id == id) {
                         self.show(State::Done, shorten(&a));
-                        self.answer = a;
+                        (self.answer, self.crew_said) = (a, String::new());
                     }
                     continue;
                 }
@@ -1223,7 +1380,7 @@ impl Orb {
             b.answered(taken);
             match answer {
                 // Not the last word: more was said meanwhile, or is being said.
-                Ok(a) if b.busy || self.early.live => self.answer = a,
+                Ok(a) if b.busy || self.early.live => (self.answer, self.crew_said) = (a, String::new()),
                 Ok(a) => {
                     self.dock();
                     self.show(State::Done, shorten(&a));
@@ -1241,7 +1398,7 @@ impl Orb {
                             self.show(State::Done, format!("{}\n{next}", shorten(&a)));
                         }
                     }
-                    self.answer = a;
+                    (self.answer, self.crew_said) = (a, String::new());
                 }
                 Err(e) => {
                     let failed = self.brain.take().map(|b| b.name.clone()).unwrap_or_default();
@@ -1275,6 +1432,10 @@ impl Orb {
         while !self.early.running
             && let Some(said) = self.early.waiting.pop_front()
         {
+            if crew::may_begin(&said) {
+                self.early.left.push(said);
+                continue;
+            }
             crate::platform::let_others_show();
             let request = self.look_at(&said);
             let message = self.for_quick(&request);
@@ -1325,7 +1486,7 @@ impl Orb {
                 let state = if self.talk.on { State::Listening } else { State::Done };
                 let praise = self.guide.as_mut().and_then(Guide::did);
                 self.show(state, praise.map_or_else(|| shorten(&a), String::from));
-                self.answer = a;
+                (self.answer, self.crew_said) = (a, String::new());
             }
             Err(tried) if early => {
                 if !tried.is_empty() {
@@ -1575,7 +1736,9 @@ impl Orb {
         }
         r.context_menu(|ui| {
             if ui.button("Copy the last answer").clicked() {
-                ui.ctx().copy_text(self.answer.clone());
+                let crew = !self.crew_said.is_empty();
+                ui.ctx()
+                    .copy_text(if crew { &self.crew_said } else { &self.answer }.clone());
                 ui.close();
             }
             if ui.button("Settings").clicked() {
@@ -1998,7 +2161,7 @@ fn reading_time(text: &str) -> Duration {
     Duration::from_millis(3000 + 60 * text.chars().count() as u64)
 }
 
-fn without_window(c: &mut Command) {
+pub(crate) fn without_window(c: &mut Command) {
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -2035,6 +2198,18 @@ mod tests {
         assert_eq!(e.end(), None, "only once");
         e.left.push("open x".into());
         assert_eq!(e.end(), None, "the user still speaks");
+    }
+
+    #[test]
+    fn an_order_does_nothing_more_after_esc() {
+        let mut o = Orders::default();
+        let first = o.begin();
+        assert_eq!(o.open, 1, "Esc twice has something to stop");
+        o.stop();
+        let second = o.begin();
+        assert!(!o.end(first), "it came back too late");
+        assert_eq!(o.open, 1);
+        assert!(o.end(second) && o.open == 0);
     }
 
     #[test]
