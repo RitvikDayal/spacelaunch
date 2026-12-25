@@ -622,6 +622,11 @@ impl Hand {
         self.act(&[format!("scroll {x} {y} 0 {}", by.round())], Shown::Picture)
     }
 
+    /// What to tell the AI when the user pressed Esc twice.
+    pub fn stopped(&mut self) -> Option<String> {
+        self.check_stop().err().filter(|e| e.starts_with(STOPPED))
+    }
+
     fn check_stop(&mut self) -> Result<(), String> {
         self.client.poll_user()?;
         if self.client.stopped() {

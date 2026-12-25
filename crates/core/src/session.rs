@@ -650,6 +650,9 @@ impl<T: Transport> Client<T> {
         {
             return Err(privacy::SECURE_FIELD.into());
         }
+        if self.stopped_during_read()? {
+            return Err("bad_command: interrupted by the user".into());
+        }
         let via = self.post(&c.cmd_id, &events, target)?;
         match line {
             Line::Click { x, y, .. } | Line::Double { x, y } => {
@@ -806,6 +809,9 @@ impl<T: Transport> Client<T> {
         // Re-read: the element must still be there with the same role, name and frame.
         let m = self.frames.back().map(|(_, m)| *m).ok_or("no_frame_mapping")?;
         let tree = self.b.ax.tree(target, m.region, m.frame)?;
+        if self.stopped_during_read()? {
+            return Err("bad_command: interrupted by the user".into());
+        }
         let (now, _) = privacy::element_table(&tree, target, m.frame);
         let same = |e: &AxElement| {
             e.role == el.role

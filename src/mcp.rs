@@ -102,6 +102,8 @@ pub struct Session {
     consent: Consent,
     memory: Memory,
     hand: Option<Hand>,
+    /// The user pressed Esc twice, and has not said yes to an app since.
+    halted: bool,
     /// Apps the user said no to, and when.
     refused: Vec<(String, Instant)>,
     /// The user's own words run here, and no AI sees the screen, so opening
@@ -128,7 +130,7 @@ impl Session {
     }
 
     fn asks(&self) -> bool {
-        self.consent != Consent::NoAsk && !self.direct
+        self.halted || self.consent != Consent::NoAsk && !self.direct
     }
 
     pub fn is_dry(&self) -> bool {
@@ -136,8 +138,37 @@ impl Session {
     }
 
     /// Forget the app, so the next use finds the window the user is in now.
+    /// Only for a new request of the user: it also ends what Esc twice stopped.
     pub fn detach(&mut self) {
-        self.hand = None;
+        (self.hand, self.halted) = (None, false);
+    }
+
+    /// The user asked for something new.
+    pub fn go_on(&mut self) {
+        self.halted = false;
+    }
+
+    /// Err when the user pressed Esc twice. The app is not shared from then on.
+    fn check_stop(&mut self) -> Result<(), String> {
+        let Some(why) = self.hand.as_mut().and_then(Hand::stopped) else {
+            return Ok(());
+        };
+        (self.hand, self.halted) = (None, true);
+        Err(why)
+    }
+
+    /// Use a tool, unless the user stops it before or meanwhile.
+    fn unless_stopped(
+        &mut self,
+        tool: impl FnOnce(&mut Session) -> Result<Vec<Value>, String>,
+    ) -> Result<Vec<Value>, String> {
+        self.check_stop()?;
+        let result = tool(self);
+        link::tell(State::Thinking, "", None);
+        let Err(why) = self.check_stop() else { return result };
+        let done = result.unwrap_or_default();
+        let done = done.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>();
+        Err(format!("{why}\n{}", done.join("\n")).trim_end().into())
     }
 
     /// This app, ready to use.
@@ -205,9 +236,7 @@ fn ruled_out(never: &[String], names: &[String]) -> Result<(), String> {
 }
 
 pub fn call(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<Vec<Value>, String> {
-    let result = use_tool(s, images, name, args);
-    link::tell(State::Thinking, "", None);
-    result
+    s.unless_stopped(|s| use_tool(s, images, name, args))
 }
 
 /// Err when the user said no to this a moment ago.
@@ -324,6 +353,7 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
     let mut h = Hand::new(app, opened, Box::new(link::ask), s.consent)?;
     h.thousandths = s.thousandths;
     h.front = s.front;
+    s.halted = false;
     h.look()?;
     s.hand = Some(h);
     Ok(true)
@@ -415,11 +445,11 @@ pub fn act_as_written(
     app: &Value,
     lines: &mut dyn Iterator<Item = String>,
 ) -> Result<Vec<Value>, String> {
-    let result = act(s, images, &json!({ "app": app }), |hand, seen| {
-        hand.act_as_written(lines, seen)
-    });
-    link::tell(State::Thinking, "", None);
-    result
+    s.unless_stopped(|s| {
+        act(s, images, &json!({ "app": app }), |hand, seen| {
+            hand.act_as_written(lines, seen)
+        })
+    })
 }
 
 fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<Vec<Value>, String> {
@@ -611,6 +641,16 @@ mod tests {
             jpeg: vec![1],
         };
         assert_eq!((shown(look(), true).len(), shown(look(), false).len()), (2, 1));
+    }
+
+    #[test]
+    fn after_a_stop_no_ask_asks_too() {
+        let mut s = Session::new(vec![], Consent::NoAsk, Memory::default());
+        assert!(!s.asks());
+        s.halted = true;
+        assert!(s.asks());
+        s.go_on();
+        assert!(!s.asks());
     }
 
     #[test]
