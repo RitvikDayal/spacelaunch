@@ -291,6 +291,8 @@ struct Orb {
     tap: f32,
     /// Frames the cursor's own window has been open.
     flown: u32,
+    /// The window of the cursor had something in it.
+    cursor_shown: bool,
     below: bool,
     through: bool,
     last: Instant,
@@ -486,6 +488,7 @@ impl Orb {
             ring: None,
             tap: 0.0,
             flown: 0,
+            cursor_shown: false,
             below: false,
             through: false,
             last: Instant::now(),
@@ -1791,26 +1794,38 @@ impl Orb {
         orb
     }
 
-    fn cursor_window(&self, ctx: &Context, shown: bool, mut pose: Pose, seconds: f32) {
+    fn cursor_window(&mut self, ctx: &Context, shown: bool, pose: Pose, seconds: f32) {
         let k = scale(ctx);
+        let id = ViewportId::from_hash_of("cursor");
+        // Drawn on its own, and only while there is something in it: nearly always it is empty.
+        // Once more after the last time, or it would stay on the screen.
+        let changes = std::mem::replace(&mut self.cursor_shown, shown) || shown;
         let corner = self.cursor.at - Vec2::splat(CURSOR_SIZE / 2.0) * k;
         let mut window = window(CURSOR_TITLE, Vec2::splat(CURSOR_SIZE)).with_mouse_passthrough(true);
-        if !desk::place(CURSOR_TITLE, corner.into()) {
+        if (changes || self.flown < 3) && !desk::place(CURSOR_TITLE, corner.into()) {
             window = window.with_position((corner / k).to_pos2());
         }
-        ctx.show_viewport_immediate(ViewportId::from_hash_of("cursor"), window, |ctx, _| {
+        let (liquid, mood) = (self.liquid.clone(), self.mood.clone());
+        ctx.show_viewport_deferred(id, window, move |ctx, _| {
             // This monitor may scale differently from the orb's.
             let middle = CURSOR_SIZE / 2.0 * k / scale(ctx);
-            (pose.orb, pose.cursor) = (NOWHERE, pos2(middle, middle));
+            let pose = Pose {
+                orb: NOWHERE,
+                cursor: pos2(middle, middle),
+                ..pose
+            };
             let panel = egui::CentralPanel::default().frame(egui::Frame::NONE);
             panel.show(ctx, |ui| {
                 // A window made hidden would stay blank when shown, so it is empty instead.
                 if shown {
-                    self.liquid.draw(ui.painter(), ui.max_rect(), &self.mood, pose);
-                    paint::cursor(ui.painter(), &self.mood, pose, seconds);
+                    liquid.draw(ui.painter(), ui.max_rect(), &mood, pose);
+                    paint::cursor(ui.painter(), &mood, pose, seconds);
                 }
             });
         });
+        if changes {
+            ctx.request_repaint_of(id);
+        }
     }
 
     /// Clicks beside the orb belong to whatever is under this window.
@@ -1941,22 +1956,28 @@ impl eframe::App for Orb {
         if cfg!(any(windows, target_os = "macos")) || far || self.goal.is_some() {
             self.cursor_window(ctx, far, pose, seconds);
             // Windows can forget this while the window is open, and a black square covers the orb.
-            if self.flown < 3 || self.flown.is_multiple_of(30) {
+            if self.flown < 4 || self.flown.is_multiple_of(20) {
                 desk::see_through(CURSOR_TITLE);
             }
             self.flown = self.flown.wrapping_add(1);
+        } else {
+            self.flown = 0;
         }
         if let Some(at) = desk::pointer() {
             self.let_clicks_through(ctx, here(at.into()), pose.orb, panel);
         }
         let still = self.guide.is_none()
             && self.state == State::Idle
+            // Esc is looked for once a picture, so not while it could stop something.
+            && !self.working()
+            && !self.speaker.is_speaking()
             && self.text.is_empty()
             && away < 0.5
             && self.press.since.is_none()
             && self.held_at.is_none();
-        // egui takes a sixtieth of a second off: 15 here meant as fast as it could.
-        ctx.request_repaint_after(Duration::from_millis(if still { 40 } else { 32 }));
+        // egui takes a sixtieth of a second off, so at rest this is 25 pictures a second.
+        // They are nearly all the orb costs.
+        ctx.request_repaint_after(Duration::from_millis(if still { 57 } else { 32 }));
     }
 }
 
