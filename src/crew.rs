@@ -979,6 +979,10 @@ fn start(
 ) -> Result<String, String> {
     let (found, stem, args) = program(settings, who)?;
     let place = last_part(folder);
+    // The user may have thought about it for a while.
+    if !is_inside(&settings.projects, folder) {
+        return Err(format!("{place} is not in your project folders any more."));
+    }
     let show = |why: &str| {
         if !wanted() {
             return Err(STOPPED.into());
@@ -994,7 +998,7 @@ fn start(
         let Some(command) = unseen(&stem, &args, None, task) else {
             return show(" It cannot work without a window.");
         };
-        begin(who, &name, folder, &found, &command, None)?;
+        begin(who, &name, folder, &found, &command, None, wanted)?;
         return Ok(format!("{who} is at it in {place}. I will tell you when it is done."));
     }
     let mut c = claude_at(&found);
@@ -1034,7 +1038,7 @@ fn tell(settings: &Config, w: &Worker, said: &str, wanted: &dyn Fn() -> bool) ->
         let (found, stem, args) = program(settings, &w.who)?;
         let command = unseen(&stem, &args, Some(&w.session), said).filter(|_| !w.session.is_empty());
         let command = command.ok_or_else(|| format!("{} cannot go on with that one.", w.who))?;
-        begin(&w.who, &w.name, &w.folder, &found, &command, Some(&w.id))?;
+        begin(&w.who, &w.name, &w.folder, &found, &command, Some(&w.id), wanted)?;
         return Ok(format!("{} goes on.", w.name));
     }
     // While its process is there, going on with a session makes a copy of it.
@@ -1142,6 +1146,7 @@ fn begin(
     program: &Path,
     args: &[String],
     goes_on: Option<&str>,
+    wanted: &dyn Fn() -> bool,
 ) -> Result<(), String> {
     let id = match goes_on {
         Some(id) => id.to_string(),
@@ -1159,14 +1164,18 @@ fn begin(
     if from_ours(&room).is_some_and(|w| w.stand == Stand::Working) {
         return Err(format!("{name} is still working."));
     }
+    let ours = std::env::current_exe().map_err(|e| e.to_string())?;
+    if !wanted() {
+        return Err(STOPPED.into());
+    }
     let _ = fs::remove_file(room.join("stop"));
     let session = load(&room).map_or(Value::Null, |s| s["session"].clone());
-    let state = json!({
+    let mut state = json!({
         "who": who, "name": name, "folder": folder, "program": program, "args": args, "session": session,
         "stand": Stand::Working.word(), "started": now(), "note": "",
     });
     save(&room, &state)?;
-    let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+    let mut c = Command::new(ours);
     c.args(["work", &id]).current_dir(&room);
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     // It starts in another folder, where a relative path would lead elsewhere.
@@ -1174,7 +1183,12 @@ fn begin(
         c.env("SPACELAUNCH_CONFIG", p);
     }
     config::on_its_own(&mut c);
-    c.spawn().map(|_| ()).map_err(|e| format!("It did not start: {e}"))
+    let started = c.spawn().map(|_| ()).map_err(|e| format!("It did not start: {e}"));
+    if let Err(why) = &started {
+        (state["stand"], state["note"]) = (json!(Stand::Failed.word()), json!(why));
+        save(&room, &state)?;
+    }
+    started
 }
 
 fn ours() -> Vec<Worker> {
