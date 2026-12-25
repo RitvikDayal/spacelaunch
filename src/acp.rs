@@ -59,6 +59,7 @@ pub fn talk(
     c.args(args)
         .current_dir(&room)
         .env("NoDefaultCurrentDirectoryInExePath", "1")
+        .env(crate::orb::BY_ORB, "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
     c.envs(only_ours(&found).iter().copied());

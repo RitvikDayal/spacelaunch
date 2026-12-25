@@ -72,6 +72,12 @@ const WORKED: usize = 50;
 pub const SAID_NO: &str = "the user said no";
 pub const STOPPED: &str = "stopped: the user pressed Esc twice";
 
+/// Show that it stopped, and what to tell the AI.
+pub fn stopped() -> String {
+    link::tell(State::Stopped, "Nothing else will happen.", None);
+    format!("{STOPPED}. Do not attach again unless they ask you to")
+}
+
 /// How the user wants to be asked. Set by the user only, never by the AI.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Consent {
@@ -630,15 +636,16 @@ impl Hand {
     fn check_stop(&mut self) -> Result<(), String> {
         self.client.poll_user()?;
         if self.client.stopped() {
-            link::tell(State::Stopped, "Nothing else will happen.", None);
-            return Err(format!("{STOPPED}. Do not attach again unless they ask you to"));
+            return Err(stopped());
         }
         Ok(())
     }
 
     fn view(&mut self) -> Result<View, String> {
         self.check_stop()?;
-        if !self.client.capture_once()? {
+        let there = self.client.capture_once()?;
+        self.check_stop()?;
+        if !there {
             let why = self.client.log.drain(..).next_back().unwrap_or_default();
             return Err(format!(
                 "{} is not visible ({why}). If it is closed or minimized, the user must bring it back; if it moved to another monitor, attach again",

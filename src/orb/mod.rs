@@ -3,6 +3,10 @@
 
 mod brain;
 mod desk;
+pub use desk::escape_down;
+
+/// Set for the AI behind the orb: Esc twice ends that one as a whole.
+pub const BY_ORB: &str = "SPACELAUNCH_BY_ORB";
 mod guide;
 pub mod paint;
 mod speaker;
