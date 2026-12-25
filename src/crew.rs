@@ -550,14 +550,40 @@ fn claude_command() -> Result<Command, String> {
 
 /// What it printed, or what went wrong.
 fn ask_claude(mut c: Command) -> Result<String, String> {
-    let out = c.output().map_err(|e| format!("Claude Code did not start: {e}"))?;
-    let (said, wrong) = (
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-    match out.status.success() {
-        true => Ok(said.trim().into()),
-        false => Err(format!("{} {}", wrong.trim(), said.trim()).trim().into()),
+    fn all_of(mut from: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut all = Vec::new();
+            let _ = from.read_to_end(&mut all);
+            all
+        })
+    }
+    let failed = |e: std::io::Error| format!("Claude Code did not start: {e}");
+    let mut child = c
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(failed)?;
+    let said = child.stdout.take().map(all_of);
+    let wrong = child.stderr.take().map(all_of);
+    let asked = Instant::now();
+    let ended = loop {
+        if let Some(e) = child.try_wait().map_err(failed)? {
+            break e;
+        }
+        if asked.elapsed() > Duration::from_secs(30) {
+            let _ = child.kill();
+            return Err("Claude Code did not answer. Try again.".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let words = |h: Option<std::thread::JoinHandle<Vec<u8>>>| {
+        let all = h.and_then(|h| h.join().ok()).unwrap_or_default();
+        String::from_utf8_lossy(&all).trim().to_string()
+    };
+    let (said, wrong) = (words(said), words(wrong));
+    match ended.success() {
+        true => Ok(said),
+        false => Err(format!("{wrong} {said}").trim().into()),
     }
 }
 

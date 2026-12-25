@@ -879,7 +879,12 @@ impl Orb {
         while let Ok(c) = self.crew.1.try_recv() {
             match c {
                 Crew::News(n) => self.crew_news.push_back(n),
-                Crew::Not(begun, _) | Crew::Answer(begun, _) if !self.orders.end(begun) => {}
+                Crew::Not(begun, _) | Crew::Answer(begun, _) if !self.orders.end(begun) => {
+                    // It was done before the stop, so the user has to know.
+                    if let Crew::Answer(_, Ok(a)) = c {
+                        self.crew_news.push_back(a);
+                    }
+                }
                 // Not over what the user says now.
                 Crew::Not(_, request) if self.talk.on || self.talk.reading => {
                     self.next.push_back((request, self.front));
