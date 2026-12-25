@@ -44,15 +44,17 @@ enum Page {
     Orb,
     Permissions,
     Memory,
+    Sessions,
     About,
 }
-const PAGES: [(Page, &str, Key); 6] = [
+const PAGES: [(Page, &str, Key); 7] = [
     (Page::Ais, "AIs", Key::Num1),
     (Page::Voice, "Voice", Key::Num2),
     (Page::Orb, "Orb", Key::Num3),
     (Page::Permissions, "Permissions", Key::Num4),
     (Page::Memory, "Memory", Key::Num5),
-    (Page::About, "About", Key::Num6),
+    (Page::Sessions, "Sessions", Key::Num6),
+    (Page::About, "About", Key::Num7),
 ];
 
 #[derive(Clone, Copy)]
@@ -190,6 +192,8 @@ struct Window {
     never: String,
     hotkey: String,
     instructions: String,
+    /// A project folder that is being typed.
+    folder: String,
     mics: Vec<String>,
     tx: Sender<Models>,
     rx: Receiver<Models>,
@@ -326,6 +330,25 @@ fn learned(dir: &Path) -> Vec<(String, usize)> {
     found
 }
 
+/// Name one more folder for AI sessions, once.
+fn add_folder(to: &mut Vec<String>, new: &str) -> Result<(), String> {
+    let path = Path::new(new);
+    if new.is_empty() {
+        return Err("Which folder? Paste its full path.".into());
+    }
+    if !path.is_absolute() || !path.is_dir() {
+        return Err(format!("There is no folder {new}. Its full path is needed."));
+    }
+    // A whole disk or home would put everything on it in reach.
+    if path.parent().is_none() || std::env::home_dir().is_some_and(|h| h == path) {
+        return Err(format!("{new} is too much. Name the folder your projects are in."));
+    }
+    if !to.iter().any(|f| Path::new(f) == path) {
+        to.push(new.into());
+    }
+    Ok(())
+}
+
 impl Window {
     fn new(cc: &eframe::CreationContext) -> Result<Window, String> {
         style(&cc.egui_ctx);
@@ -346,6 +369,7 @@ impl Window {
             never: list(&settings["never_apps"]),
             hotkey: settings["hotkey"].as_str().unwrap_or("Ctrl+Space").into(),
             instructions: settings["instructions"].as_str().unwrap_or_default().into(),
+            folder: String::new(),
             mics: orb::microphones(),
             settings,
             tx,
@@ -964,6 +988,82 @@ impl Window {
         }
     }
 
+    fn sessions(&mut self, ui: &mut Ui) {
+        let what = "Start, follow and stop Claude Code, Codex and OpenCode from the orb, without another AI. They may only be started in the folders you name here, and one or two levels below them.";
+        head(ui, "Sessions", what);
+        let mut folders: Vec<String> = self.settings["projects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|f| Some(f.as_str()?.to_string()))
+            .collect();
+        let before = folders.len();
+        folders.retain(|f| {
+            let gone = !Path::new(f).is_dir();
+            let r = line(ui, WIDE_LABEL, if gone { "Not found" } else { "Folder" }, |ui| {
+                let remove = ui.button("Remove").clicked();
+                ui.label(f);
+                remove
+            });
+            !r
+        });
+        let mut changed = folders.len() != before;
+        let r = line(ui, WIDE_LABEL, "Add a folder", |ui| {
+            let r = ui.add(field(&mut self.folder).hint_text(faint("paste its path, or drop it here")));
+            r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) || ui.button("Add").clicked()
+        });
+        let mut new: Vec<String> = Vec::new();
+        if r {
+            new.push(self.folder.trim().trim_matches('"').into());
+        }
+        let dropped = ui.input(|i| i.raw.dropped_files.clone());
+        new.extend(
+            dropped
+                .into_iter()
+                .filter_map(|f| Some(f.path?.to_string_lossy().into())),
+        );
+        let mut wrong = None;
+        for f in new {
+            match add_folder(&mut folders, &f) {
+                Ok(()) => {
+                    changed = true;
+                    self.folder.clear();
+                }
+                Err(e) => wrong = Some(e),
+            }
+        }
+        if changed {
+            self.set(
+                "projects",
+                if folders.is_empty() {
+                    Value::Null
+                } else {
+                    json!(folders)
+                },
+            );
+        }
+        if let Some(e) = wrong {
+            self.note = (BAD, e);
+        }
+        ui.add_space(12.0);
+        if folders.is_empty() {
+            return soft(ui, "Off, until there is a folder here.");
+        }
+        soft(ui, "Then say to the orb, or type:");
+        for say in [
+            "What's running?",
+            "Start claude in money manager to fix the login test",
+            "Tell the money manager session to add a test",
+            "What did the money manager session say?",
+        ] {
+            ui.label(say);
+        }
+        soft(
+            ui,
+            "The orb tells you when one is done or needs you. Each uses the plan or key of its own app.",
+        );
+    }
+
     fn about(&mut self, ui: &mut Ui) {
         let title = format!("SpaceLaunch {}", env!("CARGO_PKG_VERSION"));
         let what = "Lets the AI you already use see and use your apps. Free and open source (MIT).";
@@ -1024,6 +1124,7 @@ impl eframe::App for Window {
                     Page::Orb => self.orb(ui),
                     Page::Permissions => self.permissions(ui),
                     Page::Memory => self.memory(ui),
+                    Page::Sessions => self.sessions(ui),
                     Page::About => self.about(ui),
                 }
                 ui.label(RichText::new(&self.note.1).color(self.note.0));
@@ -1043,5 +1144,24 @@ mod tests {
     fn lists_are_read_and_written_the_same() {
         assert_eq!(words(" pay , ,send"), ["pay", "send"]);
         assert_eq!(list(&json!(words("pay, send"))), "pay, send");
+    }
+    #[test]
+    fn a_session_folder_is_there_and_not_everything() {
+        let dir = std::env::temp_dir();
+        let mut all = Vec::new();
+        add_folder(&mut all, dir.to_str().unwrap()).unwrap();
+        add_folder(&mut all, dir.to_str().unwrap()).unwrap();
+        assert_eq!(all.len(), 1, "named twice, there once");
+        let home = std::env::home_dir().unwrap();
+        for bad in [
+            "",
+            "projects",
+            home.to_str().unwrap(),
+            if cfg!(windows) { "C:\\" } else { "/" },
+        ] {
+            assert!(add_folder(&mut all, bad).is_err(), "{bad:?}");
+        }
+        assert!(add_folder(&mut all, dir.join("not there").to_str().unwrap()).is_err());
+        assert_eq!(all.len(), 1);
     }
 }

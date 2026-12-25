@@ -61,7 +61,7 @@ Hold the orb or **Ctrl+Space**, say what you want, and let go. A short click ope
 | "where do I save this?", "how do I turn on captions?" | By your AI, which points: a ring around the place and a few words, until you click. It presses nothing |
 | Anything else | By your AI: `claude` unless the settings name another |
 
-**Your other AI sessions.** One place for the Claude Code, Codex and OpenCode sessions on your computer, by voice, by typing or with `spacelaunch sessions`. It is off until you name the folders they may work in, with `"projects"` in the settings.
+**Your other AI sessions.** One place for the Claude Code, Codex and OpenCode sessions on your computer, by voice, by typing or with `spacelaunch sessions`. It is off until you name the folders they may work in, on the page Sessions of the settings.
 
 | Say | What happens |
 |---|---|
@@ -136,7 +136,7 @@ An AI started this way can only use your desktop if you also did its setup above
 
 ## Settings
 
-Right-click the orb and choose Settings, or run `spacelaunch settings`: connect AIs, save their keys, and choose the microphone, what it may do without asking, and whether it opens when you sign in. "Show me how it works" in the same menu repeats the first run.
+Right-click the orb and choose Settings, or run `spacelaunch settings`: connect AIs, save their keys, and choose the microphone, what it may do without asking, the folders for AI sessions, and whether it opens when you sign in. "Show me how it works" in the same menu repeats the first run.
 
 A key you save there (Windows and macOS):
 
