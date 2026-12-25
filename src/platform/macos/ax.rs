@@ -600,6 +600,36 @@ fn click(target: TargetBinding, el: &AXUIElement) -> Result<&'static str, String
     Ok("ax-press")
 }
 
+/// Whether a field took the text. It may tidy it up, such as a phone number, but
+/// one that was added to when it should be replaced, or at its start, did not take it.
+fn has_landed(held: &str, whole: &str, now: Option<&str>, strict: bool) -> bool {
+    let bare = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    let is_tidied = |now: &str| !bare(whole).is_empty() && bare(now) == bare(whole);
+    now.is_some_and(|now| now == whole || now != held && (!strict || is_tidied(now)))
+}
+
+/// Firefox answers before it is done, so what was asked for is there a moment later.
+fn soon(is: impl Fn() -> bool) -> bool {
+    let until = Instant::now() + Duration::from_millis(500);
+    loop {
+        if is() {
+            return true;
+        }
+        if Instant::now() > until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+fn selection(el: &AXUIElement) -> Option<(isize, isize)> {
+    let mut r = CFRange { location: 0, length: 0 };
+    let v = get::<AXValue>(el, "AXSelectedTextRange")?;
+    // SAFETY: writes the structure its type names, to a local.
+    let ok = unsafe { v.value(AXValueType::CFRange, NonNull::from(&mut r).cast::<c_void>()) };
+    ok.then_some((r.location, r.length))
+}
+
 /// Put `text` in a field: at the end of what it holds, or in place of it.
 fn write(el: &AXUIElement, role: &str, text: &str, replace: bool) -> Result<&'static str, String> {
     let held = text_of(el);
@@ -607,6 +637,8 @@ fn write(el: &AXUIElement, role: &str, text: &str, replace: bool) -> Result<&'st
         may_replace(role, held.as_deref())?;
     }
     let held = held.ok_or("bad_command: could not read the current field value")?;
+    // Setting all of a document again would lose its fonts and pictures.
+    let strict = replace || role == "field";
     let _ = set(el, "AXFocused", CFBoolean::new(true).as_ref());
     let whole = if replace {
         text.to_string()
@@ -622,10 +654,11 @@ fn write(el: &AXUIElement, role: &str, text: &str, replace: bool) -> Result<&'st
         let range = unsafe { AXValue::new(AXValueType::CFRange, NonNull::from(&mut range).cast::<c_void>()) };
         let written = range.is_some_and(|r| {
             set(el, "AXSelectedTextRange", r.as_ref()).is_ok()
+                && soon(|| selection(el) == Some((location, length)))
                 && set(el, "AXSelectedText", CFString::from_str(text).as_ref()).is_ok()
         });
         // Some apps say yes and do nothing.
-        if written && (text.is_empty() || text_of(el).is_some_and(|now| now != held || now == whole)) {
+        if written && soon(|| has_landed(&held, &whole, text_of(el).as_deref(), strict)) {
             return Ok("ax-insert");
         }
     }
@@ -633,6 +666,9 @@ fn write(el: &AXUIElement, role: &str, text: &str, replace: bool) -> Result<&'st
         return Err("bad_command: element takes no text".into());
     }
     set(el, "AXValue", CFString::from_str(&whole).as_ref()).map_err(|e| format!("bad_command: {e}"))?;
+    if !soon(|| has_landed(&held, &whole, text_of(el).as_deref(), strict)) {
+        return Err("bad_command: the field holds something else now; look at it".into());
+    }
     Ok("ax-value")
 }
 
@@ -813,6 +849,19 @@ mod tests {
         assert!(!asks(None, false, false), "all was read, and nothing has the focus");
         assert!(!asks(Some(false), true, false), "the focus is elsewhere");
         assert!(!asks(Some(true), false, true), "the list says it already");
+    }
+
+    #[test]
+    fn a_field_that_was_added_to_is_not_replaced() {
+        assert!(!has_landed("Bo", "BoX", Some("XBo"), true));
+        assert!(has_landed("", "5550100", Some("555-0100"), true));
+        assert!(!has_landed("Bo", "Bo", Some("BoBo"), true));
+        assert!(has_landed("Al", "Bo", Some("Bo"), true) && has_landed("Bo", "", Some(""), true));
+        assert!(
+            has_landed("1", "12", Some("1 2"), false),
+            "the app may tidy up what is typed"
+        );
+        assert!(!has_landed("1", "12", Some("1"), false) && !has_landed("1", "12", None, false));
     }
 
     #[test]
