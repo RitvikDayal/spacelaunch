@@ -85,6 +85,10 @@ fn main() {
     let mut session = Session::new(settings.never_apps.clone(), consent, settings.memory());
     session.front = settings.front;
     session.sessions = !settings.projects.is_empty();
+    session.by_orb = std::env::var_os(orb::BY_ORB).is_some();
+    // Not for what is started from here.
+    // SAFETY: there is no other thread yet.
+    unsafe { std::env::remove_var(orb::BY_ORB) };
     let answer = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         // A double click, or a person in a terminal: an AI app talks through a pipe.
         [] if is_app || !no_ask && !dry_run && std::io::stdin().is_terminal() => return or_fail(orb::run(&settings)),

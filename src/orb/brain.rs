@@ -51,6 +51,7 @@ impl Brain {
         wake: impl Fn() + Send + 'static,
     ) -> Result<Brain, String> {
         super::without_window(&mut program);
+        program.env(super::BY_ORB, "1");
         program
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
