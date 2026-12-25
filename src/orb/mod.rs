@@ -90,6 +90,42 @@ impl Spring {
     }
 }
 
+/// Whether a press on the orb moves it. After a short pause it listens already, so
+/// for a moment a clear move still counts; later the user speaks and the hand drifts.
+fn is_drag(moved: f32, held: Duration, listens: bool) -> bool {
+    if listens {
+        moved > 16.0 && held < Duration::from_secs(1)
+    } else {
+        moved > 6.0
+    }
+}
+
+/// The mouse button on the orb.
+#[derive(Default)]
+struct Press {
+    since: Option<Instant>,
+    /// It did its part; it starts nothing more until the button is up.
+    used: bool,
+    /// What it turned hands-free to; a drag takes only that back.
+    flipped_to: Option<Option<u64>>,
+}
+
+impl Press {
+    fn begin(&mut self) {
+        (self.since, self.flipped_to) = (Some(Instant::now()), None);
+    }
+
+    /// Something else happened meanwhile, which a drag must not take back.
+    fn is_used(&mut self) {
+        (self.used, self.flipped_to) = (true, None);
+    }
+
+    /// Whether it is long enough to listen now.
+    fn listens(&self, held: Duration) -> bool {
+        held > HOLD && !self.used
+    }
+}
+
 /// One spoken request at a time, from the press to its words.
 #[derive(Default)]
 struct Talk {
@@ -241,7 +277,7 @@ struct Orb {
     keys: Receiver<GlobalHotKeyEvent>,
     /// Dropping it would give the shortcut back.
     _manager: Option<GlobalHotKeyManager>,
-    pressed: Option<Instant>,
+    press: Press,
     /// While it is dragged: from the window's corner to the mouse, in pixels.
     held_at: Option<Vec2>,
     escape: (bool, Option<Instant>),
@@ -277,8 +313,6 @@ struct Orb {
     /// The take that listens without a key being held, and how many there were.
     hands_free: Option<u64>,
     opened: u64,
-    /// The press that is still held changed that already.
-    flipped: bool,
 }
 
 fn window(title: &str, size: Vec2) -> ViewportBuilder {
@@ -430,7 +464,7 @@ impl Orb {
             crew_news: VecDeque::new(),
             keys,
             _manager: manager,
-            pressed: None,
+            press: Press::default(),
             held_at: None,
             escape: (false, None),
             front: None,
@@ -460,7 +494,6 @@ impl Orb {
             near: false,
             hands_free: None,
             opened: 0,
-            flipped: false,
         })
     }
 
@@ -646,7 +679,8 @@ impl Orb {
     }
 
     fn flip_hands_free(&mut self) {
-        self.flipped = true;
+        // Whatever a press did before this is no longer for a drag to take back.
+        self.press.is_used();
         let state = if self.working() { State::Thinking } else { State::Idle };
         if self.hands_free.take().is_some() {
             self.voice.cancel();
@@ -709,7 +743,7 @@ impl Orb {
             && self.typing.is_none()
             && self.questions.is_empty()
             && self.since.elapsed().as_secs() >= 2;
-        if self.look.shrinks && resting && !self.near && self.pressed.is_none() && self.held_at.is_none() {
+        if self.look.shrinks && resting && !self.near && self.press.since.is_none() && self.held_at.is_none() {
             return ROUND.1;
         }
         ROUND.0 * self.look.size
@@ -1430,6 +1464,10 @@ impl Orb {
             if twice {
                 self.speaker.hush();
             }
+            if twice {
+                // A mouse button that is still down starts nothing any more.
+                self.press.is_used();
+            }
             if twice && (self.working() || self.talk.on || self.talk.reading || !self.questions.is_empty()) {
                 self.stop();
             } else if twice && self.hands_free.is_some() {
@@ -1475,9 +1513,10 @@ impl Orb {
     /// Let the orb follow the mouse. Windows' own way to drag a window keeps
     /// every later click when the button is up before it starts.
     fn grab(&mut self, ctx: &Context) {
-        let corner = ctx.input(|i| i.viewport().inner_rect).map(|r| r.min.to_vec2());
-        match desk::pointer().zip(corner) {
-            Some((at, corner)) => self.held_at = Some(Vec2::from(at) - corner * ctx.pixels_per_point()),
+        // Where it was pressed, or it would trail behind a quick hand.
+        let at = ctx.input(|i| i.pointer.press_origin());
+        match desk::pointer().and(at) {
+            Some(at) => self.held_at = Some(at.to_vec2() * ctx.pixels_per_point()),
             None => ctx.send_viewport_cmd(ViewportCommand::StartDrag),
         }
     }
@@ -1504,20 +1543,49 @@ impl Orb {
         );
         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Hold to talk, click to type"));
         let down = r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
-        self.flipped &= down;
+        self.press.used &= down;
         let moved = ui.input(|i| {
             let way = i.pointer.press_origin().zip(i.pointer.latest_pos());
-            way.is_some_and(|(a, b)| a.distance(b) > 6.0)
+            way.map_or(0.0, |(a, b)| a.distance(b))
         });
-        match (self.pressed, down) {
-            (None, true) if ui.input(|i| i.pointer.primary_pressed()) => self.pressed = Some(Instant::now()),
-            (Some(_), true) if moved && !self.talk.on && desk::button_down() => {
-                self.pressed = None;
+        // Only what this press started ends with a drag, not what is said by shortcut.
+        let listens = self.talk.on && !self.by_key;
+        match (self.press.since, down) {
+            (None, true) if ui.input(|i| i.pointer.primary_pressed()) => {
+                self.press.begin();
+            }
+            (Some(t), true) if is_drag(moved, t.elapsed(), listens) && desk::button_down() => {
+                self.press.since = None;
+                if listens {
+                    let request = self.answering.is_none();
+                    if request && (self.early.live || self.early.running) {
+                        // Nothing may go on with half a request.
+                        self.stop();
+                    } else {
+                        self.talk.stop();
+                        self.voice.cancel();
+                        if request {
+                            self.early = Early::default();
+                        }
+                        if self.questions.is_empty() {
+                            self.show(if self.working() { State::Thinking } else { State::Idle }, "");
+                        }
+                    }
+                    self.give_back();
+                }
+                if self.press.flipped_to.take() == Some(self.hands_free) && t.elapsed() < Duration::from_secs(1) {
+                    let typing = self.typing.take();
+                    self.flip_hands_free();
+                    self.typing = typing;
+                }
                 self.grab(ui.ctx());
             }
-            (Some(t), true) if t.elapsed() > HOLD && !self.talk.on && !self.flipped => self.hold(),
+            (Some(t), true) if self.press.listens(t.elapsed()) && !self.talk.on => {
+                self.hold();
+                self.press.flipped_to = self.press.used.then_some(self.hands_free);
+            }
             (Some(t), false) => {
-                self.pressed = None;
+                self.press.since = None;
                 if self.talk.on {
                     self.let_go();
                     self.give_back();
@@ -1779,7 +1847,7 @@ impl Orb {
 
     /// Clicks beside the orb belong to whatever is under this window.
     fn let_clicks_through(&mut self, ctx: &Context, pointer: Pos2, orb: Pos2, panel: Option<Rect>) {
-        let busy = self.pressed.is_some() || self.held_at.is_some() || egui::Popup::is_any_open(ctx);
+        let busy = self.press.since.is_some() || self.held_at.is_some() || egui::Popup::is_any_open(ctx);
         self.near = pointer.distance(orb) < self.reach();
         let ours = busy || self.near || panel.is_some_and(|r| r.contains(pointer));
         if ours == self.through {
@@ -1910,7 +1978,7 @@ impl eframe::App for Orb {
             && self.state == State::Idle
             && self.text.is_empty()
             && away < 0.5
-            && self.pressed.is_none()
+            && self.press.since.is_none()
             && self.held_at.is_none();
         // egui takes a sixtieth of a second off: 15 here meant as fast as it could.
         ctx.request_repaint_after(Duration::from_millis(if still { 40 } else { 32 }));
@@ -1969,7 +2037,24 @@ mod tests {
     }
 
     #[test]
+    fn a_press_does_nothing_more_after_esc() {
+        let mut p = Press::default();
+        p.begin();
+        assert!(p.listens(HOLD * 2) && !p.listens(HOLD / 2));
+        p.flipped_to = Some(None);
+        p.is_used();
+        assert!(!p.listens(HOLD * 2), "still held after Esc twice");
+        p.begin();
+        assert_eq!(p.flipped_to, None, "the next press has nothing to take back");
+    }
+
+    #[test]
     fn a_stopped_take_never_comes_back() {
+        let ms = Duration::from_millis;
+        assert!(is_drag(7.0, ms(100), false) && is_drag(40.0, ms(300), true));
+        assert!(!is_drag(10.0, ms(300), true), "a hand that is not quite still");
+        assert!(!is_drag(200.0, ms(3000), true), "in the middle of a sentence");
+
         let mut t = Talk::default();
         let first = t.start().unwrap();
         assert_eq!(t.start(), None);

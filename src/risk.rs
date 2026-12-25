@@ -2,8 +2,8 @@
 
 use std::sync::{LazyLock, OnceLock};
 
-use freefall_client_core::protocol::AxElement;
 use regex::Regex;
+use spacelaunch_client_core::protocol::AxElement;
 
 static RISKY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(

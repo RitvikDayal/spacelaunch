@@ -5,9 +5,9 @@ use std::io::{BufRead, Write};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use freefall_lines::keys::normalize_key;
 use regex::Regex;
 use serde_json::{Value, json};
+use spacelaunch_lines::keys::normalize_key;
 
 use crate::agent::said_in;
 use crate::hand::{MAX_LINES, SAID_NO, STOPPED, Shown, named, needs_no_look};
