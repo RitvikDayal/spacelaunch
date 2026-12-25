@@ -1,4 +1,4 @@
-//! One attached app: look at it and act on it. Freefall's client session does
+//! One attached app: look at it and act on it. The client session does
 //! the capture, input and stop handling; this file plays the brain's side in
 //! the same process and decides what needs the user's yes.
 
@@ -7,23 +7,23 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::Capture;
-use freefall_client_core::lines::{self, Line};
-use freefall_client_core::media;
-use freefall_client_core::privacy::{CaptureScope, TargetBinding};
-use freefall_client_core::protocol::*;
-use freefall_client_core::transport::{Incoming, Transport};
-use freefall_client_core::{Client, ClientConfig};
-use freefall_gate::{Action, Command, Platform, Rules};
-use freefall_lines::keys::{is_modifier, normalize_key};
 use serde_json::json;
+use spacelaunch_client_core::backend::Capture;
+use spacelaunch_client_core::lines::{self, Line};
+use spacelaunch_client_core::media;
+use spacelaunch_client_core::privacy::{CaptureScope, TargetBinding};
+use spacelaunch_client_core::protocol::*;
+use spacelaunch_client_core::transport::{Incoming, Transport};
+use spacelaunch_client_core::{Client, ClientConfig};
+use spacelaunch_gate::{Action, Command, Platform, Rules};
+use spacelaunch_lines::keys::{is_modifier, normalize_key};
 
 use crate::draw::{self, Pen, Stroke};
 use crate::link::{self, State};
 use crate::platform::{self, Opened};
 use crate::risk;
 
-/// Freefall keeps eight element tables; one per line must not push out the
+/// The session keeps eight element tables; one per line must not push out the
 /// one the AI is reading.
 pub const MAX_LINES: usize = 20;
 const LINE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -1645,7 +1645,7 @@ fn gate_command(line: &Line) -> Result<Command, String> {
     })
 }
 
-/// Freefall's error codes in words the AI can act on.
+/// The session's error codes in words the AI can act on.
 fn explain(code: &str) -> String {
     match code {
         "secure_field" => "that is a password field, or the focus could not be read; the user must type there".into(),
@@ -1665,7 +1665,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn only_a_change_around_the_stroke_counts() {
-        use freefall_windows::{frame::Bgra, win};
+        use spacelaunch_windows::{frame::Bgra, win};
         win::init().unwrap();
         let encoder = win::jpeg::Jpeg::new().unwrap();
         let picture = |dark: Option<(usize, usize)>| {
