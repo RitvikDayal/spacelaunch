@@ -211,6 +211,11 @@ pub fn run() -> Result<(), String> {
     // Empty: the Dock keeps the icon of the app instead of the toolkit's.
     #[cfg(target_os = "macos")]
     let viewport = viewport.with_icon(egui::IconData::default());
+    #[cfg(not(target_os = "macos"))]
+    let viewport = match eframe::icon_data::from_png_bytes(include_bytes!("../installer/spacelaunch-64.png")) {
+        Ok(icon) => viewport.with_icon(icon),
+        Err(_) => viewport,
+    };
     let options = eframe::NativeOptions {
         viewport,
         centered: true,
