@@ -1,6 +1,7 @@
 //! MCP over stdio: one JSON-RPC message per line.
 
 use std::io::{self, BufRead, Write};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -8,8 +9,9 @@ use serde_json::{Value, json};
 use spacelaunch_client_core::privacy::is_password_manager;
 
 use crate::config::{self, Agent};
-use crate::hand::{Consent, Hand, Look, MAX_LINES, Shown, has_fixed_place};
+use crate::hand::{Consent, Hand, Look, MAX_LINES, Shown, has_fixed_place, stopped};
 use crate::link::{self, State};
+use crate::orb;
 use crate::platform;
 use crate::sites::{self, Place};
 use crate::skills::{Memory, is_about};
@@ -102,6 +104,14 @@ pub struct Session {
     consent: Consent,
     memory: Memory,
     hand: Option<Hand>,
+    /// The user pressed Esc twice, and has not said yes to an app since.
+    halted: bool,
+    /// When Esc was pressed twice, also while no app is shared.
+    watch: Option<Arc<Mutex<Option<Instant>>>>,
+    /// When the last tool was done.
+    used: Option<Instant>,
+    /// The AI behind the orb uses it.
+    pub by_orb: bool,
     /// Apps the user said no to, and when.
     refused: Vec<(String, Instant)>,
     /// The user's own words run here, and no AI sees the screen, so opening
@@ -111,6 +121,36 @@ pub struct Session {
     pub thousandths: bool,
     /// Bring an app to the front when starting to use it.
     pub front: bool,
+}
+
+/// How often Esc is looked at. A quick tap lasts longer.
+const PACE: Duration = Duration::from_millis(15);
+/// Esc has other uses too. After this long without a tool it was not meant for the AI.
+const AT_IT: Duration = Duration::from_secs(600);
+
+/// Notes when Esc is pressed twice, as long as somebody holds what it returns.
+fn watch() -> Arc<Mutex<Option<Instant>>> {
+    let seen = Arc::new(Mutex::new(None));
+    let theirs = Arc::downgrade(&seen);
+    std::thread::spawn(move || {
+        // The first look can tell of a press long ago.
+        let (mut was_down, mut last) = (true, None::<Instant>);
+        while let Some(seen) = theirs.upgrade() {
+            let down = orb::escape_down();
+            if down && !was_down {
+                if last.is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+                    && let Ok(mut s) = seen.lock()
+                {
+                    *s = Some(Instant::now());
+                }
+                last = Some(Instant::now());
+            }
+            was_down = down;
+            drop(seen);
+            std::thread::sleep(PACE);
+        }
+    });
+    seen
 }
 
 impl Session {
@@ -128,7 +168,7 @@ impl Session {
     }
 
     fn asks(&self) -> bool {
-        self.consent != Consent::NoAsk && !self.direct
+        self.halted || self.consent != Consent::NoAsk && !self.direct
     }
 
     pub fn is_dry(&self) -> bool {
@@ -136,8 +176,78 @@ impl Session {
     }
 
     /// Forget the app, so the next use finds the window the user is in now.
+    /// Only for a new request of the user: it also ends what Esc twice stopped.
     pub fn detach(&mut self) {
+        self.go_on();
         self.hand = None;
+    }
+
+    /// The user asked for something new.
+    pub fn go_on(&mut self) {
+        self.escaped();
+        self.drop_stopped();
+        self.halted = false;
+    }
+
+    fn drop_stopped(&mut self) {
+        if self.hand.as_mut().is_some_and(|h| h.stopped().is_some()) {
+            self.hand = None;
+        }
+    }
+
+    /// The AI is at it from now on, so Esc twice is meant for it.
+    pub fn begin(&mut self) {
+        if self.watch.is_none() && !self.is_dry() {
+            self.watch = Some(watch());
+        }
+        self.used = Some(Instant::now());
+    }
+
+    /// When Esc was last pressed twice, once.
+    fn escaped(&self) -> Option<Instant> {
+        self.watch.as_ref()?.lock().ok()?.take()
+    }
+
+    /// Err when the user pressed Esc twice. The app is not shared from then on.
+    fn check_stop(&mut self) -> Result<(), String> {
+        let seen = self
+            .escaped()
+            .zip(self.used)
+            .is_some_and(|(at, used)| at < used + AT_IT);
+        let Some(why) = self.hand.as_mut().and_then(Hand::stopped).or(seen.then(stopped)) else {
+            return Ok(());
+        };
+        if self.watch.is_some() {
+            // Both see it, one a moment later, and it is one stop.
+            std::thread::sleep(3 * PACE);
+            self.escaped();
+        }
+        (self.hand, self.halted) = (None, true);
+        Err(why)
+    }
+
+    /// Use a tool, unless the user stops it before or meanwhile.
+    fn unless_stopped(
+        &mut self,
+        tool: impl FnOnce(&mut Session) -> Result<Vec<Value>, String>,
+    ) -> Result<Vec<Value>, String> {
+        if self.by_orb && !cfg!(target_os = "linux") {
+            // Such an orb ends its AI, so this one was not at it when the user pressed Esc.
+            self.drop_stopped();
+        } else {
+            if self.used.is_none() {
+                self.begin();
+            }
+            self.check_stop()?;
+            self.used = Some(Instant::now());
+        }
+        let result = tool(self);
+        link::tell(State::Thinking, "", None);
+        self.used = Some(Instant::now());
+        let Err(why) = self.check_stop() else { return result };
+        let done = result.unwrap_or_default();
+        let done = done.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>();
+        Err(format!("{why}\n{}", done.join("\n")).trim_end().into())
     }
 
     /// This app, ready to use.
@@ -205,9 +315,7 @@ fn ruled_out(never: &[String], names: &[String]) -> Result<(), String> {
 }
 
 pub fn call(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<Vec<Value>, String> {
-    let result = use_tool(s, images, name, args);
-    link::tell(State::Thinking, "", None);
-    result
+    s.unless_stopped(|s| use_tool(s, images, name, args))
 }
 
 /// Err when the user said no to this a moment ago.
@@ -291,12 +399,14 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
     if s.hand.as_mut().is_some_and(|h| is_it(h) && h.is_there()) {
         return Ok(false);
     }
+    s.check_stop()?;
     let title = platform::title(app).unwrap_or_default();
     s.hand = None;
     ruled_out(&s.never, &[app.into()])?;
     not_us(app)?;
     not_refused(s, app)?;
     platform::find(app)?;
+    s.check_stop()?;
     link::tell(State::Thinking, &format!("Opening {app}"), None);
     // On Linux `pid:N` names a process; say which app that is.
     let pid = app.strip_prefix("pid:").and_then(|p| p.trim().parse().ok());
@@ -313,6 +423,7 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
     if s.asks() {
         ask(s, app, &question)?;
     }
+    s.check_stop()?;
     if s.front && !s.is_dry() {
         platform::show(app);
     }
@@ -324,9 +435,10 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
     let mut h = Hand::new(app, opened, Box::new(link::ask), s.consent)?;
     h.thousandths = s.thousandths;
     h.front = s.front;
-    h.look()?;
-    s.hand = Some(h);
-    Ok(true)
+    let first = s.hand.insert(h).look();
+    s.halted = false;
+    s.check_stop()?;
+    first.map(|_| true).inspect_err(|_| s.hand = None)
 }
 
 /// Whether an installed app or a page of Settings has just this name.
@@ -372,6 +484,7 @@ fn may_open(s: &mut Session, name: &str) -> Result<(), String> {
     if s.asks() {
         ask(s, &format!("open {name}"), &format!("Open {name:?}?"))?;
     }
+    s.check_stop()?;
     link::tell(State::Thinking, &format!("Opening {name}"), None);
     Ok(())
 }
@@ -415,11 +528,11 @@ pub fn act_as_written(
     app: &Value,
     lines: &mut dyn Iterator<Item = String>,
 ) -> Result<Vec<Value>, String> {
-    let result = act(s, images, &json!({ "app": app }), |hand, seen| {
-        hand.act_as_written(lines, seen)
-    });
-    link::tell(State::Thinking, "", None);
-    result
+    s.unless_stopped(|s| {
+        act(s, images, &json!({ "app": app }), |hand, seen| {
+            hand.act_as_written(lines, seen)
+        })
+    })
 }
 
 fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<Vec<Value>, String> {
@@ -589,6 +702,7 @@ pub fn serve(input: impl BufRead, mut output: impl Write, images: bool, mut sess
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hand::STOPPED;
 
     #[test]
     fn base64_matches_the_rfc_examples() {
@@ -611,6 +725,33 @@ mod tests {
             jpeg: vec![1],
         };
         assert_eq!((shown(look(), true).len(), shown(look(), false).len()), (2, 1));
+    }
+
+    #[test]
+    fn after_a_stop_no_ask_asks_too() {
+        let mut s = Session::new(vec![], Consent::NoAsk, Memory::default());
+        assert!(!s.asks());
+        s.halted = true;
+        assert!(s.asks());
+        s.go_on();
+        assert!(!s.asks());
+    }
+
+    #[test]
+    fn a_stop_counts_without_an_app_too() {
+        let mut s = Session::new(vec![], Consent::NoAsk, Memory::default());
+        let detach = |s: &mut Session| call(s, true, "detach", &json!({}));
+        detach(&mut s).unwrap();
+        let esc = |s: &Session, at| *s.watch.as_ref().unwrap().lock().unwrap() = Some(at);
+        // Pressed for something else, long after the AI was done.
+        esc(&s, Instant::now() + 2 * AT_IT);
+        detach(&mut s).unwrap();
+        assert!(!s.asks());
+        esc(&s, Instant::now());
+        assert!(detach(&mut s).unwrap_err().starts_with(STOPPED));
+        assert!(s.asks());
+        detach(&mut s).unwrap();
+        assert!(s.asks(), "until the user says yes");
     }
 
     #[test]
