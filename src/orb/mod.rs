@@ -220,6 +220,8 @@ struct Request {
 /// From the other AI sessions on this computer.
 enum Crew {
     Answer(Result<String, String>),
+    /// It was about something else.
+    Not(String),
     News(String),
 }
 
@@ -708,7 +710,7 @@ impl Orb {
                 Some(Overheard::StopListening) => self.flip_hands_free(),
                 Some(Overheard::No) => self.answer(false),
                 Some(Overheard::Request) => {
-                    self.submit(&t);
+                    let _ = self.order(&t, true) || self.submit(&t);
                 }
                 None => {}
             },
@@ -795,9 +797,11 @@ impl Orb {
     fn submit(&mut self, request: &str) -> bool {
         self.speaker.hush();
         // Sessions need no screen, so this never waits for what is on it.
-        if self.order(request) {
-            return true;
-        }
+        self.order(request, false) || self.submit_here(request)
+    }
+
+    /// The same for what is not about other sessions.
+    fn submit_here(&mut self, request: &str) -> bool {
         if !self.must_wait(request) {
             return self.run(request);
         }
@@ -811,17 +815,25 @@ impl Orb {
     }
 
     /// Whether this was for the other AI sessions; it is on its way then.
-    fn order(&mut self, request: &str) -> bool {
+    /// `overheard`: a video can have said it, so it may only ask, not do.
+    fn order(&mut self, request: &str, overheard: bool) -> bool {
         let Ok(settings) = config::load() else { return false };
         let Some(order) = crew::heard(request, &settings) else {
             return false;
         };
         self.typing = None;
         self.show(State::Thinking, request);
-        let (to, ctx) = (self.crew.0.clone(), self.ctx.clone());
+        let (to, ctx, request) = (self.crew.0.clone(), self.ctx.clone(), request.to_string());
         std::thread::spawn(move || {
             platform::let_others_show();
-            let _ = to.send(Crew::Answer(crew::run(&order, &settings)));
+            let _ = to.send(match crew::look_up(&order, &settings, false) {
+                Ok(None) => Crew::Not(request),
+                Ok(Some(d)) if overheard && d.question().is_some() => Crew::Answer(Err(
+                    "Click me and type that, or turn hands-free off and say it again.".into(),
+                )),
+                Ok(Some(d)) => Crew::Answer(d.act(&settings)),
+                Err(e) => Crew::Answer(Err(e)),
+            });
             ctx.request_repaint();
         });
         true
@@ -832,7 +844,8 @@ impl Orb {
         while let Ok(c) = self.crew.1.try_recv() {
             match c {
                 Crew::News(n) => self.crew_news.push_back(n),
-                Crew::Answer(a) if self.working() => {
+                Crew::Not(request) => drop(self.submit_here(&request)),
+                Crew::Answer(a) if self.working() || self.talk.on || self.talk.reading => {
                     self.crew_news.push_back(a.unwrap_or_else(|e| e));
                 }
                 Crew::Answer(Ok(a)) => self.say(&a),

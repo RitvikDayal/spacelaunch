@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
@@ -113,8 +114,8 @@ static LIST: LazyLock<Regex> = LazyLock::new(|| {
 });
 static START: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
-        r"^(?:start|launch|run|use|have|ask|let|get)(?: an?)?(?: new)? (\S+)(?: session)?( in a (?:terminal|window))? (?:in|on)(?: the| my)? ",
-        r"(.+?)(?: (?:folder|project|repo|repository))?( in a (?:terminal|window))?(?:(?:\s*[:,]\s*(?:and |to )?|\s+(?:to|and)\s+)(\S.*))?$"
+        r"^(start|launch|run|use|have|ask|let|get)(?: an?)?(?: new)? (\S+)(?: session)?( in a (?:terminal|window))? (?:in|on)(?: the| my)? ",
+        r"(.+?)( (?:folder|project|repo|repository))?( in a (?:terminal|window))?(?:(?:\s*[:,]\s*(?:and |to )?|\s+(?:to|and)\s+)(\S.*))?$"
     ))
 });
 static TELL: LazyLock<Regex> =
@@ -125,7 +126,7 @@ static READ: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 static OPEN: LazyLock<Regex> =
-    LazyLock::new(|| re(r"^(?:open|show|show me|go to|take me to)(?: the| my)? (.+?) session$"));
+    LazyLock::new(|| re(r"^(?:open|show me|show|go to|take me to)(?: the| my)? (.+?) session$"));
 static STOP: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:stop|end|cancel|quit)(?: the| my)? (.+?) session$"));
 
 /// The order in what the user said; None when it is about something else.
@@ -143,18 +144,21 @@ pub fn heard(said: &str, settings: &Config) -> Option<Order> {
         return Some(Order::List);
     }
     if let Some(c) = START.captures(said) {
-        let who = c[1].to_lowercase();
+        let who = c[2].to_lowercase();
         // "Use the filter in Excel to ..." names no AI.
         if !matches!(settings.agent(&who), Ok((_, Agent::App { .. }))) {
             return None;
         }
-        let task = c.get(5).map_or(String::new(), |t| t.as_str().into());
-        let terminal = c.get(2).or(c.get(4)).is_some() || task.is_empty();
-        // "Ask claude in detail to ..." is a request like any other.
-        folder(&settings.projects, &c[3]).ok()?;
+        // "Ask claude in Word to fix this" is about an app, also when a project has that name.
+        let starts = ["start", "launch", "run"].contains(&c[1].to_lowercase().as_str());
+        if !(starts || c.get(5).is_some()) || !is_known(&settings.projects, &c[4]) {
+            return None;
+        }
+        let task = c.get(7).map_or(String::new(), |t| t.as_str().into());
+        let terminal = c.get(3).or(c.get(6)).is_some() || task.is_empty();
         return Some(Order::Start {
             who,
-            folder: c[3].into(),
+            folder: c[4].into(),
             task,
             terminal,
         });
@@ -187,7 +191,10 @@ pub fn watch(mut tell: impl FnMut(String) -> bool) {
         if config::load().is_ok_and(|c| !c.projects.is_empty()) {
             let marks = marks();
             if last.as_ref().is_none_or(|(old, at)| is_due(old, &marks, at.elapsed())) {
-                if !seen.news(&all()).into_iter().all(&mut tell) {
+                // Without an answer from Claude Code its sessions would all look new next time.
+                if let Some(claude) = claude()
+                    && !seen.news(&sorted(claude)).into_iter().all(&mut tell)
+                {
                     return;
                 }
                 last = Some((marks, Instant::now()));
@@ -225,45 +232,133 @@ fn is_due(old: &[Mark], new: &[Mark], since: Duration) -> bool {
     since >= Duration::from_secs(least)
 }
 
-/// Do it. The answer is short enough to be read aloud.
-pub fn run(order: &Order, settings: &Config) -> Result<String, String> {
-    if settings.projects.is_empty() {
+/// An order with all it needs found, so a question about it says what will happen.
+pub enum Deed {
+    /// Only words for the user.
+    Say(String),
+    Start {
+        who: String,
+        folder: PathBuf,
+        task: String,
+        terminal: bool,
+    },
+    Tell(Worker, String),
+    Open(Worker),
+    Stop(Worker),
+}
+
+impl Deed {
+    /// What it is about in short, and the whole of it as a question. None: it changes nothing.
+    pub fn question(&self) -> Option<(String, String)> {
+        let of = |w: &Worker| format!("{} session {:?} in {}", w.who, w.name, w.folder.display());
+        Some(match self {
+            Deed::Say(_) => return None,
+            Deed::Start {
+                who,
+                folder,
+                task,
+                terminal,
+            } => {
+                let way = if *terminal { " in a terminal" } else { "" };
+                let folder = folder.display();
+                (
+                    format!("start {who}"),
+                    format!("Start {who}{way} in {folder} with this? It can change files there.\n\n{task}"),
+                )
+            }
+            Deed::Tell(w, words) => (
+                format!("tell {}", w.id),
+                format!("Tell the {} this? It can change files there.\n\n{words}", of(w)),
+            ),
+            Deed::Open(w) => (format!("open {}", w.id), format!("Open the {} in a terminal?", of(w))),
+            Deed::Stop(w) => (format!("stop {}", w.id), format!("Stop the {}?", of(w))),
+        })
+    }
+
+    /// Do it. The answer is short enough to be read aloud.
+    pub fn act(self, settings: &Config) -> Result<String, String> {
+        // The user may have thought about it for a while.
+        let now = |w: Worker| {
+            let same = all().into_iter().find(|n| n.id == w.id);
+            same.ok_or_else(|| format!("{} is gone.", w.name))
+        };
+        match self {
+            Deed::Say(words) => Ok(words),
+            Deed::Start {
+                who,
+                folder,
+                task,
+                terminal,
+            } => start(settings, &who, &folder, &task, terminal),
+            Deed::Tell(w, words) => tell(settings, &now(w)?, &words),
+            Deed::Open(w) => open(settings, &now(w)?),
+            Deed::Stop(w) => stop(&now(w)?),
+        }
+    }
+}
+
+/// Find what an order is about. None: no session is called that, so the words
+/// meant something else. `by_ai`: only what is in the folders the user named.
+pub fn look_up(order: &Order, settings: &Config, by_ai: bool) -> Result<Option<Deed>, String> {
+    let roots = &settings.projects;
+    if roots.is_empty() {
         return Err(OFF.into());
     }
-    match order {
-        Order::List => Ok(sum_up(&all())),
-        Order::Start {
-            who,
-            folder: at,
-            task,
-            terminal,
-        } => start(settings, who, &folder(&settings.projects, at)?, task, *terminal),
-        Order::Tell { which, words } => tell(settings, &find(all(), which)?, words),
-        Order::Read(which) => {
-            let w = find(all(), which)?;
-            let said = match w.kept {
-                Kept::Ours => w.note.clone(),
-                _ => claude_said(&w.session).unwrap_or_default(),
-            };
-            Ok(match said.trim() {
-                "" => format!("{} is {} and has said nothing yet.", w.name, w.stand.word()),
-                said => format!("{} ({}): {said}", w.name, w.stand.word()),
-            })
+    if let Order::Start {
+        who,
+        folder: at,
+        task,
+        terminal,
+    } = order
+    {
+        program(settings, who)?;
+        return Ok(Some(Deed::Start {
+            who: who.clone(),
+            folder: folder(roots, at)?,
+            task: words(task)?,
+            terminal: *terminal,
+        }));
+    }
+    let mut workers = all();
+    workers.retain(|w| !by_ai || is_inside(roots, &w.folder));
+    let one = |which: &str, loose| find(&workers, which, loose);
+    Ok(match order {
+        Order::List if by_ai => {
+            workers.retain(|w| w.stand != Stand::Stopped);
+            workers.truncate(LISTED);
+            Some(Deed::Say(table(&workers)))
         }
-        Order::Open(which) => open(settings, &find(all(), which)?),
-        Order::Stop(which) => stop(&find(all(), which)?),
+        Order::List | Order::Start { .. } => Some(Deed::Say(sum_up(&workers))),
+        Order::Tell { which, words: said } => match one(which, false)? {
+            Some(w) => Some(Deed::Tell(w, words(said)?)),
+            None => None,
+        },
+        Order::Read(which) => one(which, true)?.map(|w| Deed::Say(last_words(&w))),
+        Order::Open(which) => one(which, true)?.map(Deed::Open),
+        Order::Stop(which) => one(which, false)?.map(Deed::Stop),
+    })
+}
+
+fn last_words(w: &Worker) -> String {
+    let said = match w.kept {
+        Kept::Ours => w.note.clone(),
+        _ => claude_said(&w.session).unwrap_or_default(),
+    };
+    match said.trim() {
+        "" => format!("{} is {} and has said nothing yet.", w.name, w.stand.word()),
+        said => format!("{} ({}): {said}", w.name, w.stand.word()),
     }
 }
 
 /// Every session on this computer that can be seen, those that need the user first.
 pub fn all() -> Vec<Worker> {
-    let mut found = claude();
+    sorted(claude().unwrap_or_default())
+}
+
+fn sorted(mut found: Vec<Worker>) -> Vec<Worker> {
     let old = now().saturating_sub(7 * 24 * 3600);
-    found.extend(
-        ours()
-            .into_iter()
-            .filter(|w| w.stand == Stand::Working || w.started > old),
-    );
+    let ours = ours().into_iter();
+    found.extend(ours.filter(|w| w.stand == Stand::Working || w.started > old));
     let place = |w: &Worker| Stand::ALL.iter().position(|(s, _)| *s == w.stand);
     found.sort_by_key(|w| (place(w), std::cmp::Reverse(w.started)));
     found
@@ -332,18 +427,37 @@ fn last_part(p: &Path) -> String {
     p.file_name().map_or(String::new(), |n| n.to_string_lossy().into())
 }
 
+/// Whether this folder is one of `roots` or in one. Links and ".." are followed
+/// first, so they lead nowhere else.
+fn is_inside(roots: &[PathBuf], folder: &Path) -> bool {
+    let real = |p: &Path| fs::canonicalize(p).ok();
+    real(folder).is_some_and(|f| f.is_dir() && roots.iter().filter_map(|r| real(r)).any(|r| f.starts_with(r)))
+}
+
+/// The roots, what is in them, and what is in that.
+fn levels(roots: &[PathBuf]) -> [Vec<PathBuf>; 3] {
+    let below = |l: &[PathBuf]| l.iter().flat_map(|p| folders_in(p)).collect::<Vec<_>>();
+    let first = below(roots);
+    let second = below(&first);
+    [roots.to_vec(), first, second]
+}
+
+/// Whether a project is called this, or nearly so.
+fn is_known(roots: &[PathBuf], wanted: &str) -> bool {
+    let name = bare(wanted);
+    !name.is_empty()
+        && levels(roots)
+            .iter()
+            .flatten()
+            .any(|p| bare(&last_part(p)).contains(&name))
+}
+
 /// The project folder with this name, or this path when it is inside one of `roots`.
 fn folder(roots: &[PathBuf], wanted: &str) -> Result<PathBuf, String> {
     let wanted = wanted.trim();
     let given = Path::new(wanted);
     if given.is_absolute() {
-        // Links and ".." are followed first, so they lead nowhere else.
-        let real = fs::canonicalize(given).map_err(|_| format!("There is no folder {wanted}."))?;
-        let inside = roots
-            .iter()
-            .filter_map(|r| fs::canonicalize(r).ok())
-            .any(|r| real.starts_with(r));
-        return match inside && real.is_dir() {
+        return match is_inside(roots, given) {
             true => Ok(given.into()),
             false => Err(format!("{wanted} is not in one of your project folders.")),
         };
@@ -352,26 +466,25 @@ fn folder(roots: &[PathBuf], wanted: &str) -> Result<PathBuf, String> {
     if name.is_empty() {
         return Err("Which project?".into());
     }
-    let mut near = Vec::new();
-    let mut level: Vec<PathBuf> = roots.to_vec();
-    // The roots, what is in them, and what is in that.
-    for depth in 0..3 {
-        if let Some(p) = level.iter().find(|p| bare(&last_part(p)) == name) {
-            return Ok(p.clone());
-        }
-        near.extend(level.iter().filter(|p| bare(&last_part(p)).contains(&name)).cloned());
-        if depth < 2 {
-            level = level.iter().flat_map(|p| folders_in(p)).collect();
-        }
-    }
-    match &near[..] {
-        [one] => Ok(one.clone()),
-        [] => Err(format!("No project is called {wanted}.")),
-        many => {
-            let names: Vec<_> = many.iter().take(5).map(|p| last_part(p)).collect();
-            Err(format!("Which one: {}?", names.join(", ")))
+    let levels = levels(roots);
+    for level in &levels {
+        let same: Vec<_> = level.iter().filter(|p| bare(&last_part(p)) == name).collect();
+        match same[..] {
+            [] => {}
+            [one] => return Ok(one.clone()),
+            _ => {
+                let paths: Vec<_> = same.iter().take(4).map(|p| p.display().to_string()).collect();
+                return Err(format!("Which one: {}?", paths.join(", ")));
+            }
         }
     }
+    // Never a guess: it would work in the wrong place.
+    let near = levels.iter().flatten().map(|p| last_part(p));
+    let near: Vec<_> = near.filter(|n| bare(n).contains(&name)).take(5).collect();
+    Err(match &near[..] {
+        [] => format!("No project is called {wanted}."),
+        n => format!("No project is called {wanted}. There is {}.", n.join(", ")),
+    })
 }
 
 fn folders_in(p: &Path) -> Vec<PathBuf> {
@@ -384,25 +497,36 @@ fn folders_in(p: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The session the user means. One that ended counts only when no other fits.
-fn find(workers: Vec<Worker>, which: &str) -> Result<Worker, String> {
+/// The session with this id, name, folder or task; `loose`: or with a name like it.
+fn find(workers: &[Worker], which: &str, loose: bool) -> Result<Option<Worker>, String> {
     if let Some(w) = workers.iter().find(|w| w.id == which.trim()) {
-        return Ok(w.clone());
+        return Ok(Some(w.clone()));
     }
     let name = bare(which);
-    let is = |w: &Worker| [bare(&w.name), bare(&last_part(&w.folder))].contains(&name);
-    let near = |w: &Worker| bare(&w.name).contains(&name) || bare(&w.who) == name;
-    let runs = |w: &Worker| w.stand != Stand::Stopped;
-    let ways: [&dyn Fn(&Worker) -> bool; 4] = [&|w| is(w) && runs(w), &|w| near(w) && runs(w), &is, &near];
-    let fit = ways
-        .iter()
-        .map(|way| workers.iter().filter(|w| way(w)).collect::<Vec<_>>())
-        .find(|f| !f.is_empty() && !name.is_empty());
-    match fit.as_deref() {
-        Some([one]) => Ok((*one).clone()),
-        None => Err(format!("No session is called {which}.")),
-        Some(many) => {
-            let names: Vec<_> = many.iter().take(5).map(|w| format!("{} ({})", w.name, w.id)).collect();
+    let same = |w: &Worker| {
+        let task = w.name.split_once(": ").map_or("", |(_, t)| t);
+        [&w.name, &last_part(&w.folder), task].iter().any(|n| bare(n) == name)
+    };
+    let mut fit: Vec<_> = workers.iter().filter(|w| !name.is_empty() && same(w)).collect();
+    if fit.is_empty() && loose && name.len() > 2 {
+        fit = workers.iter().filter(|w| bare(&w.name).contains(&name)).collect();
+    }
+    // Nothing can be done from here with one in a window of the user's.
+    if fit.iter().any(|w| w.kept != Kept::Window) {
+        fit.retain(|w| w.kept != Kept::Window);
+    }
+    let goes_on = |w: &&&Worker| matches!(w.stand, Stand::Working | Stand::NeedsYou);
+    let active: Vec<_> = fit.iter().filter(goes_on).collect();
+    match active[..] {
+        // Several that are over: the last one.
+        [] => Ok(fit.iter().max_by_key(|w| w.started).map(|w| (**w).clone())),
+        [one] => Ok(Some((**one).clone())),
+        _ => {
+            let names: Vec<_> = active
+                .iter()
+                .take(5)
+                .map(|w| format!("{} ({})", w.name, w.id))
+                .collect();
             Err(format!("Which one: {}?", names.join(", ")))
         }
     }
@@ -433,17 +557,14 @@ fn ask_claude(mut c: Command) -> Result<String, String> {
     }
 }
 
-fn claude() -> Vec<Worker> {
-    let list = claude_command().and_then(|mut c| {
-        c.args(["agents", "--json", "--all"]);
-        ask_claude(c)
-    });
-    // Without Claude Code, or with an old one, there are none to show.
-    let list: Vec<Value> = list
-        .ok()
-        .and_then(|l| serde_json::from_str(&l).ok())
-        .unwrap_or_default();
-    list.iter().filter_map(from_claude).collect()
+/// Its sessions; None when it gave no list.
+fn claude() -> Option<Vec<Worker>> {
+    let Ok(mut c) = claude_command() else {
+        return Some(Vec::new());
+    };
+    c.args(["agents", "--json", "--all"]);
+    let list: Vec<Value> = serde_json::from_str(&ask_claude(c).ok()?).ok()?;
+    Some(list.iter().filter_map(from_claude).collect())
 }
 
 fn from_claude(v: &Value) -> Option<Worker> {
@@ -554,6 +675,8 @@ fn words(task: &str) -> Result<String, String> {
     match task.chars().count() {
         _ if task.starts_with('-') => Err("The task cannot start with a dash.".into()),
         n if n > LONGEST_TASK => Err("The task is too long.".into()),
+        // Alone it could be the name of a command, as in "claude update".
+        _ if !task.is_empty() && !task.contains(' ') => Ok(task + "."),
         _ => Ok(task),
     }
 }
@@ -590,26 +713,25 @@ fn with_task(stem: &str, args: &[String], task: &str) -> Vec<String> {
 }
 
 fn start(settings: &Config, who: &str, folder: &Path, task: &str, terminal: bool) -> Result<String, String> {
-    let task = words(task)?;
     let (found, stem, args) = program(settings, who)?;
     let place = last_part(folder);
     let show = |why: &str| {
-        in_terminal(&found, &with_task(&stem, &args, &task), folder)?;
+        in_terminal(&found, &with_task(&stem, &args, task), folder)?;
         Ok(format!("{who} is open in {place}.{why}"))
     };
     if terminal || task.is_empty() {
         return show("");
     }
-    let name = format!("{place}: {}", cut(&task, 40));
+    let name = format!("{place}: {}", cut(task, 40));
     if stem != "claude" {
-        let Some(command) = unseen(&stem, &args, None, &task) else {
+        let Some(command) = unseen(&stem, &args, None, task) else {
             return show(" It cannot work without a window.");
         };
         begin(who, &name, folder, &found, &command, None)?;
         return Ok(format!("{who} is at it in {place}. I will tell you when it is done."));
     }
     let mut c = claude_command()?;
-    c.args(&args).args(["--bg", "--name", &name, &task]).current_dir(folder);
+    c.args(&args).args(["--bg", "--name", &name, task]).current_dir(folder);
     match ask_claude(c) {
         // It says so on either way out.
         Ok(s) | Err(s) if s.contains("not trusted") => {
@@ -621,7 +743,6 @@ fn start(settings: &Config, who: &str, folder: &Path, task: &str, terminal: bool
 }
 
 fn tell(settings: &Config, w: &Worker, said: &str) -> Result<String, String> {
-    let said = words(said)?;
     if said.is_empty() {
         return Err("Tell it what?".into());
     }
@@ -644,7 +765,7 @@ fn tell(settings: &Config, w: &Worker, said: &str) -> Result<String, String> {
     }
     if w.kept == Kept::Ours {
         let (found, stem, args) = program(settings, &w.who)?;
-        let command = unseen(&stem, &args, Some(&w.session), &said).filter(|_| !w.session.is_empty());
+        let command = unseen(&stem, &args, Some(&w.session), said).filter(|_| !w.session.is_empty());
         let command = command.ok_or_else(|| format!("{} cannot go on with that one.", w.who))?;
         begin(&w.who, &w.name, &w.folder, &found, &command, Some(&w.id))?;
         return Ok(format!("{} goes on.", w.name));
@@ -654,7 +775,7 @@ fn tell(settings: &Config, w: &Worker, said: &str) -> Result<String, String> {
     c.args(["stop", &w.id]);
     let _ = ask_claude(c);
     let mut c = claude_command()?;
-    c.args(["--bg", "--resume", &w.session, &said]).current_dir(&w.folder);
+    c.args(["--bg", "--resume", &w.session, said]).current_dir(&w.folder);
     ask_claude(c).map_err(|e| cut(&e, 300))?;
     Ok(format!("{} goes on.", w.name))
 }
@@ -688,6 +809,13 @@ fn stop(w: &Worker) -> Result<String, String> {
         Kept::Ours => {
             let file = room(&w.id)?.join("stop");
             fs::write(&file, "").map_err(|e| format!("{}: {e}", file.display()))?;
+            let asked = Instant::now();
+            while is_kept(&room(&w.id)?) {
+                if asked.elapsed() > Duration::from_secs(5) {
+                    return Err(format!("{} does not stop.", w.name));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
         }
         Kept::Claude => {
             let mut c = claude_command()?;
@@ -867,36 +995,50 @@ fn keep(room: &Path, state: &Value) -> Result<Told, String> {
     let (Some(out), Some(err)) = (child.stdout.take(), child.stderr.take()) else {
         return Err("no pipes".into());
     };
-    let stop = room.join("stop");
-    // It ends with this process, and until then holds the family.
+    let mut family = Some(family);
+    let (to, heard) = std::sync::mpsc::channel();
+    let errors = to.clone();
     std::thread::spawn(move || {
-        while !stop.exists() {
-            std::thread::sleep(Duration::from_millis(500));
-        }
-        drop(family);
-    });
-    let errors = std::thread::spawn(move || {
         let lines = BufReader::new(err).split(b'\n').map_while(Result::ok);
-        let last = lines.filter(|l| !l.trim_ascii().is_empty()).last();
-        String::from_utf8_lossy(&last.unwrap_or_default()).into_owned()
+        lines.for_each(|l| drop(errors.send((false, l))));
     });
-    let mut told = Told::default();
-    for line in BufReader::new(out).split(b'\n').map_while(Result::ok) {
-        let before = told.session.clone();
-        told.hear(&String::from_utf8_lossy(&line));
-        if told.session != before {
-            // Known from now on, also when it is stopped.
-            let mut state = state.clone();
-            state["session"] = json!(told.session);
-            save(room, &state)?;
+    std::thread::spawn(move || {
+        let lines = BufReader::new(out).split(b'\n').map_while(Result::ok);
+        lines.for_each(|l| drop(to.send((true, l))));
+    });
+    let stop = room.join("stop");
+    let (mut told, mut last) = (Told::default(), String::new());
+    while !stop.exists() {
+        match heard.recv_timeout(Duration::from_millis(500)) {
+            Ok((true, line)) => {
+                let before = told.session.clone();
+                told.hear(&String::from_utf8_lossy(&line));
+                if told.session != before {
+                    // Known from now on, also when it is stopped.
+                    let mut state = state.clone();
+                    state["session"] = json!(told.session);
+                    save(room, &state)?;
+                }
+            }
+            Ok((false, line)) if !line.trim_ascii().is_empty() => {
+                last = String::from_utf8_lossy(&line).trim().into();
+            }
+            Ok(_) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+            // A helper it left behind can hold the pipes open.
+            Err(RecvTimeoutError::Timeout) if child.try_wait().is_ok_and(|e| e.is_some()) => break,
+            Err(RecvTimeoutError::Timeout) => {}
         }
     }
+    if stop.exists() {
+        family = None;
+    }
     let ended = child.wait().map_err(|e| e.to_string())?;
-    let last = errors.join().unwrap_or_default();
+    drop(family);
     if !ended.success() && told.wrong.is_empty() {
-        told.wrong = match last.trim() {
-            "" => format!("it ended with {ended}"),
-            e => e.into(),
+        told.wrong = match last.is_empty() {
+            true => format!("it ended with {ended}"),
+            false => last,
         };
     }
     Ok(told)
@@ -946,14 +1088,6 @@ impl Worker {
             _ => self.session.clone(),
         }
     }
-}
-
-/// What an AI gets to see: the first few, by need.
-pub fn for_ai() -> String {
-    let mut workers = all();
-    workers.retain(|w| w.stand != Stand::Stopped);
-    workers.truncate(LISTED);
-    table(&workers)
 }
 
 #[cfg(test)]
@@ -1031,7 +1165,17 @@ mod tests {
                 words: "add a test".into()
             })
         );
+        let near = "start claude in money to fix it";
+        assert!(heard(near).is_some(), "it says which one there is");
+        let start_near = look_up(&heard(near).unwrap(), &settings, false);
+        assert!(
+            start_near.is_err_and(|e| e.contains("money-manager")),
+            "and never guesses"
+        );
         for other in [
+            "ask claude on the web to find flights",
+            "use codex in web to fix the grammar",
+            "start claude in chrome to find flights",
             "use claude to search for tides",
             "ask claude in detail to explain this",
             "use filters in web to sort",
@@ -1051,7 +1195,10 @@ mod tests {
         let (root, settings) = projects("finds");
         let folder = |w: &str| folder(&settings.projects, w);
         assert_eq!(folder("Money Manager").unwrap(), root.join("money-manager"));
-        assert_eq!(folder("money").unwrap(), root.join("money-manager"));
+        assert!(
+            folder("money").unwrap_err().contains("money-manager"),
+            "a guess could be wrong"
+        );
         assert_eq!(
             folder("web").unwrap(),
             root.join("apps").join("web"),
@@ -1157,15 +1304,46 @@ mod tests {
                 worker("web: fix the login", Stand::Working, Kept::Claude),
             ]
         };
-        assert_eq!(find(list(), "money manager").unwrap().name, "money-manager");
-        assert_eq!(
-            find(list(), "web").unwrap().name,
-            "web: fix the login",
-            "the one that runs"
-        );
-        assert_eq!(find(list(), "id-web").unwrap().name, "web");
-        assert!(find(list(), "claude").unwrap_err().starts_with("Which one"));
-        assert!(find(list(), "").is_err() && find(list(), "other").is_err());
+        let name = |which: &str, loose| find(&list(), which, loose).unwrap().map(|w| w.name);
+        assert_eq!(name("money manager", false).as_deref(), Some("money-manager"));
+        assert_eq!(name("id-web", false).as_deref(), Some("web"));
+        assert_eq!(name("fix the login", false).as_deref(), Some("web: fix the login"));
+        assert_eq!(name("login", true).as_deref(), Some("web: fix the login"));
+        for other in ["login", "a new incognito", "my therapy", "zoom", ""] {
+            assert_eq!(name(other, false), None, "{other}: the words meant something else");
+        }
+        let two = [
+            worker("web", Stand::Working, Kept::Claude),
+            worker("web", Stand::NeedsYou, Kept::Ours),
+        ];
+        assert!(find(&two, "web", false).unwrap_err().starts_with("Which one"));
+        let mine = [
+            worker("web", Stand::Working, Kept::Window),
+            worker("web", Stand::Done, Kept::Ours),
+        ];
+        assert_eq!(find(&mine, "web", false).unwrap().unwrap().kept, Kept::Ours);
+    }
+
+    #[test]
+    fn asks_about_what_will_really_run() {
+        let (root, settings) = projects("asks");
+        let deed = Deed::Start {
+            who: "codex".into(),
+            folder: folder(&settings.projects, "web").unwrap(),
+            task: "add tests".into(),
+            terminal: true,
+        };
+        let (about, question) = deed.question().unwrap();
+        assert_eq!(about, "start codex");
+        for part in [root.join("apps").join("web").to_str().unwrap(), "terminal", "add tests"] {
+            assert!(question.contains(part), "{part} in {question}");
+        }
+        let (about, question) = Deed::Tell(worker("web", Stand::Done, Kept::Ours), "go on".into())
+            .question()
+            .unwrap();
+        assert_eq!(about, "tell id-web", "other words do not get around a no");
+        assert!(question.contains("\"web\"") && question.contains("go on") && question.contains("/p/web"));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1208,6 +1386,7 @@ mod tests {
     fn a_task_is_never_an_option() {
         assert!(words("--dangerously-skip-permissions").is_err() && words("  -x").is_err());
         assert_eq!(words("fix\n it ").unwrap(), "fix it");
+        assert_eq!(words("update").unwrap(), "update.", "not the command of that name");
         let codex = unseen("codex", &[], Some("0199"), "go on").unwrap().join(" ");
         assert_eq!(
             codex,

@@ -78,7 +78,11 @@ fn main() {
         }
         ["sessions"] => return println!("{}", crew::table(&crew::all())),
         ["sessions", order] => match crew::heard(order, &settings) {
-            Some(order) => crew::run(&order, &settings),
+            Some(order) => match crew::look_up(&order, &settings, false) {
+                Ok(Some(deed)) => deed.act(&settings),
+                Ok(None) => Err("No session is called that.".into()),
+                Err(e) => Err(e),
+            },
             None => Err("not an order I know. Try \"what's running\", \"start claude in PROJECT to TASK\", \"tell the NAME session to TASK\", or open, stop or read the NAME session. The folders are \"projects\" in the settings".into()),
         },
         // Keeps one session of an AI that has no list of its own.
