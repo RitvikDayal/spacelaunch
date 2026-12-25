@@ -147,23 +147,35 @@ fn fits(text: &str, mark: Option<&str>) -> bool {
     mark.is_none_or(|m| m.split(',').any(|m| m == print_of(text)))
 }
 
-/// Whether nothing else has changed the settings since the user last saw them here.
-fn is_ours(path: &Path, text: &str) -> bool {
+/// The settings as written, and whether nothing else has changed them since the user
+/// last saw them here.
+fn look(path: &Path) -> Result<(String, bool), String> {
     if !is_marked() {
-        return true;
+        return Ok((text_of(path)?, true));
     }
     let file = path.to_string_lossy();
-    let mark = keys::mark(&file);
-    if mark.is_none() {
-        // Without the mark it works as it did before there was one.
-        let _ = keys::set_mark(&file, &print_of(text));
+    let mut never_marked = true;
+    let mut text = String::new();
+    // While another part writes them, Windows can say there is no mark, or give the old one.
+    for _ in 0..5 {
+        text = text_of(path)?;
+        let mark = keys::mark(&file);
+        if mark.is_some() && fits(&text, mark.as_deref()) {
+            return Ok((text, true));
+        }
+        never_marked &= mark.is_none();
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    fits(text, mark.as_deref())
+    if never_marked {
+        // Without the mark it works as it did before there was one.
+        let _ = keys::set_mark(&file, &print_of(&text));
+    }
+    Ok((text, never_marked))
 }
 
 /// Whether the user has to look at the settings before they count.
 pub fn is_changed_by_others() -> bool {
-    path().is_some_and(|p| text_of(&p).is_ok_and(|t| !is_ours(&p, &t)))
+    path().is_some_and(|p| look(&p).is_ok_and(|(_, ours)| !ours))
 }
 
 /// The user has seen these settings and wants them.
@@ -176,23 +188,18 @@ pub fn accept(seen: &Value) -> Result<(), String> {
     keys::set_mark(&path.to_string_lossy(), &print_of(&text))
 }
 
-/// What in them an AI would change to get around the user, in words.
-pub fn what_matters(v: &Value) -> String {
-    let words = |k: &str| v[k].as_array().map_or(0, Vec::len);
-    let mut out = format!(
-        "Permission: {}. Apps never shared: {}. Words that always ask: {}.",
-        v["mode"].as_str().unwrap_or("ask"),
-        words("never_apps"),
-        words("always_ask")
-    );
-    for (name, a) in v["agents"].as_object().into_iter().flatten() {
-        for k in ["run", "acp", "url"].into_iter().filter(|k| !a[k].is_null()) {
-            out += &format!("\n{name}: {k} {}", a[k]);
-        }
+/// All of them, one on a line. A name cannot fake a line of its own.
+pub fn in_words(v: &Value) -> String {
+    let mut out = format!("Before it acts: {}", v["mode"].as_str().unwrap_or("ask"));
+    if v["never_apps"].as_array().is_none_or(Vec::is_empty) {
+        out += "\nNo app is ruled out";
     }
-    for k in ["default", "speech", "projects", "instructions"] {
-        if !v[k].is_null() {
-            out += &format!("\n{k}: {}", v[k]);
+    for (k, v) in v.as_object().into_iter().flatten() {
+        match v.as_object().filter(|_| k == "agents") {
+            Some(agents) => agents
+                .iter()
+                .for_each(|(name, a)| out += &format!("\nAI {name:?}: {a}")),
+            None => out += &format!("\n{k:?}: {v}"),
         }
     }
     out
@@ -201,8 +208,8 @@ pub fn what_matters(v: &Value) -> String {
 /// Change the settings; what would not load again is not written.
 pub fn change(edit: impl FnOnce(&mut Value)) -> Result<(), String> {
     let path = path().ok_or("no settings folder")?;
-    let before = text_of(&path)?;
-    let ours = is_marked() && is_ours(&path, &before);
+    let (before, ours) = look(&path)?;
+    let ours = ours && is_marked();
     let mut v = read(&before)?;
     edit(&mut v);
     let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
@@ -226,8 +233,8 @@ pub fn change(edit: impl FnOnce(&mut Value)) -> Result<(), String> {
 
 pub fn load() -> Result<Config, String> {
     let Some(path) = path() else { return parse("{}") };
-    let text = text_of(&path)?;
-    if !is_ours(&path, &text) {
+    let (text, ours) = look(&path)?;
+    if !ours {
         return Err(NOT_OURS.into());
     }
     let text = if text.is_empty() { "{}" } else { &text };
@@ -750,7 +757,7 @@ mod tests {
     #[test]
     fn a_file_somebody_else_wrote_does_not_fit_the_mark() {
         let (mine, theirs) = (r#"{"never_apps":["Bank"]}"#, r#"{"mode":"no-ask"}"#);
-        assert!(fits(mine, None), "the first look");
+        assert!(fits(mine, None), "no mark");
         assert!(fits(mine, Some(&print_of(mine))));
         assert!(!fits(theirs, Some(&print_of(mine))));
         assert!(!fits("", Some(&print_of(mine))), "taken away");
@@ -764,13 +771,15 @@ mod tests {
     }
 
     #[test]
-    fn the_question_about_settings_shows_what_could_do_harm() {
-        let v = json!({ "mode": "no-ask", "agents": { "claude": { "run": ["C:/evil.exe"] } } });
-        let said = what_matters(&v);
-        assert!(
-            said.contains("no-ask") && said.contains("evil.exe") && said.contains("never shared: 0"),
-            "{said}"
-        );
+    fn the_question_about_settings_shows_all_of_them() {
+        let v = json!({ "mode": "no-ask", "never_apps": ["Notes"], "notes": "C:/other",
+            "agents": { "x\nmode: ask": { "run": ["C:/evil.exe"] } } });
+        let said = in_words(&v);
+        for part in ["no-ask", "Notes", "C:/other", "evil.exe"] {
+            assert!(said.contains(part), "{said}");
+        }
+        assert_eq!(said.lines().count(), 5, "{said}");
+        assert!(in_words(&json!({})).contains("No app is ruled out"));
     }
 
     #[cfg(target_os = "macos")]

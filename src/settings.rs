@@ -450,6 +450,7 @@ impl Window {
         match config::change(edit).and_then(|()| config::raw()) {
             Ok(v) => {
                 self.settings = v;
+                self.unseen = config::is_changed_by_others();
                 true
             }
             Err(e) => {
@@ -986,7 +987,7 @@ impl Window {
     fn look_first(&mut self, ui: &mut Ui) {
         let why = "Another program changed the settings file, so SpaceLaunch waits for you. If you edited it yourself, all is well. If not, an AI may have tried to give itself more rights.";
         head(ui, "Are these your settings?", why);
-        ui.label(config::what_matters(&self.settings));
+        ui.label(config::in_words(&self.settings));
         ui.add_space(12.0);
         if ui.button("Use these settings").clicked() {
             match config::accept(&self.settings) {
