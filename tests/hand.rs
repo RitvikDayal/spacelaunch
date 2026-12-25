@@ -3,15 +3,15 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use freefall_client_core::backend::{Capture, Frame};
-use freefall_client_core::fakes::{self, FakeHandles};
-use freefall_client_core::privacy::{AxNode, CapturePlan, WindowInfo};
-use freefall_client_core::protocol::DisplayInfo;
-use freefall_client_core::runner::FAKE_TARGET;
-use freefall_client_core::safety::{UserEvent, UserEventKind};
 use spacelaunch::draw::Stroke;
 use spacelaunch::hand::{Consent, Hand, Shown};
 use spacelaunch::platform::Opened;
+use spacelaunch_client_core::backend::{Capture, Frame};
+use spacelaunch_client_core::fakes::{self, FakeHandles};
+use spacelaunch_client_core::privacy::{AxNode, CapturePlan, WindowInfo};
+use spacelaunch_client_core::protocol::DisplayInfo;
+use spacelaunch_client_core::runner::FAKE_TARGET;
+use spacelaunch_client_core::safety::{UserEvent, UserEventKind};
 
 struct Rig {
     hand: Hand,
@@ -908,8 +908,8 @@ fn a_number_after_a_name_means_the_control_it_had() {
 #[cfg(windows)]
 #[test]
 fn only_a_shortcut_uses_the_real_keyboard() {
-    use freefall_client_core::plan::PlannedEvent;
-    use freefall_client_core::protocol::Mode;
+    use spacelaunch_client_core::plan::PlannedEvent;
+    use spacelaunch_client_core::protocol::Mode;
     let mut r = rig_mode(true, |_| (), Consent::NoAsk);
     let out = act(&mut r, &["press ctrl+s", "press Down"]).unwrap();
     assert_eq!(out.matches("ok:").count(), 2, "{out}");

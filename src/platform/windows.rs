@@ -5,10 +5,10 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use freefall_client_core::privacy::{TargetBinding, is_password_manager};
-use freefall_windows::keys::EXTRA_INFO;
-use freefall_windows::win::{self, monitor::Monitor, probe};
-use freefall_windows::winlist;
+use spacelaunch_client_core::privacy::{TargetBinding, is_password_manager};
+use spacelaunch_windows::keys::EXTRA_INFO;
+use spacelaunch_windows::win::{self, monitor::Monitor, probe};
+use spacelaunch_windows::winlist;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -133,7 +133,7 @@ pub fn apps() -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-fn target(app: &str) -> Result<freefall_client_core::privacy::TargetBinding, String> {
+fn target(app: &str) -> Result<spacelaunch_client_core::privacy::TargetBinding, String> {
     winlist::find_target(&probe::windows(), app, &probe::image_path)
 }
 
