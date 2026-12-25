@@ -55,10 +55,9 @@ mod os {
         unsafe { GetAsyncKeyState(key) < 0 }
     }
 
-    /// Whether Esc is down, or was since the last look: a tap can fall between two.
+    /// Only right now: an Escape the AI sends to an app is over at once, and is not the user's.
     pub fn escape_down() -> bool {
-        // SAFETY: a plain question about one key.
-        unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) != 0 }
+        held(VK_ESCAPE.0 as i32)
     }
 
     /// Either button: which one is the main one depends on the user's settings.
