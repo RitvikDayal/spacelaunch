@@ -154,13 +154,16 @@ static AT_LAST: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// Its first half, while the rest is still to be said.
 static WHEN: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"^(?:when|once|after|as soon as)\b.* session (?:is |has |gets )?(?:done|finished|finishes|ready|over)$")
+    re(
+        r"^(?:when|once|after|as soon as)\b.* session (?:is |has |gets )?(?:done|finished|finishes|ready|over)[,:.\u{2026}]*$",
+    )
 });
 /// Only in front: "fix it in 2 hours" can be part of the task.
 static IN: LazyLock<Regex> = LazyLock::new(|| {
-    re(
-        r"^in (half an|an?|\d{1,3}|[a-z]+(?:[ -]five)?) (min(?:ute)?s?|hours?)(?: from now)?(?:\s*[,:.]?\s+(?:then )?(\S.*))?$",
-    )
+    re(concat!(
+        r"^in ((?:\S+ ){1,3}?(?:min(?:ute)?s?|hours?)(?: and (?:a half|(?:\S+ ){1,2}?min(?:ute)?s?))?)(?: from now)?",
+        r"[,:.\u{2026}]*(?:\s+(?:then )?(\S.*))?$"
+    ))
 });
 static IT: LazyLock<Regex> = LazyLock::new(|| re(r"^(tell|read(?: me)?|open|stop) it\b"));
 static FORGET: LazyLock<Regex> =
@@ -185,8 +188,8 @@ pub fn heard(said: &str, settings: &Config) -> Option<Order> {
         return Some(Order::Forget);
     }
     if let Some(c) = IN.captures(said) {
-        let order = heard(c.get(3)?.as_str(), settings)?;
-        return Some(Order::In(minutes(&c[1], &c[2])?, Box::new(order)));
+        let order = heard(c.get(2)?.as_str(), settings)?;
+        return Some(Order::In(minutes(&c[1]).unwrap_or(0), Box::new(order)));
     }
     if let Some(c) = AFTER.captures(said) {
         let then = IT.replace(&c[2], |v: &regex::Captures| format!("{} the {} session", &v[1], &c[1]));
@@ -229,33 +232,42 @@ pub fn heard(said: &str, settings: &Config) -> Option<Order> {
         .or_else(|| one(&STOP).map(Order::Stop))
 }
 
-/// "2" and "hours", also as words, since speech can come as either.
-fn minutes(count: &str, unit: &str) -> Option<u64> {
-    let unit = if unit.to_lowercase().starts_with('h') { 60 } else { 1 };
-    let count = count.to_lowercase().replace('-', " ");
+/// "2 hours and 30 minutes", also in words, since speech can come as either.
+fn minutes(said: &str) -> Option<u64> {
     let ones = "one two three four five six seven eight nine ten eleven twelve".split(' ');
-    let word = |w: &str| match w {
-        "a" | "an" => Some(1),
-        "fifteen" => Some(15),
-        "twenty" => Some(20),
-        "thirty" => Some(30),
-        "forty" => Some(40),
-        "fifty" => Some(50),
-        w => ones.clone().position(|o| o == w).map(|n| n as u64 + 1),
-    };
-    let n = match count.split_once(' ') {
-        Some(("half", _)) => return (unit == 60).then_some(30),
-        Some((tens, "five")) => word(tens).filter(|t| *t >= 20)? + 5,
-        _ => count.parse().ok().or_else(|| word(&count))?,
-    };
-    (n > 0).then_some(n * unit)
+    let tens = "twenty thirty forty fifty sixty seventy eighty ninety".split(' ');
+    let (mut all, mut n, mut half) = (0, 0, false);
+    for w in said.to_lowercase().replace('-', " ").split(' ') {
+        match w {
+            "and" => {}
+            // "half an hour", and "an hour and a half".
+            "a" | "an" if half => {}
+            "a" | "an" => n = 1,
+            "half" if all > 0 => return Some(all + 30).filter(|_| said.to_lowercase().contains("hour")),
+            "half" => half = true,
+            w if w.starts_with('h') || w.starts_with("min") => {
+                let unit = if w.starts_with('h') { 60 } else { 1 };
+                all += if half { unit / 2 } else { n * unit };
+                (n, half) = (0, false);
+            }
+            "fifteen" => n = 15,
+            w => {
+                let at = |mut l: std::str::Split<char>| l.position(|o| o == w).map(|p| p as u64);
+                let ten = at(tens.clone()).map(|t| t * 10 + 20);
+                n += ten
+                    .or_else(|| at(ones.clone()).map(|o| o + 1))
+                    .or_else(|| w.parse::<u16>().ok().map(u64::from))?;
+            }
+        }
+    }
+    (all > 0).then_some(all)
 }
 
 /// The start of an order that is still being spoken: "start claude in web ...".
 pub fn may_begin(said: &str) -> bool {
     let said = crate::instant::plain(said);
     let Ok(settings) = config::load() else { return false };
-    let begins = || WHEN.is_match(&said) || IN.captures(&said).is_some_and(|c| c.get(3).is_none());
+    let begins = || WHEN.is_match(&said) || IN.captures(&said).is_some_and(|c| c.get(2).is_none());
     heard(&said, &settings).is_some() || !settings.projects.is_empty() && begins()
 }
 
@@ -273,8 +285,13 @@ pub fn watch(mut tell: impl FnMut(String) -> bool) {
             TIMED.lock().map(|mut t| t.clear()).ok();
         }
         if on == Ok(true) {
-            if !do_due(SystemTime::now()).into_iter().all(&mut tell) {
-                return;
+            // One at a time, so what is forgotten meanwhile is not done.
+            if let Some(news) = do_due(SystemTime::now()) {
+                if !tell(news) {
+                    return;
+                }
+                last = None;
+                continue;
             }
             let marks = marks();
             if last.as_ref().is_none_or(|(old, at)| is_due(old, &marks, at.elapsed())) {
@@ -358,23 +375,35 @@ fn stands(w: &Worker, workers: &[Worker]) -> Option<Stand> {
     })
 }
 
-/// Do what waited for a time that has come.
-fn do_due(now: SystemTime) -> Vec<String> {
-    let due: Vec<_> = TIMED
-        .lock()
-        .map_or(Vec::new(), |mut t| t.extract_if(.., |(at, ..)| *at <= now).collect());
-    let run = |(_, order, deed): (SystemTime, Order, Deed)| {
-        let brief = deed.brief();
-        let done = config::load().and_then(|s| {
-            let deed = match deed {
-                Deed::Say(_) => look_up(&order, &s, false)?.ok_or("that session is gone")?,
-                d => d,
-            };
-            deed.act(&s, s.mode, &|| true)
-        });
-        done.unwrap_or_else(|e| format!("It is time to {brief}, but that failed: {e}"))
+/// Do the first of what waited for a time that has come. None: nothing did.
+fn do_due(now: SystemTime) -> Option<String> {
+    let (_, order, deed) = {
+        let mut timed = TIMED.lock().ok()?;
+        let due = timed.iter().enumerate().filter(|(_, (at, ..))| *at <= now);
+        let first = due.min_by_key(|(_, (at, ..))| *at)?.0;
+        timed.remove(first)
     };
-    due.into_iter().map(run).collect()
+    // It may have to wait for a session as well by now, or not any more.
+    let (w, order, deed) = match deed {
+        Deed::After(w, order, then) => (w, order, *then),
+        Deed::Tell(w, words) if stands(&w, &all()).is_some_and(Stand::goes_on) => {
+            (w.clone(), order, Deed::Tell(w, words))
+        }
+        deed => {
+            let brief = deed.brief();
+            let done = config::load().and_then(|s| {
+                let deed = match deed {
+                    Deed::Say(_) => look_up(&order, &s, false)?.ok_or("that session is gone")?,
+                    d => d,
+                };
+                deed.act(&s, s.mode, &|| true)
+            });
+            return Some(done.unwrap_or_else(|e| format!("It is time to {brief}, but that failed: {e}")));
+        }
+    };
+    let said = format!("It is time to {}, once {} is done.", deed.brief(), w.name);
+    LATER.lock().ok()?.push((w, order, deed));
+    Some(said)
 }
 
 /// Do what waited for sessions that are over now. `workers`: all there are,
@@ -572,6 +601,14 @@ pub fn look_up(order: &Order, settings: &Config, by_ai: bool) -> Result<Option<D
     let mut workers = all();
     workers.retain(|w| !by_ai || is_inside(roots, &w.folder));
     let one = |which: &str, loose| find(&workers, which, loose);
+    // Later another one can have that name.
+    let pinned = |then: &Order| -> Result<Order, String> {
+        Ok(match then {
+            Order::Read(name) => one(name, true)?.map(|w| Order::Read(w.session_or_id())),
+            _ => None,
+        }
+        .unwrap_or(then.clone()))
+    };
     Ok(match order {
         Order::List if by_ai => {
             workers.retain(|w| w.stand != Stand::Stopped);
@@ -595,18 +632,14 @@ pub fn look_up(order: &Order, settings: &Config, by_ai: bool) -> Result<Option<D
             Some(Deed::Say(sum_up(&workers) + &waits.chain(times).collect::<String>()))
         }
         Order::After(which, then) => match (one(which, false)?, look_up(then, settings, by_ai)?) {
-            (Some(w), Some(deed)) => {
-                let then = match &**then {
-                    // By then another one can have that name.
-                    Order::Read(name) => one(name, true)?.map(|w| Order::Read(w.session_or_id())),
-                    _ => None,
-                }
-                .unwrap_or((**then).clone());
-                Some(Deed::After(w, then, Box::new(deed)))
-            }
+            (Some(w), Some(deed)) => Some(Deed::After(w, pinned(then)?, Box::new(deed))),
             _ => None,
         },
-        Order::In(m, then) => look_up(then, settings, by_ai)?.map(|d| Deed::In(*m, (**then).clone(), Box::new(d))),
+        Order::In(0, _) => return Err("Say the time in minutes or hours, like \"in 90 minutes\".".into()),
+        Order::In(m, then) => match look_up(then, settings, by_ai)? {
+            Some(deed) => Some(Deed::In(*m, pinned(then)?, Box::new(deed))),
+            None => None,
+        },
         Order::Forget => Some(Deed::Forget),
         Order::Tell { which, words: said } => match one(which, false)? {
             Some(w) => Some(Deed::Tell(w, words(said)?)),
@@ -1595,18 +1628,21 @@ mod tests {
             ("In forty-five minutes. Start claude in web to tidy up.", 45),
             ("in half an hour, then start claude in web to tidy up", 30),
             ("in an hour start claude in web to tidy up", 60),
+            ("in an hour and a half, start claude in web to tidy up", 90),
+            ("in 2 hours and 30 minutes start claude in web to tidy up", 150),
+            ("in ninety minutes\u{2026} start claude in web to tidy up", 90),
+            ("in 0 minutes start claude in web to tidy up", 0),
+            ("in some hours start claude in web to tidy up", 0),
         ] {
             assert_eq!(heard(said), Some(Order::In(minutes, Box::new(tidy.clone()))), "{said}");
         }
-        for no in [
-            "in 0 minutes start claude in web to tidy up",
-            "in some hours start claude in web to tidy up",
-            "in 10 minutes open Chrome",
-            "in 10 minutes",
-        ] {
+        for begun in ["In 2 hours", "in 2 hours,", "in an hour and a half\u{2026}"] {
+            assert!(IN.captures(begun).unwrap().get(2).is_none(), "{begun}");
+        }
+        for no in ["in 10 minutes open Chrome", "in 10 minutes"] {
             assert_eq!(heard(no), None, "{no}");
         }
-        assert!(WHEN.is_match("when the web session is done"), "it is not over");
+        assert!(WHEN.is_match("when the web session is done,"), "it is not over");
         assert_eq!(heard("when the web session is done"), None, "it is still being said");
         assert_eq!(
             heard("when the web session is done, open Chrome"),
@@ -1761,13 +1797,23 @@ mod tests {
             Order::List,
             Deed::Stop(worker("no such session", Stand::Working, Kept::Ours)),
         ));
-        assert!(do_due(begun).is_empty(), "too early");
+        assert_eq!(do_due(begun), None, "too early");
         assert_eq!(TIMED.lock().unwrap().len(), 1);
         assert!(
-            do_due(begun + hour)[0].contains("no such session"),
+            do_due(begun + hour).unwrap().contains("no such session"),
             "it says what became of it"
         );
-        assert!(do_due(begun + hour).is_empty(), "only once");
+        assert_eq!(do_due(begun + hour), None, "only once");
+        let w = worker("web", Stand::Working, Kept::Ours);
+        let after = Deed::After(w.clone(), Order::Forget, Box::new(Deed::Forget));
+        TIMED.lock().unwrap().push((begun, Order::Forget, after));
+        assert!(do_due(begun).unwrap().contains("once web is done"));
+        let done = worker("web", Stand::Done, Kept::Ours);
+        assert_eq!(
+            do_later(&[done], true),
+            ["Nothing waits."],
+            "also when it was done before the time came"
+        );
     }
 
     #[test]
