@@ -377,7 +377,7 @@ mod tests {
     fn the_second_time_makes_it_a_task_that_needs_no_ai() {
         let dir = std::env::temp_dir().join(format!("spacelaunch-practice-{}", std::process::id()));
         // An older run can have had the same process number.
-        let _ = fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
         let memory = Memory {
             skills: Some(dir.join("skills")),
             notes: None,
@@ -449,7 +449,7 @@ mod tests {
     fn taught_once_runs_in_the_users_own_words() {
         let dir = std::env::temp_dir().join(format!("spacelaunch-taught-{}", std::process::id()));
         // An older run can have had the same process number.
-        let _ = fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
         let memory = Memory {
             skills: Some(dir.join("skills")),
             notes: None,
@@ -498,7 +498,7 @@ mod tests {
     fn never_saves_what_would_be_wrong() {
         let dir = std::env::temp_dir().join(format!("spacelaunch-wrong-{}", std::process::id()));
         // An older run can have had the same process number.
-        let _ = fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
         let memory = Memory {
             skills: Some(dir.join("skills")),
             notes: None,
