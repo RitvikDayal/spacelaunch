@@ -11,6 +11,7 @@ pub mod voice;
 use std::collections::VecDeque;
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -97,6 +98,33 @@ fn is_drag(moved: f32, held: Duration, listens: bool) -> bool {
         moved > 16.0 && held < Duration::from_secs(1)
     } else {
         moved > 6.0
+    }
+}
+
+/// Orders to other sessions that are being looked up or done.
+#[derive(Default)]
+struct Orders {
+    open: usize,
+    /// How often the user stopped everything.
+    stops: Arc<AtomicU64>,
+}
+
+impl Orders {
+    fn begin(&mut self) -> u64 {
+        self.open += 1;
+        self.stops.load(Ordering::SeqCst)
+    }
+
+    /// One came back. False: the user stopped it meanwhile, so nothing may come of it.
+    fn end(&mut self, begun: u64) -> bool {
+        let counts = begun == self.stops.load(Ordering::SeqCst);
+        self.open -= usize::from(counts);
+        counts
+    }
+
+    fn stop(&mut self) {
+        self.open = 0;
+        self.stops.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -217,11 +245,11 @@ struct Request {
     learned: String,
 }
 
-/// From the other AI sessions on this computer.
+/// From the other AI sessions on this computer. The number says which stop it came after.
 enum Crew {
-    Answer(Result<String, String>),
+    Answer(u64, Result<String, String>),
     /// It was about something else.
-    Not(String),
+    Not(u64, String),
     News(String),
 }
 
@@ -274,6 +302,7 @@ struct Orb {
     answers: (Sender<Answer>, Receiver<Answer>),
     /// What orders to sessions came to, and what sessions have to say.
     crew: (Sender<Crew>, Receiver<Crew>),
+    orders: Orders,
     /// Shown once nothing else is.
     crew_news: VecDeque<String>,
     keys: Receiver<GlobalHotKeyEvent>,
@@ -463,6 +492,7 @@ impl Orb {
             brains: 0,
             answers: channel(),
             crew,
+            orders: Orders::default(),
             crew_news: VecDeque::new(),
             keys,
             _manager: manager,
@@ -627,7 +657,7 @@ impl Orb {
     }
 
     fn working(&self) -> bool {
-        [&self.brain, &self.quick].into_iter().flatten().any(|b| b.busy)
+        self.orders.open > 0 || [&self.brain, &self.quick].into_iter().flatten().any(|b| b.busy)
     }
 
     fn hold(&mut self) {
@@ -824,15 +854,20 @@ impl Orb {
         self.typing = None;
         self.show(State::Thinking, request);
         let (to, ctx, request) = (self.crew.0.clone(), self.ctx.clone(), request.to_string());
+        let (begun, stops) = (self.orders.begin(), self.orders.stops.clone());
         std::thread::spawn(move || {
             platform::let_others_show();
-            let _ = to.send(match crew::look_up(&order, &settings, false) {
-                Ok(None) => Crew::Not(request),
-                Ok(Some(d)) if overheard && d.question().is_some() => Crew::Answer(Err(
-                    "Click me and type that, or turn hands-free off and say it again.".into(),
-                )),
-                Ok(Some(d)) => Crew::Answer(d.act(&settings)),
-                Err(e) => Crew::Answer(Err(e)),
+            let found = crew::look_up(&order, &settings, false);
+            // Esc twice came first.
+            if stops.load(Ordering::SeqCst) != begun {
+                return;
+            }
+            let refused = "Click me and type that, or turn hands-free off and say it again.";
+            let _ = to.send(match found {
+                Ok(None) => Crew::Not(begun, request),
+                Ok(Some(d)) if overheard && d.question().is_some() => Crew::Answer(begun, Err(refused.into())),
+                Ok(Some(d)) => Crew::Answer(begun, d.act(&settings)),
+                Err(e) => Crew::Answer(begun, Err(e)),
             });
             ctx.request_repaint();
         });
@@ -844,12 +879,17 @@ impl Orb {
         while let Ok(c) = self.crew.1.try_recv() {
             match c {
                 Crew::News(n) => self.crew_news.push_back(n),
-                Crew::Not(request) => drop(self.submit_here(&request)),
-                Crew::Answer(a) if self.working() || self.talk.on || self.talk.reading => {
+                Crew::Not(begun, _) | Crew::Answer(begun, _) if !self.orders.end(begun) => {}
+                // Not over what the user says now.
+                Crew::Not(_, request) if self.talk.on || self.talk.reading => {
+                    self.next.push_back((request, self.front));
+                }
+                Crew::Not(_, request) => drop(self.submit_here(&request)),
+                Crew::Answer(_, a) if self.working() || self.talk.on || self.talk.reading => {
                     self.crew_news.push_back(a.unwrap_or_else(|e| e));
                 }
-                Crew::Answer(Ok(a)) => self.say(&a),
-                Crew::Answer(Err(e)) => self.show(State::Stopped, shorten(&e)),
+                Crew::Answer(_, Ok(a)) => self.say(&a),
+                Crew::Answer(_, Err(e)) => self.show(State::Stopped, shorten(&e)),
             }
         }
         let calm = self.state == State::Idle && self.text.is_empty() && self.typing.is_none();
@@ -1149,6 +1189,7 @@ impl Orb {
         if self.talk.stop() || listened {
             self.voice.cancel();
         }
+        self.orders.stop();
         // Dropping it ends it, and with it the sharing.
         (self.brain, self.doing, self.untouched) = (None, None, None);
         self.practice.is_over();
@@ -2047,6 +2088,18 @@ mod tests {
         assert_eq!(e.end(), None, "only once");
         e.left.push("open x".into());
         assert_eq!(e.end(), None, "the user still speaks");
+    }
+
+    #[test]
+    fn an_order_does_nothing_more_after_esc() {
+        let mut o = Orders::default();
+        let first = o.begin();
+        assert_eq!(o.open, 1, "Esc twice has something to stop");
+        o.stop();
+        let second = o.begin();
+        assert!(!o.end(first), "it came back too late");
+        assert_eq!(o.open, 1);
+        assert!(o.end(second) && o.open == 0);
     }
 
     #[test]

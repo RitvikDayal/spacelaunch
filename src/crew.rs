@@ -184,7 +184,7 @@ pub fn may_begin(said: &str) -> bool {
 
 /// Tell what the sessions have to say, as long as somebody listens.
 pub fn watch(mut tell: impl FnMut(String) -> bool) {
-    let mut seen = Watch::default();
+    let (mut theirs, mut own) = (Watch::default(), Watch::default());
     let mut last: Option<(Vec<Mark>, Instant)> = None;
     loop {
         // Off costs nothing, and turning it on needs no restart.
@@ -192,15 +192,15 @@ pub fn watch(mut tell: impl FnMut(String) -> bool) {
             let marks = marks();
             if last.as_ref().is_none_or(|(old, at)| is_due(old, &marks, at.elapsed())) {
                 // Without an answer from Claude Code its sessions would all look new next time.
-                if let Some(claude) = claude()
-                    && !seen.news(&sorted(claude)).into_iter().all(&mut tell)
-                {
+                let mut news = claude().map(|c| theirs.news(&c)).unwrap_or_default();
+                news.extend(own.news(&ours()));
+                if !news.into_iter().all(&mut tell) {
                     return;
                 }
                 last = Some((marks, Instant::now()));
             }
         } else {
-            (seen, last) = (Watch::default(), None);
+            (theirs, own, last) = (Watch::default(), Watch::default(), None);
         }
         std::thread::sleep(Duration::from_secs(2));
     }
@@ -279,7 +279,11 @@ impl Deed {
     pub fn act(self, settings: &Config) -> Result<String, String> {
         // The user may have thought about it for a while.
         let now = |w: Worker| {
-            let same = all().into_iter().find(|n| n.id == w.id);
+            let list = match w.kept {
+                Kept::Ours => ours(),
+                _ => claude().ok_or("Claude Code did not answer. Try again.")?,
+            };
+            let same = list.into_iter().find(|n| n.id == w.id);
             same.ok_or_else(|| format!("{} is gone.", w.name))
         };
         match self {
@@ -334,7 +338,7 @@ pub fn look_up(order: &Order, settings: &Config, by_ai: bool) -> Result<Option<D
             None => None,
         },
         Order::Read(which) => one(which, true)?.map(|w| Deed::Say(last_words(&w))),
-        Order::Open(which) => one(which, true)?.map(Deed::Open),
+        Order::Open(which) => one(which, false)?.map(Deed::Open),
         Order::Stop(which) => one(which, false)?.map(Deed::Stop),
     })
 }
@@ -1024,9 +1028,9 @@ fn keep(room: &Path, state: &Value) -> Result<Told, String> {
                 last = String::from_utf8_lossy(&line).trim().into();
             }
             Ok(_) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
-            // A helper it left behind can hold the pipes open.
-            Err(RecvTimeoutError::Timeout) if child.try_wait().is_ok_and(|e| e.is_some()) => break,
+            // A helper it left behind can hold the pipes open, and it can close them and go on.
+            Err(_) if child.try_wait().is_ok_and(|e| e.is_some()) => break,
+            Err(RecvTimeoutError::Disconnected) => std::thread::sleep(Duration::from_millis(100)),
             Err(RecvTimeoutError::Timeout) => {}
         }
     }
