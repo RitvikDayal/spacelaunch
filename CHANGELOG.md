@@ -2,10 +2,17 @@
 
 What changed for users, newest first. A pull request that users notice adds a line under "Unreleased".
 
-## Unreleased
+## 0.7.0 (2026-12-25)
+
+Tell your AI sessions what to do later: "in 2 hours, start claude in web to run the tests".
 
 **New**
-- Orders for your AI sessions can wait for a time: "in 2 hours, start claude in web to run the tests". Good for when a limit resets.
+- Orders for your AI sessions can wait for a time, in minutes or hours. Good for when a limit resets. "What's running" lists what waits, "forget what waits" drops it. The orb has to stay open; if the computer slept, it is done on waking.
+
+**Fixed**
+- More buttons ask first, such as Deploy, Upload, Turn off, Withdraw, Paste and Reveal, also with a number in the name.
+- After a click on an empty part of a page, typing asks first. The letters can be shortcuts there.
+- "When the web session is done, ..." is also understood with a pause after the first half.
 
 ## 0.6.0 (2026-12-25)
 

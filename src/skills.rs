@@ -400,6 +400,8 @@ mod tests {
 
     fn folder(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("spacelaunch-{name}-{}", std::process::id()));
+        // An older run can have had the same process number.
+        let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
     }
