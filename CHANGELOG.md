@@ -2,6 +2,11 @@
 
 What changed for users, newest first. A pull request that users notice adds a line under "Unreleased".
 
+## Unreleased
+
+**New**
+- Orders for your AI sessions can wait for a time: "in 2 hours, start claude in web to run the tests". Good for when a limit resets.
+
 ## 0.6.0 (2026-12-25)
 
 One place for all your AI sessions, and Esc twice now always holds.

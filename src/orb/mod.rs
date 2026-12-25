@@ -1284,7 +1284,7 @@ impl Orb {
             match crew::waiting() {
                 0 => "Nothing else will happen.",
                 // It is about other sessions, and can have been lined up hours ago.
-                _ => "Stopped. What waits for a session stays; say \u{201c}forget what waits\u{201d} to drop it.",
+                _ => "Stopped. What waits for a session or a time stays; say \u{201c}forget what waits\u{201d} to drop it.",
             },
         );
     }
