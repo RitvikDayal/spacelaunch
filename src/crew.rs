@@ -102,7 +102,7 @@ const LONG_WORK: Duration = Duration::from_secs(60);
 const LISTED: usize = 12;
 
 const STOPPED: &str = "Stopped.";
-const OFF: &str = "Sessions are off. Set \"projects\" in the settings file to the folders they may work in.";
+pub const OFF: &str = "Sessions are off. Set \"projects\" in the settings file to the folders they may work in.";
 
 fn re(s: &str) -> Regex {
     Regex::new(&format!("(?is){s}")).unwrap()
@@ -304,7 +304,7 @@ impl Deed {
                 folder,
                 task,
                 terminal,
-            } => start(settings, &who, &folder, &task, terminal),
+            } => start(settings, &who, &folder, &task, terminal, wanted),
             Deed::Tell(w, words) => tell(settings, &now(w)?, &words, wanted),
             Deed::Open(w) => open(settings, &now(w)?),
             Deed::Stop(w) => stop(&now(w)?),
@@ -487,6 +487,7 @@ fn folder(roots: &[PathBuf], wanted: &str) -> Result<PathBuf, String> {
         let same: Vec<_> = level.iter().filter(|p| bare(&last_part(p)) == name).collect();
         match same[..] {
             [] => {}
+            [one] if !one.is_dir() => return Err(format!("There is no folder {}.", one.display())),
             [one] => return Ok(one.clone()),
             _ => {
                 let paths: Vec<_> = same.iter().take(4).map(|p| p.display().to_string()).collect();
@@ -598,6 +599,7 @@ fn ask_claude(mut c: Command) -> Result<String, String> {
         }
         if asked.elapsed() > Duration::from_secs(30) {
             let _ = child.kill();
+            let _ = child.wait();
             return Err("Claude Code did not answer. Try again.".into());
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -786,10 +788,20 @@ fn with_task(stem: &str, args: &[String], task: &str) -> Vec<String> {
     out
 }
 
-fn start(settings: &Config, who: &str, folder: &Path, task: &str, terminal: bool) -> Result<String, String> {
+fn start(
+    settings: &Config,
+    who: &str,
+    folder: &Path,
+    task: &str,
+    terminal: bool,
+    wanted: &dyn Fn() -> bool,
+) -> Result<String, String> {
     let (found, stem, args) = program(settings, who)?;
     let place = last_part(folder);
     let show = |why: &str| {
+        if !wanted() {
+            return Err(STOPPED.into());
+        }
         in_terminal(&found, &with_task(&stem, &args, task), folder)?;
         Ok(format!("{who} is open in {place}.{why}"))
     };
@@ -851,8 +863,11 @@ fn tell(settings: &Config, w: &Worker, said: &str, wanted: &dyn Fn() -> bool) ->
     if !wanted() {
         return Err(STOPPED.into());
     }
-    let mut c = claude_command()?;
-    c.args(["--bg", "--resume", &w.session, said]).current_dir(&w.folder);
+    let (found, _, args) = program(settings, &w.who)?;
+    let mut c = claude_at(&found);
+    c.args(&args)
+        .args(["--bg", "--resume", &w.session, said])
+        .current_dir(&w.folder);
     ask_claude(c).map_err(|e| cut(&e, 300))?;
     Ok(format!("{} goes on.", w.name))
 }
@@ -957,6 +972,12 @@ fn begin(
     };
     let room = room(&id)?;
     fs::create_dir_all(&room).map_err(|e| format!("{}: {e}", room.display()))?;
+    // Of two orders for one session at the same time, only the first counts.
+    let one = File::create(room.join("order")).map_err(|e| e.to_string())?;
+    one.lock().map_err(|e| e.to_string())?;
+    if from_ours(&room).is_some_and(|w| w.stand == Stand::Working) {
+        return Err(format!("{name} is still working."));
+    }
     let _ = fs::remove_file(room.join("stop"));
     let session = load(&room).map_or(Value::Null, |s| s["session"].clone());
     let state = json!({

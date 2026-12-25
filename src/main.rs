@@ -101,6 +101,7 @@ fn main() {
             let (input, output) = (std::io::stdin().lock(), std::io::stdout().lock());
             return or_fail(instant::serve(input, output, session.direct()));
         }
+        ["sessions"] if settings.projects.is_empty() => or_fail(Err(crew::OFF.into())),
         ["sessions"] => return println!("{}", crew::table(&crew::all())),
         ["sessions", order] => match crew::heard(order, &settings) {
             Some(order) => match crew::look_up(&order, &settings, false) {

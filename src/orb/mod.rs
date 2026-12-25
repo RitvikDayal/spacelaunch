@@ -315,9 +315,9 @@ struct Orb {
     orders: Orders,
     /// Shown once nothing else is.
     crew_news: VecDeque<String>,
-    /// What was last said about them, after which answer of the AI. Not `answer`
-    /// itself: a question mark there has the next request taken for a reply.
-    crew_said: (String, String),
+    /// What was last said about them, until the AI answers. Not `answer` itself:
+    /// a question mark there has the next request taken for a reply.
+    crew_said: String,
     keys: Receiver<GlobalHotKeyEvent>,
     /// Dropping it would give the shortcut back.
     _manager: Option<GlobalHotKeyManager>,
@@ -531,7 +531,7 @@ impl Orb {
             crew,
             orders: Orders::default(),
             crew_news: VecDeque::new(),
-            crew_said: Default::default(),
+            crew_said: String::new(),
             keys,
             _manager: manager,
             press: Press::default(),
@@ -944,11 +944,16 @@ impl Orb {
                     self.submit_here(&request);
                     self.front = now;
                 }
-                Crew::Answer(_, a) if self.working() || self.talk.on || self.talk.reading => {
+                Crew::Answer(_, a)
+                    if self.working() || self.talk.on || self.talk.reading || !self.questions.is_empty() =>
+                {
                     self.crew_news.push_back(a.unwrap_or_else(|e| e));
                 }
                 Crew::Answer(_, Ok(a)) => self.say(&a),
-                Crew::Answer(_, Err(e)) => self.show(State::Stopped, shorten(&e)),
+                Crew::Answer(_, Err(e)) => {
+                    self.show(State::Stopped, shorten(&e));
+                    self.crew_said = e;
+                }
             }
         }
         let calm = self.state == State::Idle && self.text.is_empty() && self.typing.is_none();
@@ -962,7 +967,7 @@ impl Orb {
     }
 
     fn say(&mut self, what: &str) {
-        self.crew_said = (self.answer.clone(), what.into());
+        self.crew_said = what.into();
         self.show(State::Done, shorten(what));
         if !self.talk.on && config::load().is_ok_and(|c| c.speak) {
             self.speaker.say(what);
@@ -1347,7 +1352,7 @@ impl Orb {
                 Said::Early(a) => {
                     if !self.early.live && self.brain.as_ref().is_some_and(|b| b.id == id) {
                         self.show(State::Done, shorten(&a));
-                        self.answer = a;
+                        (self.answer, self.crew_said) = (a, String::new());
                     }
                     continue;
                 }
@@ -1364,7 +1369,7 @@ impl Orb {
             b.answered(taken);
             match answer {
                 // Not the last word: more was said meanwhile, or is being said.
-                Ok(a) if b.busy || self.early.live => self.answer = a,
+                Ok(a) if b.busy || self.early.live => (self.answer, self.crew_said) = (a, String::new()),
                 Ok(a) => {
                     self.dock();
                     self.show(State::Done, shorten(&a));
@@ -1382,7 +1387,7 @@ impl Orb {
                             self.show(State::Done, format!("{}\n{next}", shorten(&a)));
                         }
                     }
-                    self.answer = a;
+                    (self.answer, self.crew_said) = (a, String::new());
                 }
                 Err(e) => {
                     let failed = self.brain.take().map(|b| b.name.clone()).unwrap_or_default();
@@ -1466,7 +1471,7 @@ impl Orb {
                 let state = if self.talk.on { State::Listening } else { State::Done };
                 let praise = self.guide.as_mut().and_then(Guide::did);
                 self.show(state, praise.map_or_else(|| shorten(&a), String::from));
-                self.answer = a;
+                (self.answer, self.crew_said) = (a, String::new());
             }
             Err(tried) if early => {
                 if !tried.is_empty() {
@@ -1715,9 +1720,9 @@ impl Orb {
         }
         r.context_menu(|ui| {
             if ui.button("Copy the last answer").clicked() {
-                let (before, said) = &self.crew_said;
-                let newer = !said.is_empty() && *before == self.answer;
-                ui.ctx().copy_text(if newer { said } else { &self.answer }.clone());
+                let crew = !self.crew_said.is_empty();
+                ui.ctx()
+                    .copy_text(if crew { &self.crew_said } else { &self.answer }.clone());
                 ui.close();
             }
             if ui.button("Settings").clicked() {
