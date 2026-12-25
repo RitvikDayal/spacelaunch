@@ -1956,16 +1956,21 @@ impl eframe::App for Orb {
         if cfg!(any(windows, target_os = "macos")) || far || self.goal.is_some() {
             self.cursor_window(ctx, far, pose, seconds);
             // Windows can forget this while the window is open, and a black square covers the orb.
-            if self.flown < 3 || self.flown.is_multiple_of(30) {
+            if self.flown < 4 || self.flown.is_multiple_of(20) {
                 desk::see_through(CURSOR_TITLE);
             }
             self.flown = self.flown.wrapping_add(1);
+        } else {
+            self.flown = 0;
         }
         if let Some(at) = desk::pointer() {
             self.let_clicks_through(ctx, here(at.into()), pose.orb, panel);
         }
         let still = self.guide.is_none()
             && self.state == State::Idle
+            // Esc is looked for once a picture, so not while it could stop something.
+            && !self.working()
+            && !self.speaker.is_speaking()
             && self.text.is_empty()
             && away < 0.5
             && self.press.since.is_none()
