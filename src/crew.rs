@@ -181,17 +181,48 @@ pub fn may_begin(said: &str) -> bool {
 /// Tell what the sessions have to say, as long as somebody listens.
 pub fn watch(mut tell: impl FnMut(String) -> bool) {
     let mut seen = Watch::default();
+    let mut last: Option<(Vec<Mark>, Instant)> = None;
     loop {
         // Off costs nothing, and turning it on needs no restart.
         if config::load().is_ok_and(|c| !c.projects.is_empty()) {
-            if !seen.news(&all()).into_iter().all(&mut tell) {
-                return;
+            let marks = marks();
+            if last.as_ref().is_none_or(|(old, at)| is_due(old, &marks, at.elapsed())) {
+                if !seen.news(&all()).into_iter().all(&mut tell) {
+                    return;
+                }
+                last = Some((marks, Instant::now()));
             }
         } else {
-            seen = Watch::default();
+            (seen, last) = (Watch::default(), None);
         }
-        std::thread::sleep(seen.pause());
+        std::thread::sleep(Duration::from_secs(2));
     }
+}
+
+/// A file and when it was last written.
+type Mark = (PathBuf, SystemTime);
+
+/// The files that are written when a session changes. Only their times are used:
+/// what is in them is not for others, and asking Claude Code takes a third of a second.
+fn marks() -> Vec<Mark> {
+    let home = claude_home().unwrap_or_default();
+    let sessions = fs::read_dir(home.join("sessions"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path());
+    let rooms = [Ok(home.join("jobs")), rooms()].into_iter().flatten();
+    let states = rooms.flat_map(|r| folders_in(&r)).map(|r| r.join("state.json"));
+    let time = |p: PathBuf| Some((p.clone(), fs::metadata(p).ok()?.modified().ok()?));
+    let mut all: Vec<Mark> = sessions.chain(states).filter_map(time).collect();
+    all.sort();
+    all
+}
+
+/// Whether to look again. Now and then without a sign too: a program can end without one.
+fn is_due(old: &[Mark], new: &[Mark], since: Duration) -> bool {
+    let least = if old == new { 60 } else { 4 };
+    since >= Duration::from_secs(least)
 }
 
 /// Do it. The answer is short enough to be read aloud.
@@ -227,7 +258,12 @@ pub fn run(order: &Order, settings: &Config) -> Result<String, String> {
 /// Every session on this computer that can be seen, those that need the user first.
 pub fn all() -> Vec<Worker> {
     let mut found = claude();
-    found.extend(ours());
+    let old = now().saturating_sub(7 * 24 * 3600);
+    found.extend(
+        ours()
+            .into_iter()
+            .filter(|w| w.stand == Stand::Working || w.started > old),
+    );
     let place = |w: &Worker| Stand::ALL.iter().position(|(s, _)| *s == w.stand);
     found.sort_by_key(|w| (place(w), std::cmp::Reverse(w.started)));
     found
@@ -256,7 +292,13 @@ fn sum_up(workers: &[Worker]) -> String {
         if those.is_empty() || stand == Stand::Stopped {
             continue;
         }
-        let names: Vec<_> = those.iter().take(4).map(|w| w.name.as_str()).collect();
+        // What still goes on matters more than what is over.
+        let most = if matches!(stand, Stand::NeedsYou | Stand::Working) {
+            4
+        } else {
+            2
+        };
+        let names: Vec<_> = those.iter().take(most).map(|w| cut(&w.name, 34)).collect();
         let more = match those.len() - names.len() {
             0 => String::new(),
             n => format!(" and {n} more"),
@@ -438,16 +480,18 @@ fn from_claude(v: &Value) -> Option<Worker> {
     })
 }
 
+fn claude_home() -> Option<PathBuf> {
+    let set = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+    set.or_else(|| Some(std::env::home_dir()?.join(".claude")))
+}
+
 /// The last answer in the talk that Claude Code saved.
 fn claude_said(session: &str) -> Option<String> {
     // It becomes part of a path.
     if session.is_empty() || !session.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
         return None;
     }
-    let base = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .or_else(|| Some(std::env::home_dir()?.join(".claude")))?;
-    let file = folders_in(&base.join("projects"))
+    let file = folders_in(&claude_home()?.join("projects"))
         .into_iter()
         .map(|d| d.join(format!("{session}.jsonl")))
         .find(|f| f.is_file())?;
@@ -893,12 +937,6 @@ impl Watch {
         (self.seen, self.looked) = (seen, true);
         out
     }
-
-    /// Look often while something works, and seldom when nothing does.
-    pub fn pause(&self) -> Duration {
-        let busy = self.seen.values().any(|(s, _)| *s == Stand::Working);
-        Duration::from_secs(if busy { 4 } else { 20 })
-    }
 }
 
 impl Worker {
@@ -1131,20 +1169,39 @@ mod tests {
     }
 
     #[test]
+    fn sums_up_in_a_few_words() {
+        let mut list: Vec<_> = (0..5)
+            .map(|i| worker(&format!("old{i}"), Stand::Done, Kept::Ours))
+            .collect();
+        list.push(worker("gone", Stand::Stopped, Kept::Claude));
+        list.push(worker("web", Stand::NeedsYou, Kept::Claude));
+        assert_eq!(sum_up(&list), "Needs you: web.\nDone: old0, old1 and 3 more.");
+        assert_eq!(sum_up(&[]), "Nothing is running.");
+    }
+
+    #[test]
     fn tells_only_what_is_new() {
         let mut w = Watch::default();
         let web = |s| [worker("web", s, Kept::Claude)];
         assert!(w.news(&web(Stand::Done)).is_empty(), "nothing on the first look");
         assert!(w.news(&web(Stand::Working)).is_empty());
-        assert_eq!(w.pause(), Duration::from_secs(4));
         assert_eq!(w.news(&web(Stand::Done)), ["web is done"]);
         assert!(w.news(&web(Stand::Done)).is_empty(), "only once");
-        assert_eq!(w.pause(), Duration::from_secs(20));
         assert_eq!(w.news(&web(Stand::NeedsYou)), ["web needs you"]);
         // A short turn in the user's own window is no news.
         let window = |s| [worker("web", s, Kept::Window)];
         w.news(&window(Stand::Working));
         assert!(w.news(&window(Stand::Idle)).is_empty());
+    }
+
+    #[test]
+    fn looks_only_when_something_changed() {
+        let s = Duration::from_secs;
+        let mark = |t| vec![(PathBuf::from("a"), UNIX_EPOCH + s(t))];
+        assert!(!is_due(&mark(1), &mark(1), s(10)));
+        assert!(is_due(&mark(1), &mark(2), s(5)) && is_due(&mark(1), &[], s(5)));
+        assert!(!is_due(&mark(1), &mark(2), s(1)), "a busy one writes all the time");
+        assert!(is_due(&mark(1), &mark(1), s(60)));
     }
 
     #[test]

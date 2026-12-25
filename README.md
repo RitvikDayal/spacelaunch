@@ -59,6 +59,17 @@ Hold the orb or **Ctrl+Space**, say what you want, and let go. A short click ope
 | "where do I save this?", "how do I turn on captions?" | By your AI, which points: a ring around the place and a few words, until you click. It presses nothing |
 | Anything else | By your AI: `claude` unless the settings name another |
 
+**Your other AI sessions.** One place for the Claude Code, Codex and OpenCode sessions on your computer, by voice, by typing or with `spacelaunch sessions`. It is off until you name the folders they may work in, with `"projects"` in the settings.
+
+| Say | What happens |
+|---|---|
+| "what's running", "who needs me" | Every Claude Code session on the computer, and the Codex and OpenCode ones started here; those that need you come first |
+| "start claude in money manager to fix the login test" | It works without a window. The orb tells you when it is done or needs you. Add "in a terminal" for a window |
+| "tell the money manager session to add a test" | It goes on, and still knows the talk |
+| "what did the money manager session say", "open the ... session", "stop the ... session" | Its last answer; the talk in a terminal; the end of it |
+
+None of this needs an AI of its own. Your AI can do the same for you, and then asks before it starts, tells or stops one. Each session uses the plan or key of its own app, with that app's own rules on what it may do; Codex may only change files in its folder. Claude Code sessions that ask for a permission wait until you open them.
+
 **Skills that come with it** are in [`skills/apps`](skills/apps): browsers, YouTube, Netflix, Prime Video, Gmail, Google Docs, File Explorer, Notepad, Word, Excel, PowerPoint, VS Code, Slack, Discord, Teams, Zoom, Spotify, VLC and Obsidian, and about 50 websites it can open or search by name ([`src/sites.rs`](src/sites.rs)). They use shortcuts, names and addresses, never places on the screen, so the size of the window does not matter. They need Windows so far. Does your app do it another way? Tell it once: "no, press Library first". The AI saves your way in your own skills folder, and yours is used before the one that came with it.
 
 **It learns, whichever AI does the work.** SpaceLaunch keeps the steps that worked for a request, with what you said as a blank: "search for tides" becomes "search for ...". The next time, the AI gets them as a hint. When the same steps have worked twice, or at once when you add "and remember how to do this", they are saved in a small text file per app that you can read and change, and from then on the task runs without an AI. If it stops working, the AI takes over, and its new way replaces the old one once it has worked twice. On a website it does not know by name, this starts once there is a file for that site; the AI can write the first one. Requests with "this" or "again", places on the screen, and text the AI made up are not kept. When it is stuck it asks you how you do it, and remembers the answer.
@@ -157,7 +168,8 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
   "instructions": "Call me Sam. Use Outlook for mail.",
   "speech": { "url": "https://api.openai.com/v1", "model": "MODEL", "key_env": "OPENAI_API_KEY" },
   "skills": "C:/Users/me/notes/app-skills",
-  "notes": "C:/Users/me/notes"
+  "notes": "C:/Users/me/notes",
+  "projects": ["C:/Users/me/code"]
 }
 ```
 
@@ -168,6 +180,7 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
 - `instructions`: what you want every AI to know or do. They go to Claude and to models you use by key or on this computer; other AI apps have a file of their own for this.
 - `skills`: the folder for what it learned; without it, a `skills` folder beside the settings. What has worked only once is in `practice.json` beside the settings.
 - `notes`: a folder of your own notes the AI may search, for example an Obsidian vault. Without it, it has none.
+- `projects`: folders in which AI sessions may be started, also in the folders inside them, two levels down. Without it, sessions are off.
 - `always_ask`: controls whose name contains one of these always need your yes.
 - `never_apps`: apps that can never be shared, by the name `apps` lists.
 - `front`: bring an app to the front when starting to use it. Windows only.
@@ -204,7 +217,7 @@ Screenshots go to the AI you use, and that app may keep copies.
 
 - No shortcuts that reach beyond the app, such as Win keys or Alt+Tab. Other shortcuts need the app in front on Windows.
 - Drawing with the pen (`draw`, `curve`) works on Windows only, and the app has to be in front while it draws. Word keeps only the rough shape of a stroke, so use Paint for pictures.
-- One app and one request at a time.
+- One app and one request at a time. Other AI sessions run beside it, as many as you start.
 - Edge, Chrome and apps built on them ignore keys while another window is in front of them, and their drop-down lists may not open there. It says so.
 - It cannot use Windows Terminal, or apps running as administrator. A minimized window has to be opened by you on Linux, or with `"front": false`.
 - If the app moves to another monitor, share it again.
