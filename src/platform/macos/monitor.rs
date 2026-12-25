@@ -12,17 +12,24 @@ use objc2_core_foundation::{CFMachPort, CFRetained, CFRunLoop, kCFRunLoopCommonM
 use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy, CGEventType,
 };
-use spacelaunch_client_core::safety::{EVENT_TAG, UserEvent, UserEventKind};
+use spacelaunch_client_core::safety::{EVENT_TAG, KillSwitch, UserEvent, UserEventKind};
 
 const ESCAPE: i64 = 53;
 
 static SINK: Mutex<Option<Sender<UserEvent>>> = Mutex::new(None);
 static USER_INPUT: AtomicU64 = AtomicU64::new(0);
+static STOPS: AtomicU64 = AtomicU64::new(0);
+static ESCAPES: Mutex<Option<KillSwitch>> = Mutex::new(None);
 static TAP: AtomicPtr<CFMachPort> = AtomicPtr::new(null_mut());
 
 /// How many keys, buttons and scrolls came from the user.
 pub fn user_input_count() -> u64 {
     USER_INPUT.load(SeqCst)
+}
+
+/// How many times the user pressed Esc twice.
+pub fn stop_count() -> u64 {
+    STOPS.load(SeqCst)
 }
 
 #[link(name = "Carbon", kind = "framework")]
@@ -53,8 +60,8 @@ fn heard(listening: bool, secure: bool) -> Result<(), String> {
     }
     if secure {
         return Err(
-            "a password field or Secure Keyboard Entry keeps the keyboard to itself, so Esc could not stop \
-                    SpaceLaunch. Ask the user to leave that field, or to turn it off in that app, such as Terminal"
+            "the keyboard is locked to one app, so Esc could not stop SpaceLaunch. Ask the user to leave the \
+                    password field they are in, or to turn off Secure Keyboard Entry, for example in Terminal's menu"
                 .into(),
         );
     }
@@ -109,10 +116,17 @@ unsafe extern "C-unwind" fn on_event(
     let tag = field(CGEventField::EventSourceUserData);
     if let Some(kind) = seen(kind, field(CGEventField::KeyboardEventKeycode), repeats, tag) {
         USER_INPUT.fetch_add(1, SeqCst);
+        let t = now();
+        if kind == (UserEventKind::KeyDown { escape: true })
+            && let Ok(mut escapes) = ESCAPES.lock()
+            && escapes.get_or_insert_with(KillSwitch::new).on_escape(t)
+        {
+            STOPS.fetch_add(1, SeqCst);
+        }
         if let Ok(sink) = SINK.lock()
             && let Some(tx) = sink.as_ref()
         {
-            let _ = tx.send(UserEvent { kind, tag, t: now() });
+            let _ = tx.send(UserEvent { kind, tag, t });
         }
     }
     event.as_ptr()

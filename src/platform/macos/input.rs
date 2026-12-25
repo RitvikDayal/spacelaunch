@@ -162,6 +162,15 @@ fn may_type(meant: Option<u32>, front: Option<u32>, touched: bool) -> Result<(),
     Ok(())
 }
 
+/// Asks before every letter whether to go on.
+fn letters(
+    text: &str,
+    mut may: impl FnMut() -> Result<(), String>,
+    mut send: impl FnMut(char) -> Result<(), String>,
+) -> Result<(), String> {
+    text.chars().try_for_each(|c| may().and_then(|()| send(c)))
+}
+
 pub struct MacInput {
     pub scale: Rc<Cell<f64>>,
     /// The app that has to be in front for keys sent as the user's own.
@@ -193,12 +202,18 @@ impl MacInput {
     }
 
     fn text(&self, text: &str, to: To) -> Result<(), String> {
-        let before = monitor::user_input_count();
-        for c in text.chars() {
+        let (before, stops) = (monitor::user_input_count(), monitor::stop_count());
+        let may = || {
             monitor::need()?;
-            if matches!(to, To::System) {
-                may_type(self.meant, sys::front(), monitor::user_input_count() != before)?;
+            if monitor::stop_count() != stops {
+                return Err("the user pressed Esc twice, so the rest was not typed".into());
             }
+            match to {
+                To::System => may_type(self.meant, sys::front(), monitor::user_input_count() != before),
+                To::App(_) => Ok(()),
+            }
+        };
+        letters(text, may, |c| {
             let as_key = match c {
                 '\n' | '\r' => Some("return"),
                 '\t' => Some("tab"),
@@ -219,8 +234,8 @@ impl MacInput {
                 }
             }
             std::thread::sleep(TYPE_GAP);
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     fn one(&mut self, event: &PlannedEvent, clicks: &mut i64, to: To) -> Result<(), String> {
@@ -377,6 +392,20 @@ mod tests {
         let far = in_steps(0, i32::MIN + 1);
         assert_eq!((far.len(), far.iter().map(|s| s.1).sum::<i32>()), (120, i32::MIN + 1));
         assert_eq!((in_steps(0, 40), in_steps(0, 0)), (vec![(0, 40)], vec![]));
+    }
+
+    #[test]
+    fn a_stop_ends_a_text_at_the_next_letter() {
+        let (mut left, mut typed) = (3, String::new());
+        let may = || {
+            left -= 1;
+            if left < 0 { Err("stop".to_string()) } else { Ok(()) }
+        };
+        let done = letters("a long text", may, |c| {
+            typed.push(c);
+            Ok(())
+        });
+        assert_eq!((done, typed.as_str()), (Err("stop".into()), "a l"));
     }
 
     #[test]
