@@ -14,7 +14,7 @@ use spacelaunch_client_core::privacy::{AxNode, SECURE_ROLE, TargetBinding};
 use spacelaunch_client_core::protocol::AxElement;
 
 use super::input::{self, To};
-use super::sys;
+use super::{monitor, sys};
 
 /// A page can hold tens of thousands of elements; what is read stays below this.
 const MOST: usize = 6000;
@@ -630,6 +630,12 @@ fn selection(el: &AXUIElement) -> Option<(isize, isize)> {
     ok.then_some((r.location, r.length))
 }
 
+/// Whether all of a control may be set again. A document would lose its fonts and
+/// pictures, and text that only shows up late would be there twice.
+fn may_set_all(role: &str, replace: bool, held: &str, tried: bool) -> bool {
+    replace || role != "document" || held.is_empty() && !tried
+}
+
 /// Put `text` in a field: at the end of what it holds, or in place of it.
 fn write(el: &AXUIElement, role: &str, text: &str, replace: bool) -> Result<&'static str, String> {
     let held = text_of(el);
@@ -637,7 +643,6 @@ fn write(el: &AXUIElement, role: &str, text: &str, replace: bool) -> Result<&'st
         may_replace(role, held.as_deref())?;
     }
     let held = held.ok_or("bad_command: could not read the current field value")?;
-    // Setting all of a document again would lose its fonts and pictures.
     let strict = replace || role == "field";
     let _ = set(el, "AXFocused", CFBoolean::new(true).as_ref());
     let whole = if replace {
@@ -645,6 +650,7 @@ fn write(el: &AXUIElement, role: &str, text: &str, replace: bool) -> Result<&'st
     } else {
         format!("{held}{text}")
     };
+    let mut tried = false;
     if can_set(el, "AXSelectedText") && can_set(el, "AXSelectedTextRange") {
         // Lengths here count UTF-16 units. This way the app sees it as typed, and can undo it.
         let end = held.encode_utf16().count() as isize;
@@ -652,15 +658,18 @@ fn write(el: &AXUIElement, role: &str, text: &str, replace: bool) -> Result<&'st
         let mut range = CFRange { location, length };
         // SAFETY: reads the structure its type names.
         let range = unsafe { AXValue::new(AXValueType::CFRange, NonNull::from(&mut range).cast::<c_void>()) };
-        let written = range.is_some_and(|r| {
+        tried = range.is_some_and(|r| {
             set(el, "AXSelectedTextRange", r.as_ref()).is_ok()
                 && soon(|| selection(el) == Some((location, length)))
                 && set(el, "AXSelectedText", CFString::from_str(text).as_ref()).is_ok()
         });
         // Some apps say yes and do nothing.
-        if written && soon(|| has_landed(&held, &whole, text_of(el).as_deref(), strict)) {
+        if tried && soon(|| has_landed(&held, &whole, text_of(el).as_deref(), strict)) {
             return Ok("ax-insert");
         }
+    }
+    if !may_set_all(role, replace, &held, tried) {
+        return Err("bad_command: the document did not show the text; look at it before you type again".into());
     }
     if !can_set(el, "AXValue") {
         return Err("bad_command: element takes no text".into());
@@ -721,6 +730,7 @@ impl Accessibility for MacAx {
     }
 
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
+        monitor::need()?;
         let (node, el) = self
             .found
             .iter()
@@ -849,6 +859,14 @@ mod tests {
         assert!(!asks(None, false, false), "all was read, and nothing has the focus");
         assert!(!asks(Some(false), true, false), "the focus is elsewhere");
         assert!(!asks(Some(true), false, true), "the list says it already");
+    }
+
+    #[test]
+    fn a_document_is_never_set_again_to_add_to_it() {
+        assert!(!may_set_all("document", false, "Dear Sam", false));
+        assert!(!may_set_all("document", false, "", true), "the text may still show up");
+        assert!(may_set_all("document", false, "", false));
+        assert!(may_set_all("document", true, "", true) && may_set_all("field", false, "Bo", true));
     }
 
     #[test]

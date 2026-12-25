@@ -52,6 +52,7 @@ struct Mouse {
 
 impl Mouse {
     fn go(&mut self, at: (i64, i64), kind: CGEventType) -> Result<(), String> {
+        monitor::need()?;
         let is_real = matches!(self.to, To::System);
         let moved = self.at.is_some_and(|last| !is_near(last, pointer()));
         if is_real && (moved || monitor::user_input_count() != self.touched) {

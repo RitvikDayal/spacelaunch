@@ -209,6 +209,7 @@ Screenshots go to the AI you use, and that app may keep copies.
 - One app and one request at a time.
 - Edge, Chrome and apps built on them ignore keys while another window is in front of them, and their drop-down lists may not open there. It says so.
 - It cannot use Windows Terminal, or apps running as administrator. A minimized window has to be opened by you on Linux, or with `"front": false`.
+- On macOS it does nothing in an app while a password field or Terminal's Secure Keyboard Entry holds the keyboard, because Esc twice could not stop it then.
 - If the app moves to another monitor, share it again.
 - On Windows each share leaves one small system handle open until the program ends.
 - Some AI apps shrink large screenshots, so clicks by coordinates can be off. Controls by number are not affected.

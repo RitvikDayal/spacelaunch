@@ -151,8 +151,21 @@ fn in_steps(x: i32, y: i32) -> Vec<(i32, i32)> {
         .collect()
 }
 
+/// Whether the next key still goes where it was meant to.
+fn may_type(meant: Option<u32>, front: Option<u32>, touched: bool) -> Result<(), String> {
+    if touched {
+        return Err("the user typed or clicked, so the rest was not typed".into());
+    }
+    if meant.is_some() && front != meant {
+        return Err("another app took the keyboard, so the rest was not typed; look again before you go on".into());
+    }
+    Ok(())
+}
+
 pub struct MacInput {
     pub scale: Rc<Cell<f64>>,
+    /// The app that has to be in front for keys sent as the user's own.
+    meant: Option<u32>,
     held: Held,
     at: (f64, f64),
     button: Option<Button>,
@@ -164,6 +177,7 @@ impl MacInput {
     pub fn new(scale: Rc<Cell<f64>>) -> MacInput {
         MacInput {
             scale,
+            meant: None,
             held: Held::default(),
             at: (0.0, 0.0),
             button: None,
@@ -181,8 +195,9 @@ impl MacInput {
     fn text(&self, text: &str, to: To) -> Result<(), String> {
         let before = monitor::user_input_count();
         for c in text.chars() {
-            if matches!(to, To::System) && monitor::user_input_count() != before {
-                return Err("the user typed or clicked, so the rest was not typed".into());
+            monitor::need()?;
+            if matches!(to, To::System) {
+                may_type(self.meant, sys::front(), monitor::user_input_count() != before)?;
             }
             let as_key = match c {
                 '\n' | '\r' => Some("return"),
@@ -250,6 +265,9 @@ impl MacInput {
                 }
             }
             PlannedEvent::KeyDown { key } => {
+                if matches!(to, To::System) {
+                    may_type(self.meant, sys::front(), false)?;
+                }
                 // A modifier is part of its own event.
                 self.held.apply(event);
                 self.key(key, true, to)?;
@@ -301,6 +319,8 @@ impl Input for MacInput {
         if self.held.names().is_empty() {
             self.to = to;
         }
+        monitor::need()?;
+        self.meant = target.map(|t| t.pid);
         let mut clicks = 0;
         for e in events {
             self.one(e, &mut clicks, to)?;
@@ -360,8 +380,17 @@ mod tests {
     }
 
     #[test]
+    fn typing_stops_when_another_app_takes_the_keyboard() {
+        assert!(may_type(Some(7), Some(7), false).is_ok());
+        assert!(may_type(None, Some(8), false).is_ok(), "no app was named");
+        for (front, touched) in [(Some(8), false), (None, false), (Some(7), true)] {
+            assert!(may_type(Some(7), front, touched).is_err(), "{front:?} {touched}");
+        }
+    }
+
+    #[test]
     fn what_was_pressed_in_one_app_is_let_go_there() {
-        // This process has no window, so the press fails before anything is sent.
+        // Nothing listens for Esc and this process has no window, so nothing is sent.
         let me = std::process::id();
         let mut input = MacInput::new(Rc::new(Cell::new(1.0)));
         let target = TargetBinding { pid: me, start_time: 0 };

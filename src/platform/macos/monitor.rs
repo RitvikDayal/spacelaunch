@@ -25,6 +25,48 @@ pub fn user_input_count() -> u64 {
     USER_INPUT.load(SeqCst)
 }
 
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    fn IsSecureEventInputEnabled() -> u8;
+}
+
+/// Whether the tap is on. macOS turns it off when Accessibility is taken away,
+/// and leaves it off when it is given back.
+fn is_listening() -> bool {
+    // SAFETY: the port is kept for as long as the program runs.
+    let Some(tap) = (unsafe { TAP.load(SeqCst).as_ref() }) else {
+        return false;
+    };
+    if !CGEvent::tap_is_enabled(tap) {
+        CGEvent::tap_enable(tap, true);
+    }
+    CGEvent::tap_is_enabled(tap)
+}
+
+fn heard(listening: bool, secure: bool) -> Result<(), String> {
+    if !listening {
+        return Err(
+            "macOS no longer lets SpaceLaunch see Esc, so nothing could stop it. Ask the user to check \
+                    Accessibility in System Settings and then to restart SpaceLaunch, or the AI app that uses it"
+                .into(),
+        );
+    }
+    if secure {
+        return Err(
+            "a password field or Secure Keyboard Entry keeps the keyboard to itself, so Esc could not stop \
+                    SpaceLaunch. Ask the user to leave that field, or to turn it off in that app, such as Terminal"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+/// Before anything is done in an app: Esc twice must be able to stop it.
+pub fn need() -> Result<(), String> {
+    // SAFETY: a plain question.
+    heard(is_listening(), unsafe { IsSecureEventInputEnabled() } != 0)
+}
+
 fn now() -> f64 {
     static CLOCK: OnceLock<Instant> = OnceLock::new();
     CLOCK.get_or_init(Instant::now).elapsed().as_secs_f64()
@@ -130,6 +172,7 @@ impl Monitor {
     /// One at a time: a new one takes over from the last.
     pub fn start() -> Result<Monitor, String> {
         listen()?;
+        heard(is_listening(), false)?;
         let (tx, rx) = channel();
         *SINK.lock().map_err(|e| e.to_string())? = Some(tx);
         Ok(Monitor(rx))
@@ -144,6 +187,13 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nothing_is_done_while_esc_cannot_be_heard() {
+        assert!(heard(true, false).is_ok());
+        assert!(heard(false, false).is_err_and(|e| e.contains("Accessibility")));
+        assert!(heard(true, true).is_err_and(|e| e.contains("Secure Keyboard Entry")));
+    }
 
     #[test]
     fn only_the_users_own_new_presses_count() {

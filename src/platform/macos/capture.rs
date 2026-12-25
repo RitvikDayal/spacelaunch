@@ -155,7 +155,14 @@ impl Capture for MacCapture {
         sys::on_screen().into_iter().filter_map(info).collect()
     }
 
+    /// A program that an AI started has no run loop, which would free what macOS lends.
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
+        objc2::rc::autoreleasepool(|_| self.picture(display, plan))
+    }
+}
+
+impl MacCapture {
+    fn picture(&self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         let content = shareable()?;
         let ours: Vec<u32> = sys::on_screen()
             .into_iter()
