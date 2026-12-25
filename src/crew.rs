@@ -140,7 +140,7 @@ static OPEN: LazyLock<Regex> =
 static AFTER: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
         r"^(?:when|once|after|as soon as)(?: the| my)? (.+?) session (?:is |has |gets )?(?:done|finished|finishes|ready|over)",
-        r"\s*[,:]?\s+(?:then )?(\S.*)$"
+        r"\s*[,:.]?\s+(?:then )?(\S.*)$"
     ))
 });
 /// The same with the order first.
@@ -308,7 +308,11 @@ static LATER: Mutex<Vec<(Worker, Order, Deed)>> = Mutex::new(Vec::new());
 /// How it stands now. None: it is gone. One that went on can be listed twice.
 fn stands(w: &Worker, workers: &[Worker]) -> Option<Stand> {
     let same = workers.iter().filter(|n| n.session_or_id() == w.session_or_id());
-    same.map(|n| n.stand).min_by_key(|s| !s.goes_on())
+    same.map(|n| n.stand).min_by_key(|s| match s {
+        s if s.goes_on() => 0,
+        Stand::Done | Stand::Idle => 1,
+        _ => 2,
+    })
 }
 
 /// Do what waited for sessions that are over now. `workers`: all there are,
@@ -1458,6 +1462,7 @@ mod tests {
         let after = |then: Order| Some(Order::After("money manager".into(), Box::new(then)));
         for said in [
             "When the money manager session is done, tell it to run the tests.",
+            "When the money manager session is done. Tell it to run the tests.",
             "once the money manager session finishes tell the money manager session to run the tests",
         ] {
             assert_eq!(heard(said), after(run_tests.clone()), "{said}");
@@ -1571,6 +1576,13 @@ mod tests {
         assert!(do_later(&[], false).is_empty());
         assert_eq!(waiting(), 1);
         LATER.lock().unwrap().clear();
+
+        let twice = [now("x", Stand::Stopped), now("x", Stand::Done)];
+        assert_eq!(
+            stands(&twice[0], &twice),
+            Some(Stand::Done),
+            "listed twice once it went on"
+        );
 
         // What is for a session that works now waits for that one.
         let tell = Deed::Tell(now("b", Stand::Done), "go".into());
