@@ -12,6 +12,6 @@ A change to what asks, what is refused or what is sent needs a test that fails w
 
 Wanted most: reports from Macs, tests on Wayland, and setup reports for the AI apps marked "no" in the README.
 
-Code in `vendor/freefall/` comes from [Freefall](https://github.com/walidboulanouar/freefall). List any change there in its README.
+Keep `NOTICE`: the licence of the code in `crates/` requires it.
 
 Every change is a pull request to `main`, with green checks and all comments answered. [REVIEWING.md](REVIEWING.md) says what we look at. Please also read the [code of conduct](CODE_OF_CONDUCT.md).

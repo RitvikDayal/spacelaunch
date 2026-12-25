@@ -4,14 +4,14 @@ use std::ffi::c_void;
 use std::ptr::{NonNull, null};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{Accessibility, AxAction, may_replace};
-use freefall_client_core::privacy::{AxNode, SECURE_ROLE, TargetBinding};
-use freefall_client_core::protocol::AxElement;
 use objc2_application_services::{AXCopyMultipleAttributeOptions, AXError, AXUIElement, AXValue, AXValueType};
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFNumber, CFRange, CFRetained, CFString, CFType, CGPoint, CGSize, ConcreteType,
 };
 use objc2_core_graphics::{CGEventType, CGMouseButton};
+use spacelaunch_client_core::backend::{Accessibility, AxAction, may_replace};
+use spacelaunch_client_core::privacy::{AxNode, SECURE_ROLE, TargetBinding};
+use spacelaunch_client_core::protocol::AxElement;
 
 use super::input::{self, To};
 use super::sys;
@@ -753,7 +753,7 @@ impl Accessibility for MacAx {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use freefall_client_core::privacy::types_into_secure;
+    use spacelaunch_client_core::privacy::types_into_secure;
 
     #[test]
     fn a_control_is_what_it_is_used_as() {

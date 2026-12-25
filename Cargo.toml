@@ -1,6 +1,6 @@
 [package]
 name = "spacelaunch"
-version = "0.5.2"
+version = "0.5.3"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -10,13 +10,13 @@ default-run = "spacelaunch"
 
 [features]
 # Wayland capture. Needs libpipewire-0.3 and clang at build time.
-wayland = ["freefall-linux/pipewire"]
+wayland = ["spacelaunch-linux/pipewire"]
 
-# Freefall's Rust crates (MIT, see NOTICE), patched: vendor/freefall/README.md.
+# Capture, input and control lists, see NOTICE for the origin.
 [dependencies]
-freefall-client-core.workspace = true
-freefall-gate.workspace = true
-freefall-lines.workspace = true
+spacelaunch-client-core.workspace = true
+spacelaunch-gate.workspace = true
+spacelaunch-lines.workspace = true
 cpal = "=0.18.2"
 eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 getrandom.workspace = true
@@ -30,11 +30,11 @@ ureq = "=3.6.0"
 zune-jpeg = { version = "=0.4.21", default-features = false, features = ["std"] }
 
 [target.'cfg(windows)'.dependencies]
-freefall-windows = { path = "vendor/freefall/windows" }
+spacelaunch-windows = { path = "crates/windows" }
 windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Speech", "Win32_Security", "Win32_Security_Credentials", "Win32_System_Com", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Pointer", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-freefall-linux = { path = "vendor/freefall/linux" }
+spacelaunch-linux = { path = "crates/linux" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "=0.6.2"
@@ -53,9 +53,8 @@ lto = true
 codegen-units = 1
 strip = true
 
-# Freefall's crates, see vendor/freefall/README.md.
 [workspace]
-members = ["vendor/freefall/protocol", "vendor/freefall/core", "vendor/freefall/windows", "vendor/freefall/linux", "vendor/freefall/brain/pycompat", "vendor/freefall/brain/gate", "vendor/freefall/brain/lines"]
+members = ["crates/protocol", "crates/core", "crates/windows", "crates/linux", "crates/brain/pycompat", "crates/brain/gate", "crates/brain/lines"]
 default-members = ["."]
 resolver = "3"
 
@@ -67,11 +66,11 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-freefall-client-core = { path = "vendor/freefall/core" }
-freefall-protocol = { path = "vendor/freefall/protocol" }
-freefall-gate = { path = "vendor/freefall/brain/gate" }
-freefall-pycompat = { path = "vendor/freefall/brain/pycompat" }
-freefall-lines = { path = "vendor/freefall/brain/lines" }
+spacelaunch-client-core = { path = "crates/core" }
+spacelaunch-protocol = { path = "crates/protocol" }
+spacelaunch-gate = { path = "crates/brain/gate" }
+spacelaunch-pycompat = { path = "crates/brain/pycompat" }
+spacelaunch-lines = { path = "crates/brain/lines" }
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 # Plain ws:// to a loopback brain; no TLS stack until a remote brain is supported.

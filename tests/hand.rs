@@ -3,15 +3,15 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use freefall_client_core::backend::{Capture, Frame};
-use freefall_client_core::fakes::{self, FakeHandles};
-use freefall_client_core::privacy::{AxNode, CapturePlan, WindowInfo};
-use freefall_client_core::protocol::DisplayInfo;
-use freefall_client_core::runner::FAKE_TARGET;
-use freefall_client_core::safety::{UserEvent, UserEventKind};
 use spacelaunch::draw::Stroke;
 use spacelaunch::hand::{Consent, Hand, Shown};
 use spacelaunch::platform::Opened;
+use spacelaunch_client_core::backend::{Capture, Frame};
+use spacelaunch_client_core::fakes::{self, FakeHandles};
+use spacelaunch_client_core::privacy::{AxNode, CapturePlan, WindowInfo};
+use spacelaunch_client_core::protocol::DisplayInfo;
+use spacelaunch_client_core::runner::FAKE_TARGET;
+use spacelaunch_client_core::safety::{UserEvent, UserEventKind};
 
 struct Rig {
     hand: Hand,
@@ -915,8 +915,8 @@ fn a_number_after_a_name_means_the_control_it_had() {
 fn only_a_shortcut_uses_the_real_keyboard() {
     let mac = cfg!(target_os = "macos");
     let (save, close) = if mac { ("cmd+s", "cmd+w") } else { ("ctrl+s", "ctrl+w") };
-    use freefall_client_core::plan::PlannedEvent;
-    use freefall_client_core::protocol::Mode;
+    use spacelaunch_client_core::plan::PlannedEvent;
+    use spacelaunch_client_core::protocol::Mode;
     let mut r = rig_mode(true, |_| (), Consent::NoAsk);
     let out = act(&mut r, &[&format!("press {save}"), "press Down"]).unwrap();
     assert_eq!(out.matches("ok:").count(), 2, "{out}");
@@ -1006,7 +1006,7 @@ fn pointing_needs_the_screen_as_it_is() {
 /// On macOS a field gets the focus without its app coming to the front.
 #[test]
 fn a_field_is_focused_in_the_background_on_a_mac_only() {
-    use freefall_client_core::backend::AxAction;
+    use spacelaunch_client_core::backend::AxAction;
     let mut r = rig_mode(true, |_| (), Consent::NoAsk);
     let out = act(&mut r, &["press #1"]).unwrap();
     let focused = r.fake.acted.borrow().iter().any(|(_, a)| matches!(a, AxAction::Press));

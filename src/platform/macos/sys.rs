@@ -5,11 +5,11 @@
 use std::ffi::c_void;
 use std::ptr::NonNull;
 
-use freefall_client_core::privacy::TargetBinding;
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGRect, ConcreteType,
 };
 use objc2_core_graphics::{CGWindowListCopyWindowInfo, CGWindowListOption};
+use spacelaunch_client_core::privacy::TargetBinding;
 
 /// What macOS keeps over the whole screen, seen or not: the Dock (20),
 /// Notification Centre (23), the menu bar and its icons (24, 25).

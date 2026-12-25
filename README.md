@@ -246,10 +246,10 @@ Of the services in Settings only OpenAI was used with a real key. Behind the orb
 | `src/skills.rs` | What it learned about each app and what came with it (`skills/apps/`); the AI's guide is `skills/computer-use/` |
 | `src/sites.rs` | Websites and folders it opens and searches by name |
 | `src/platform/` | What differs per system |
-| `vendor/freefall/` | Screen capture, input and control lists, from [Freefall](https://github.com/walidboulanouar/freefall) (MIT) with fixes from its open pull requests, credited in [its README](vendor/freefall/README.md) |
+| `crates/` | Screen capture, input and control lists, see `NOTICE` |
 
 `cargo test` runs on a fake desktop: it never touches your screen. Changes need `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and a test that fails without them.
 
-MIT, see `LICENSE` and `NOTICE`. Not affiliated with Freefall, OpenAI, Anthropic or any AI named here.
+MIT, see `LICENSE` and `NOTICE`. Not affiliated with OpenAI, Anthropic or any AI named here.
 
 [![As seen on Open Source Alternatives](https://www.opensourcealternatives.to/badge-osa.svg)](https://www.opensourcealternatives.to)

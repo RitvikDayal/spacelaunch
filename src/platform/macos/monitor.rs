@@ -8,11 +8,11 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-use freefall_client_core::safety::{EVENT_TAG, UserEvent, UserEventKind};
 use objc2_core_foundation::{CFMachPort, CFRetained, CFRunLoop, kCFRunLoopCommonModes};
 use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy, CGEventType,
 };
+use spacelaunch_client_core::safety::{EVENT_TAG, UserEvent, UserEventKind};
 
 const ESCAPE: i64 = 53;
 

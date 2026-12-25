@@ -5,17 +5,17 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use freefall_client_core::backend::Input;
-use freefall_client_core::lines::Button;
-use freefall_client_core::plan::{Held, PlannedEvent, SCROLL_PX_PER_LINE};
-use freefall_client_core::privacy::TargetBinding;
-use freefall_client_core::protocol::Mode;
-use freefall_client_core::safety::EVENT_TAG;
-use freefall_lines::keys::{flags_for, key_code, normalize_key};
 use objc2_core_foundation::{CFRetained, CGPoint};
 use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, CGScrollEventUnit,
 };
+use spacelaunch_client_core::backend::Input;
+use spacelaunch_client_core::lines::Button;
+use spacelaunch_client_core::plan::{Held, PlannedEvent, SCROLL_PX_PER_LINE};
+use spacelaunch_client_core::privacy::TargetBinding;
+use spacelaunch_client_core::protocol::Mode;
+use spacelaunch_client_core::safety::EVENT_TAG;
+use spacelaunch_lines::keys::{flags_for, key_code, normalize_key};
 
 use super::{monitor, sys};
 

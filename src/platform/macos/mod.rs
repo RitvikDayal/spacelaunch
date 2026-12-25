@@ -15,10 +15,10 @@ use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::Backends;
-use freefall_client_core::privacy::{ProcessProbe, is_password_manager};
 use objc2_core_foundation::{CFBoolean, CFOptionFlags, CFString, CFUserNotification};
 use objc2_core_graphics::{CGEventSource, CGEventSourceStateID};
+use spacelaunch_client_core::backend::Backends;
+use spacelaunch_client_core::privacy::{ProcessProbe, is_password_manager};
 
 use super::{ASK_SECONDS, Opened};
 use crate::hand::BROWSERS;

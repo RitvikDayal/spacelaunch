@@ -3,9 +3,9 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use freefall_client_core::privacy::TargetBinding;
 use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{CGEvent, CGEventType, CGMouseButton, CGWarpMouseCursorPosition};
+use spacelaunch_client_core::privacy::TargetBinding;
 
 use super::input::{self, To};
 use super::{ax, monitor, sys};

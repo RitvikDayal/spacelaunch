@@ -1,8 +1,8 @@
 //! What differs per system: finding an app, its backends, and asking the user.
 
-use freefall_client_core::backend::Backends;
-use freefall_client_core::privacy::TargetBinding;
-use freefall_client_core::session::UserMonitor;
+use spacelaunch_client_core::backend::Backends;
+use spacelaunch_client_core::privacy::TargetBinding;
+use spacelaunch_client_core::session::UserMonitor;
 
 #[cfg(windows)]
 #[path = "windows.rs"]
