@@ -32,9 +32,9 @@ static RISKY: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .unwrap()
 });
-/// Orders only at the start: further on they are part of a headline or a menu.
-static RISKY_FIRST: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^\s*(destroy|deploy|upload|wipe|sell|reserve|reveal|ban|revert|roll ?back)\b").unwrap()
+/// In a link these are orders only at the start: further on they are part of a headline.
+static RISKY_NOT_IN_HEADLINES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(destroy|deploy|upload|wipe|sell|reserve|reveal|ban|revert|roll ?back)\b").unwrap()
 });
 /// The user's own words that must ask, lowercase.
 static ALWAYS_ASK: OnceLock<Vec<String>> = OnceLock::new();
@@ -98,8 +98,9 @@ pub fn is_control(el: &AxElement) -> bool {
     !matches!(el.role.as_str(), "document" | "text" | "image" | "row" | "menubar")
 }
 
-fn is_risky(words: &str) -> bool {
-    RISKY.is_match(words) || RISKY_FIRST.is_match(words)
+fn is_risky(words: &str, role: &str) -> bool {
+    let second = RISKY_NOT_IN_HEADLINES.find(words);
+    RISKY.is_match(words) || second.is_some_and(|m| role != "link" || words[..m.start()].trim().is_empty())
 }
 
 /// Why using this control needs a yes, or None. Words the list cannot judge,
@@ -120,7 +121,7 @@ pub fn reason(el: &AxElement) -> Option<String> {
     for n in &names {
         let spaced = CAMEL.replace_all(n, "$1 $2");
         let words = spaced.replace(|c: char| c == '_' || c.is_ascii_digit(), " ");
-        if is_risky(&words) {
+        if is_risky(&words, &el.role) {
             return Some("its name suggests an action that may be hard to undo".into());
         }
         if n.chars().any(|c| !c.is_ascii() && !PLAIN.contains(&c)) {
@@ -129,7 +130,7 @@ pub fn reason(el: &AxElement) -> Option<String> {
     }
     let backs_out = names.first().is_some_and(|n| BACKS_OUT.is_match(n.trim()));
     match &el.dialog {
-        Some(d) if !backs_out && (is_risky(d) || UNSAVED.is_match(d) || !d.is_ascii()) => {
+        Some(d) if !backs_out && (is_risky(d, "dialog") || UNSAVED.is_match(d) || !d.is_ascii()) => {
             Some(format!("it answers a dialog: {d:?}"))
         }
         _ => None,
@@ -208,6 +209,9 @@ mod tests {
             "Move to Bin",
             "Copy token",
             "Rollback",
+            "Yes, destroy it",
+            "Start upload",
+            "btnDeploy",
             "Paste",
             "Reveal",
         ] {
@@ -219,9 +223,6 @@ mod tests {
             "Postcard view",
             "Search…",
             "Heading 2",
-            "Federal Reserve raises rates",
-            "How to sell on eBay",
-            "Last upload date",
             "Merge & Center",
             "Uploads",
             "Block quote",
@@ -229,6 +230,18 @@ mod tests {
         ] {
             assert!(reason(&button(n)).is_none(), "{n:?}");
         }
+        let link = |n: &str| AxElement {
+            role: "link".into(),
+            ..button(n)
+        };
+        for n in [
+            "Federal Reserve raises rates",
+            "How to sell on eBay",
+            "Last upload date",
+        ] {
+            assert!(reason(&link(n)).is_none(), "{n:?}");
+        }
+        assert!(reason(&link("Deploy now")).is_some());
     }
 
     #[test]
@@ -242,7 +255,7 @@ mod tests {
         assert!(reason(&under("Cancel subscription")).is_some());
         assert!(reason(&under("No")).is_some());
         let destroys = AxElement {
-            dialog: Some("Destroy droplet?".into()),
+            dialog: Some("Do you want to destroy this droplet?".into()),
             ..button("OK")
         };
         assert!(reason(&destroys).is_some());
