@@ -161,7 +161,7 @@ static WHEN: LazyLock<Regex> = LazyLock::new(|| {
 /// Only in front: "fix it in 2 hours" can be part of the task.
 static IN: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
-        r"^in ((?:\S+ ){1,3}?(?:min(?:ute)?s?|hours?)(?: and (?:a half|(?:\S+ ){1,2}?min(?:ute)?s?))?)(?: from now)?",
+        r"^in ((?:\S+ ){1,4}?(?:min(?:ute)?s?|h(?:ou)?rs?)(?:(?: and)? (?:a half|(?:\S+ ){1,2}?min(?:ute)?s?))?)(?: from now)?",
         r"[,:.\u{2026}]*(?:\s+(?:then )?(\S.*))?$"
     ))
 });
@@ -233,34 +233,51 @@ pub fn heard(said: &str, settings: &Config) -> Option<Order> {
 }
 
 /// "2 hours and 30 minutes", also in words, since speech can come as either.
+/// None: it is not clear, and a guess would do the order at the wrong time.
 fn minutes(said: &str) -> Option<u64> {
     let ones = "one two three four five six seven eight nine ten eleven twelve".split(' ');
     let tens = "twenty thirty forty fifty sixty seventy eighty ninety".split(' ');
-    let (mut all, mut n, mut half) = (0, 0, false);
+    let (mut all, mut unit, mut n, mut half) = (0, 0, None, false);
+    let (mut after_ten, mut after_a) = (false, false);
     for w in said.to_lowercase().replace('-', " ").split(' ') {
+        let (was_ten, was_a) = (std::mem::take(&mut after_ten), std::mem::take(&mut after_a));
         match w {
             "and" => {}
-            // "half an hour", and "an hour and a half".
-            "a" | "an" if half => {}
-            "a" | "an" => n = 1,
-            "half" if all > 0 => return Some(all + 30).filter(|_| said.to_lowercase().contains("hour")),
-            "half" => half = true,
-            w if w.starts_with('h') || w.starts_with("min") => {
-                let unit = if w.starts_with('h') { 60 } else { 1 };
-                all += if half { unit / 2 } else { n * unit };
-                (n, half) = (0, false);
+            // "half an hour" and "two and a half hours".
+            "a" | "an" if half || n.is_some() => {}
+            "a" | "an" => (n, after_a) = (Some(1), true),
+            "half" if half => return None,
+            // The "a" in "a half" is no hour of its own.
+            "half" => (n, half) = (n.filter(|_| !was_a), true),
+            "hour" | "hours" | "hr" | "hrs" | "min" | "mins" | "minute" | "minutes" => {
+                unit = if w.starts_with('h') { 60 } else { 1 };
+                if n.is_none() && !half || half && unit == 1 {
+                    return None;
+                }
+                all += n.take().unwrap_or(0) * unit + if half { unit / 2 } else { 0 };
+                half = false;
             }
-            "fifteen" => n = 15,
             w => {
                 let at = |mut l: std::str::Split<char>| l.position(|o| o == w).map(|p| p as u64);
                 let ten = at(tens.clone()).map(|t| t * 10 + 20);
-                n += ten
-                    .or_else(|| at(ones.clone()).map(|o| o + 1))
-                    .or_else(|| w.parse::<u16>().ok().map(u64::from))?;
+                let new = ten.or_else(|| at(ones.clone()).map(|o| o + 1));
+                let new = new.or(if w == "fifteen" { Some(15) } else { None });
+                let new = new.or_else(|| w.parse::<u16>().ok().map(u64::from))?;
+                n = match n {
+                    None if !half => Some(new),
+                    Some(ten) if was_ten && new < 10 => Some(ten + new),
+                    _ => return None,
+                };
+                after_ten = ten.is_some();
             }
         }
     }
-    (all > 0).then_some(all)
+    // "An hour and a half" ends without another unit.
+    if half && unit == 60 && all > 0 {
+        all += 30;
+        half = false;
+    }
+    (all > 0 && n.is_none() && !half).then_some(all)
 }
 
 /// The start of an order that is still being spoken: "start claude in web ...".
@@ -1631,6 +1648,16 @@ mod tests {
             ("in an hour and a half, start claude in web to tidy up", 90),
             ("in 2 hours and 30 minutes start claude in web to tidy up", 150),
             ("in ninety minutes\u{2026} start claude in web to tidy up", 90),
+            ("in two and a half hours, start claude in web to tidy up", 150),
+            ("in two and half hours start claude in web to tidy up", 150),
+            ("in a half hour start claude in web to tidy up", 30),
+            ("in 2 hrs start claude in web to tidy up", 120),
+            ("in 2 hours 30 minutes start claude in web to tidy up", 150),
+            ("in thirty-five mins start claude in web to tidy up", 35),
+            ("in two three hours start claude in web to tidy up", 0),
+            ("in 5-10 minutes start claude in web to tidy up", 0),
+            ("in half a minute start claude in web to tidy up", 0),
+            ("in a hundred minutes start claude in web to tidy up", 0),
             ("in 0 minutes start claude in web to tidy up", 0),
             ("in some hours start claude in web to tidy up", 0),
         ] {
