@@ -8,6 +8,11 @@ What changed for users, newest first. A pull request that users notice adds a li
 - SpaceLaunch runs on macOS 14 and newer, on Apple silicon: the orb, the tools for AI apps, keys in the keychain, answers read aloud, and opening when you sign in. The first run asks for what macOS wants you to allow. It was tried with Safari, Zen, Finder, TextEdit, Calculator and System Settings, so reports about other apps are welcome.
 - The skills that come with it know the shortcuts of a Mac, and there are new ones for Finder, Safari and TextEdit.
 
+**Fixed**
+- Esc twice holds in `no-ask` mode too: the AI cannot use an app again before you say yes, and an AI run by `spacelaunch run` ends at once.
+- Esc twice also drops the requests that wait in the orb while an answer is on show, and stops a step whose control is just being looked up.
+- On a page with too many controls to read them all, a click on a place where none was read asks first. A button there could be missed before.
+
 **Changed**
 - The orb uses about half as much of the processor while it waits for you.
 

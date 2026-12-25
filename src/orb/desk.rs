@@ -55,6 +55,7 @@ mod os {
         unsafe { GetAsyncKeyState(key) < 0 }
     }
 
+    /// Only right now: an Escape the AI sends to an app is over at once, and is not the user's.
     pub fn escape_down() -> bool {
         held(VK_ESCAPE.0 as i32)
     }

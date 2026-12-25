@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
+use crate::hand::STOPPED;
 use crate::mcp::{INSTRUCTIONS, Session, act_as_written, call, tools};
 use crate::reply::{Reply, Written};
 use crate::responses;
@@ -391,6 +392,12 @@ fn work(
                 Err(e) => Err(e),
             });
             if let Some(result) = results.last() {
+                // Neither the calls after it nor another turn.
+                if let Err(e) = result
+                    && e.starts_with(STOPPED)
+                {
+                    return Err(STOPPED.into());
+                }
                 acted |= name == "act" && result.is_ok();
                 only_lessons &= name == "learn";
                 only_learned &= name == "learn" && result.is_ok();
@@ -450,6 +457,7 @@ fn work(
 
 pub fn start(task: &str, images: bool, model: &Model, mut session: Session) -> Result<String, String> {
     session.thousandths = model.thousandths;
+    session.begin();
     let mut messages = vec![
         json!({ "role": "system", "content": INSTRUCTIONS }),
         json!({ "role": "user", "content": task }),
@@ -525,6 +533,7 @@ pub fn talk(
             )),
             None => chat(messages),
         };
+        session.go_on();
         let (mut acted, mut learned) = (false, false);
         let answer = run(&mut messages, images.get(), &mut ask, |what| {
             let acts = matches!(what, Use::Lines(..) | Use::Tool("act", _));
@@ -940,6 +949,23 @@ mod tests {
         let mut turns = vec![Err("network".into()), says(act)];
         let e = run(&mut vec![], false, |_| turns.pop().unwrap(), |_| Ok(vec![])).unwrap_err();
         assert!(e.contains("network") && e.contains("already done"), "{e}");
+    }
+
+    #[test]
+    fn after_esc_twice_nothing_more_is_done() {
+        let act = |id: &str| json!({ "id": id, "function": { "name": "act", "arguments": { "app": "x", "lines": ["wait 1"] } } });
+        let mut asked = 0;
+        let chat = |_: &Value| {
+            asked += 1;
+            says(json!({ "tool_calls": [act("1"), act("2")] }))
+        };
+        let mut ran = 0;
+        let e = run(&mut vec![], false, chat, |_| {
+            ran += 1;
+            Err(format!("{STOPPED}. Do not attach again"))
+        });
+        assert!(e.unwrap_err().starts_with(STOPPED));
+        assert_eq!((asked, ran), (1, 1));
     }
 
     #[test]

@@ -6,10 +6,10 @@ use std::rc::Rc;
 use spacelaunch::draw::Stroke;
 use spacelaunch::hand::{Consent, Hand, Shown};
 use spacelaunch::platform::Opened;
-use spacelaunch_client_core::backend::{Capture, Frame};
+use spacelaunch_client_core::backend::{Accessibility, AxAction, Capture, Frame};
 use spacelaunch_client_core::fakes::{self, FakeHandles};
-use spacelaunch_client_core::privacy::{AxNode, CapturePlan, WindowInfo};
-use spacelaunch_client_core::protocol::DisplayInfo;
+use spacelaunch_client_core::privacy::{AxNode, CapturePlan, TargetBinding, WindowInfo};
+use spacelaunch_client_core::protocol::{AxElement, DisplayInfo};
 use spacelaunch_client_core::runner::FAKE_TARGET;
 use spacelaunch_client_core::safety::{UserEvent, UserEventKind};
 
@@ -22,6 +22,9 @@ struct Rig {
     drawn: Rc<RefCell<Vec<Stroke>>>,
     /// How many more times the user is seen holding Ctrl.
     ctrl: Rc<Cell<u32>>,
+    /// During which read of the controls the user presses Esc twice.
+    esc_at: Rc<Cell<Option<u32>>>,
+    cut: Rc<Cell<bool>>,
 }
 
 /// The fake screen with a window that tests can move.
@@ -47,6 +50,39 @@ impl Capture for Movable {
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         self.0.grab(display, plan)
     }
+}
+
+/// The fake app's controls, where the user presses Esc twice during the read that counts down to 0.
+struct Interrupted(
+    Box<dyn Accessibility>,
+    Rc<Cell<Option<u32>>>,
+    Rc<RefCell<Vec<UserEvent>>>,
+    /// Whether it was too much to read.
+    Rc<Cell<bool>>,
+);
+
+impl Accessibility for Interrupted {
+    fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
+        if self.1.get() == Some(0) {
+            self.2.borrow_mut().extend(esc_twice());
+        }
+        self.1.set(self.1.get().and_then(|n| n.checked_sub(1)));
+        self.0.tree(target, region, frame)
+    }
+    fn was_cut(&self) -> bool {
+        self.3.get()
+    }
+    fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
+        self.0.act(target, element, action)
+    }
+}
+
+fn esc_twice() -> [UserEvent; 2] {
+    [1.0, 1.3].map(|t| UserEvent {
+        kind: UserEventKind::KeyDown { escape: true },
+        tag: 0,
+        t,
+    })
 }
 
 fn node(role: &str, title: &str, rect: [i64; 4]) -> AxNode {
@@ -90,6 +126,9 @@ fn rig_mode(yes: bool, change: impl Fn(&mut AxNode) + 'static, consent: Consent)
     }];
     let asked: Rc<RefCell<Vec<String>>> = Rc::default();
     let user: Rc<RefCell<Vec<UserEvent>>> = Rc::default();
+    let esc_at: Rc<Cell<Option<u32>>> = Rc::default();
+    let cut: Rc<Cell<bool>> = Rc::default();
+    backends.ax = Box::new(Interrupted(backends.ax, esc_at.clone(), user.clone(), cut.clone()));
     let drawn: Rc<RefCell<Vec<Stroke>>> = Rc::default();
     let ctrl: Rc<Cell<u32>> = Rc::default();
     let held = ctrl.clone();
@@ -121,6 +160,8 @@ fn rig_mode(yes: bool, change: impl Fn(&mut AxNode) + 'static, consent: Consent)
         window,
         drawn,
         ctrl,
+        esc_at,
+        cut,
     }
 }
 
@@ -234,18 +275,45 @@ fn some_things_never_run_even_with_a_yes() {
 }
 
 #[test]
+fn a_click_on_a_page_too_long_to_read_asks() {
+    let mut r = rig(false);
+    let page = node("document", "News", [0, 0, 1280, 700]);
+    r.fake.tree.borrow_mut()[0].children.push(page);
+    assert!(act(&mut r, &["click 600 600"]).unwrap().contains("ok:"));
+    // The controls stay the same, but now some are missing.
+    r.cut.set(true);
+    let out = act(&mut r, &["click 600 600"]).unwrap();
+    assert!(out.contains("the user said no"), "{out}");
+    assert!(act(&mut r, &["click 150 210"]).unwrap().contains("ok:"), "it is known");
+    assert_eq!(r.asked.borrow().len(), 1);
+}
+
+#[test]
 fn escape_twice_stops_for_good() {
     let mut r = rig(true);
-    for t in [1.0, 1.3] {
-        r.user.borrow_mut().push(UserEvent {
-            kind: UserEventKind::KeyDown { escape: true },
-            tag: 0,
-            t,
-        });
-    }
+    r.user.borrow_mut().extend(esc_twice());
     assert!(act(&mut r, &["click 150 110"]).unwrap_err().contains("Esc twice"));
     assert!(r.hand.look().is_err());
     assert!(r.fake.posted.borrow().is_empty());
+}
+
+#[test]
+fn escape_twice_during_a_read_stops_what_comes_after_it() {
+    for (line, reads) in [("press \"Bold\"", 3), ("press a", 2)] {
+        let mut stopped = 0;
+        for read in 0..6 {
+            let mut r = rig(true);
+            r.esc_at.set(Some(read));
+            let _ = act(&mut r, &[line]);
+            // Not reached: the line was done with fewer reads.
+            if r.esc_at.get().is_some() {
+                continue;
+            }
+            let done = r.fake.acted.borrow().len() + r.fake.posted.borrow().len();
+            stopped += usize::from(done == 0);
+        }
+        assert_eq!(stopped, reads, "{line}: every read before it acts");
+    }
 }
 
 #[test]
