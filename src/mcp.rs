@@ -568,13 +568,12 @@ fn sessions(s: &mut Session, args: &Value) -> Result<String, String> {
     let settings = config::load()?;
     let deed = crew::look_up(&order, &settings, true)?.ok_or("no such session in the user's project folders")?;
     if let Some((about, question)) = deed.question() {
-        if s.consent == Consent::DryRun {
-            return Ok(format!("DRY RUN: would ask: {question}"));
-        }
         // Always asked: a session can do more than use one app.
-        ask(s, &about, &question)?;
+        if s.consent != Consent::DryRun {
+            ask(s, &about, &question)?;
+        }
     }
-    deed.act(&settings)
+    deed.act(&settings, s.consent, &|| true)
 }
 
 fn answer(session: &mut Session, images: bool, method: &str, params: &Value) -> Result<Value, (i32, String)> {

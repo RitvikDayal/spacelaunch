@@ -104,7 +104,7 @@ fn main() {
         ["sessions"] => return println!("{}", crew::table(&crew::all())),
         ["sessions", order] => match crew::heard(order, &settings) {
             Some(order) => match crew::look_up(&order, &settings, false) {
-                Ok(Some(deed)) => deed.act(&settings),
+                Ok(Some(deed)) => deed.act(&settings, consent, &|| true),
                 Ok(None) => Err("No session is called that.".into()),
                 Err(e) => Err(e),
             },

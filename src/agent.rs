@@ -312,7 +312,11 @@ pub fn run(
 ) -> Result<String, String> {
     let mut acted = false;
     let answer = work(messages, images, chat, |what| {
-        acted |= matches!(what, Use::Lines(..) | Use::Tool("act", _));
+        acted |= match what {
+            Use::Lines(..) | Use::Tool("act", _) => true,
+            Use::Tool("sessions", args) => !matches!(args["do"].as_str(), Some("list" | "read")),
+            _ => false,
+        };
         tool(what)
     });
     // Asking for the same again could do it twice.

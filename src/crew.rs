@@ -16,6 +16,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::config::{self, Agent, Config, find_program};
+use crate::hand::Consent;
 use crate::platform::Family;
 
 /// What to do with a session.
@@ -100,6 +101,7 @@ const SOON: u64 = 10;
 const LONG_WORK: Duration = Duration::from_secs(60);
 const LISTED: usize = 12;
 
+const STOPPED: &str = "Stopped.";
 const OFF: &str = "Sessions are off. Set \"projects\" in the settings file to the folders they may work in.";
 
 fn re(s: &str) -> Regex {
@@ -275,8 +277,12 @@ impl Deed {
         })
     }
 
-    /// Do it. The answer is short enough to be read aloud.
-    pub fn act(self, settings: &Config) -> Result<String, String> {
+    /// Do it, or only say what it would be. The answer is short enough to be read aloud.
+    /// `wanted` turns false when the user stops it.
+    pub fn act(self, settings: &Config, consent: Consent, wanted: &dyn Fn() -> bool) -> Result<String, String> {
+        if let (Consent::DryRun, Some((_, question))) = (consent, self.question()) {
+            return Ok(format!("DRY RUN: would ask: {question}"));
+        }
         // The user may have thought about it for a while.
         let now = |w: Worker| {
             let list = match w.kept {
@@ -284,7 +290,12 @@ impl Deed {
                 _ => claude().ok_or("Claude Code did not answer. Try again.")?,
             };
             let same = list.into_iter().find(|n| n.id == w.id);
-            same.ok_or_else(|| format!("{} is gone.", w.name))
+            let same = same.ok_or_else(|| format!("{} is gone.", w.name))?;
+            match same.folder == w.folder {
+                _ if !wanted() => Err(STOPPED.into()),
+                true => Ok(same),
+                false => Err(format!("{} moved to another folder. Ask again.", w.name)),
+            }
         };
         match self {
             Deed::Say(words) => Ok(words),
@@ -294,7 +305,7 @@ impl Deed {
                 task,
                 terminal,
             } => start(settings, &who, &folder, &task, terminal),
-            Deed::Tell(w, words) => tell(settings, &now(w)?, &words),
+            Deed::Tell(w, words) => tell(settings, &now(w)?, &words, wanted),
             Deed::Open(w) => open(settings, &now(w)?),
             Deed::Stop(w) => stop(&now(w)?),
         }
@@ -541,12 +552,20 @@ fn find(workers: &[Worker], which: &str, loose: bool) -> Result<Option<Worker>, 
 
 /// Claude Code with these words, unseen.
 fn claude_command() -> Result<Command, String> {
-    let mut c = Command::new(find_program("claude").ok_or("Claude Code is not installed.")?);
+    // The settings can name one that is not on PATH.
+    let named = config::load().ok().and_then(|s| program(&s, "claude").ok());
+    let named = named.filter(|(_, stem, _)| stem == "claude").map(|(p, ..)| p);
+    let found = named.or_else(|| find_program("claude"));
+    Ok(claude_at(&found.ok_or("Claude Code is not installed.")?))
+}
+
+fn claude_at(program: &Path) -> Command {
+    let mut c = Command::new(program);
     crate::orb::without_window(&mut c);
     c.stdin(Stdio::null());
     // The project is the current folder, and cmd.exe would look there first.
     c.env("NoDefaultCurrentDirectoryInExePath", "1");
-    Ok(c)
+    c
 }
 
 /// What it printed, or what went wrong.
@@ -700,7 +719,11 @@ fn unseen(stem: &str, args: &[String], session: Option<&str>, words: &str) -> Op
         ]
         .concat(),
         // Its shared server would go on after a stop.
-        "opencode" => list(&["--standalone", "run", "--format", "json"]),
+        "opencode" => [
+            &list(&["--standalone", "run", "--format", "json"]),
+            &without_run(args)[..],
+        ]
+        .concat(),
         _ => return None,
     };
     match (stem, session) {
@@ -710,6 +733,13 @@ fn unseen(stem: &str, args: &[String], session: Option<&str>, words: &str) -> Op
     }
     out.push(words.into());
     Some(out)
+}
+
+/// OpenCode's options without the word that has it work outside its own window.
+fn without_run(args: &[String]) -> Vec<String> {
+    let run = args.iter().position(|a| a == "run");
+    let kept = args.iter().enumerate().filter(|(i, _)| Some(*i) != run);
+    kept.map(|(_, a)| a.clone()).collect()
 }
 
 /// The words for a command line: one line, and no option.
@@ -747,7 +777,11 @@ fn in_terminal(program: &Path, args: &[String], folder: &Path) -> Result<(), Str
 
 /// The words that open this AI's own app at a task.
 fn with_task(stem: &str, args: &[String], task: &str) -> Vec<String> {
-    let mut out = if stem == "opencode" { Vec::new() } else { args.to_vec() };
+    let mut out = if stem == "opencode" {
+        without_run(args)
+    } else {
+        args.to_vec()
+    };
     if !task.is_empty() {
         out.extend((stem == "opencode").then(|| "--prompt".into()));
         out.push(task.into());
@@ -773,7 +807,7 @@ fn start(settings: &Config, who: &str, folder: &Path, task: &str, terminal: bool
         begin(who, &name, folder, &found, &command, None)?;
         return Ok(format!("{who} is at it in {place}. I will tell you when it is done."));
     }
-    let mut c = claude_command()?;
+    let mut c = claude_at(&found);
     c.args(&args).args(["--bg", "--name", &name, task]).current_dir(folder);
     match ask_claude(c) {
         // It says so on either way out.
@@ -785,7 +819,7 @@ fn start(settings: &Config, who: &str, folder: &Path, task: &str, terminal: bool
     }
 }
 
-fn tell(settings: &Config, w: &Worker, said: &str) -> Result<String, String> {
+fn tell(settings: &Config, w: &Worker, said: &str, wanted: &dyn Fn() -> bool) -> Result<String, String> {
     if said.is_empty() {
         return Err("Tell it what?".into());
     }
@@ -817,6 +851,9 @@ fn tell(settings: &Config, w: &Worker, said: &str) -> Result<String, String> {
     let mut c = claude_command()?;
     c.args(["stop", &w.id]);
     let _ = ask_claude(c);
+    if !wanted() {
+        return Err(STOPPED.into());
+    }
     let mut c = claude_command()?;
     c.args(["--bg", "--resume", &w.session, said]).current_dir(&w.folder);
     ask_claude(c).map_err(|e| cut(&e, 300))?;
@@ -933,6 +970,10 @@ fn begin(
     let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
     c.args(["work", &id]).current_dir(&room);
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // It starts in another folder, where a relative path would lead elsewhere.
+    if let Some(p) = config::path().and_then(|p| std::path::absolute(p).ok()) {
+        c.env("SPACELAUNCH_CONFIG", p);
+    }
     config::on_its_own(&mut c);
     c.spawn().map(|_| ()).map_err(|e| format!("It did not start: {e}"))
 }
@@ -1005,20 +1046,19 @@ pub fn work(id: &str) -> Result<(), String> {
     let room = room(id)?;
     let lock = File::create(room.join("lock")).map_err(|e| e.to_string())?;
     lock.try_lock().map_err(|_| "it runs already")?;
-    let mut state = load(&room).ok_or("no such session")?;
-    let told = keep(&room, &state);
+    let state = load(&room).ok_or("no such session")?;
+    // It can be stopped before it began.
+    let told = match room.join("stop").exists() {
+        true => Ok(Told::default()),
+        false => keep(&room, &state),
+    };
     let stopped = room.join("stop").exists();
+    // With the talk's own name, which came while it worked.
+    let mut state = load(&room).unwrap_or(state);
     let (stand, note) = match told {
         _ if stopped => (Stand::Stopped, String::new()),
-        Ok(t) => {
-            if !t.session.is_empty() {
-                state["session"] = json!(t.session);
-            }
-            match t.wrong.is_empty() {
-                true => (Stand::Done, t.said),
-                false => (Stand::Failed, t.wrong),
-            }
-        }
+        Ok(t) if t.wrong.is_empty() => (Stand::Done, t.said),
+        Ok(t) => (Stand::Failed, t.wrong),
         Err(e) => (Stand::Failed, e),
     };
     (state["stand"], state["note"]) = (json!(stand.word()), json!(note));
@@ -1051,8 +1091,16 @@ fn keep(room: &Path, state: &Value) -> Result<Told, String> {
     });
     let stop = room.join("stop");
     let (mut told, mut last) = (Told::default(), String::new());
+    let mut over: Option<Instant> = None;
     while !stop.exists() {
-        match heard.recv_timeout(Duration::from_millis(500)) {
+        if over.is_none() && child.try_wait().is_ok_and(|e| e.is_some()) {
+            over = Some(Instant::now());
+        }
+        // Its last words are still heard, but a helper it left behind can talk on forever.
+        if over.is_some_and(|t| t.elapsed() > Duration::from_secs(1)) {
+            break;
+        }
+        match heard.recv_timeout(Duration::from_millis(if over.is_some() { 100 } else { 500 })) {
             Ok((true, line)) => {
                 let before = told.session.clone();
                 told.hear(&String::from_utf8_lossy(&line));
@@ -1067,8 +1115,8 @@ fn keep(room: &Path, state: &Value) -> Result<Told, String> {
                 last = String::from_utf8_lossy(&line).trim().into();
             }
             Ok(_) => {}
-            // A helper it left behind can hold the pipes open, and it can close them and go on.
-            Err(_) if child.try_wait().is_ok_and(|e| e.is_some()) => break,
+            Err(_) if over.is_some() => break,
+            // It can close its pipes and go on.
             Err(RecvTimeoutError::Disconnected) => std::thread::sleep(Duration::from_millis(100)),
             Err(RecvTimeoutError::Timeout) => {}
         }
@@ -1441,5 +1489,29 @@ mod tests {
             ["--prompt", "tidy up"]
         );
         assert!(room("../x").is_err() && room("").is_err());
+    }
+    #[test]
+    fn practice_starts_nothing_and_says_what_it_would() {
+        let (root, settings) = projects("dry");
+        let deed = Deed::Start {
+            who: "nobody".into(),
+            folder: root,
+            task: "add tests".into(),
+            terminal: false,
+        };
+        let said = deed.act(&settings, Consent::DryRun, &|| true).unwrap();
+        assert!(said.starts_with("DRY RUN") && said.contains("add tests"), "{said}");
+    }
+
+    #[test]
+    fn opencode_keeps_the_options_of_the_settings() {
+        let args = ["run", "--model", "a/run"].map(String::from);
+        let unseen = unseen("opencode", &args, None, "fix it").unwrap();
+        assert_eq!(unseen[..4], ["--standalone", "run", "--format", "json"]);
+        assert_eq!(unseen[4..], ["--model", "a/run", "fix it"]);
+        assert_eq!(
+            with_task("opencode", &args, "fix it"),
+            ["--model", "a/run", "--prompt", "fix it"]
+        );
     }
 }
