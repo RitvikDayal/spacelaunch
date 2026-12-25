@@ -1,7 +1,7 @@
 //! The settings window. A key can be saved, replaced and removed here, and
 //! never read back.
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -330,20 +330,32 @@ fn learned(dir: &Path) -> Vec<(String, usize)> {
     found
 }
 
+/// The folder itself, however it is spelled. None: it is not there, or not on this computer.
+fn real(folder: &str) -> Option<PathBuf> {
+    let network = |p: &Path| match p.components().next() {
+        Some(Component::Prefix(x)) => !matches!(x.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)),
+        _ => false,
+    };
+    let path = Path::new(folder);
+    // Looking for a computer that is not there would hold up the window.
+    let real = (path.is_absolute() && !network(path)).then(|| path.canonicalize().ok())??;
+    (real.is_dir() && !network(&real)).then_some(real)
+}
+
 /// Name one more folder for AI sessions, once.
 fn add_folder(to: &mut Vec<String>, new: &str) -> Result<(), String> {
-    let path = Path::new(new);
     if new.is_empty() {
         return Err("Which folder? Paste its full path.".into());
     }
-    if !path.is_absolute() || !path.is_dir() {
-        return Err(format!("There is no folder {new}. Its full path is needed."));
-    }
+    let path = real(new).ok_or_else(|| {
+        format!("There is no folder {new} on this computer. Its full path is needed, as in C:\\code.")
+    })?;
     // A whole disk or home would put everything on it in reach.
-    if path.parent().is_none() || std::env::home_dir().is_some_and(|h| h == path) {
+    let home = std::env::home_dir().and_then(|h| h.canonicalize().ok());
+    if path.parent().is_none() || home.is_some_and(|h| h.starts_with(&path)) {
         return Err(format!("{new} is too much. Name the folder your projects are in."));
     }
-    if !to.iter().any(|f| Path::new(f) == path) {
+    if !to.iter().any(|f| real(f).as_ref() == Some(&path)) {
         to.push(new.into());
     }
     Ok(())
@@ -476,12 +488,12 @@ impl Window {
     }
 
     /// Null takes the setting out.
-    fn set(&mut self, key: &str, value: Value) {
+    fn set(&mut self, key: &str, value: Value) -> bool {
         self.note = (SOFT, String::new());
         self.change(|v| match (value, v.as_object_mut()) {
             (Value::Null, Some(all)) => drop(all.remove(key)),
             (value, _) => v[key] = value,
-        });
+        })
     }
 
     fn pick(&mut self, ctx: &Context, i: usize) {
@@ -989,7 +1001,7 @@ impl Window {
     }
 
     fn sessions(&mut self, ui: &mut Ui) {
-        let what = "Start, follow and stop Claude Code, Codex and OpenCode from the orb, without another AI. They may only be started in the folders you name here, and one or two levels below them.";
+        let what = "Start, follow and stop Claude Code, Codex and OpenCode from the orb, without another AI. They may only be started in the folders you name here, and in folders inside them.";
         head(ui, "Sessions", what);
         let mut folders: Vec<String> = self.settings["projects"]
             .as_array()
@@ -999,8 +1011,7 @@ impl Window {
             .collect();
         let before = folders.len();
         folders.retain(|f| {
-            let gone = !Path::new(f).is_dir();
-            let r = line(ui, WIDE_LABEL, if gone { "Not found" } else { "Folder" }, |ui| {
+            let r = line(ui, WIDE_LABEL, "Folder", |ui| {
                 let remove = ui.button("Remove").clicked();
                 ui.label(f);
                 remove
@@ -1025,15 +1036,14 @@ impl Window {
         let mut wrong = None;
         for f in new {
             match add_folder(&mut folders, &f) {
-                Ok(()) => {
-                    changed = true;
-                    self.folder.clear();
-                }
+                Ok(()) => changed = true,
                 Err(e) => wrong = Some(e),
             }
         }
         if changed {
-            self.set(
+            // Written by hand, one of these keeps every setting from being saved.
+            folders.retain(|f| Path::new(f).is_absolute());
+            let saved = self.set(
                 "projects",
                 if folders.is_empty() {
                     Value::Null
@@ -1041,6 +1051,9 @@ impl Window {
                     json!(folders)
                 },
             );
+            if saved && wrong.is_none() {
+                self.folder.clear();
+            }
         }
         if let Some(e) = wrong {
             self.note = (BAD, e);
@@ -1153,14 +1166,25 @@ mod tests {
         add_folder(&mut all, dir.to_str().unwrap()).unwrap();
         assert_eq!(all.len(), 1, "named twice, there once");
         let home = std::env::home_dir().unwrap();
-        for bad in [
-            "",
-            "projects",
-            home.to_str().unwrap(),
-            if cfg!(windows) { "C:\\" } else { "/" },
-        ] {
+        let above = home.parent().unwrap().to_str().unwrap().to_string();
+        let home = home.to_str().unwrap();
+        let mut bad: Vec<String> = ["", "projects", home, &above].map(String::from).into();
+        bad.extend(["/.", "/../", "/.."].map(|end| format!("{home}{end}")));
+        if cfg!(windows) {
+            bad.extend([home.to_lowercase(), format!("{home}."), format!(r"\\?\{home}")]);
+            bad.push(format!(r"\\localhost\{}", home.replace(':', "$")));
+            // It would take 20 seconds to find out that nobody is there.
+            bad.push(r"\\192.0.2.1\share\code".into());
+        }
+        let asked = std::time::Instant::now();
+        for bad in bad
+            .iter()
+            .map(String::as_str)
+            .chain([if cfg!(windows) { "C:\\" } else { "/" }])
+        {
             assert!(add_folder(&mut all, bad).is_err(), "{bad:?}");
         }
+        assert!(asked.elapsed().as_secs() < 5, "looked for another computer");
         assert!(add_folder(&mut all, dir.join("not there").to_str().unwrap()).is_err());
         assert_eq!(all.len(), 1);
     }
