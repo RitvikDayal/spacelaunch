@@ -315,10 +315,11 @@ pub fn look_up(order: &Order, settings: &Config, by_ai: bool) -> Result<Option<D
         terminal,
     } = order
     {
+        let folder = folder(roots, at)?;
         program(settings, who)?;
         return Ok(Some(Deed::Start {
             who: who.clone(),
-            folder: folder(roots, at)?,
+            folder,
             task: words(task)?,
             terminal: *terminal,
         }));
@@ -722,7 +723,28 @@ fn program(settings: &Config, who: &str) -> Result<(PathBuf, String, Vec<String>
     Ok((found, stem, args.to_vec()))
 }
 
+/// Run a program in the console window this process got for it. Without this step it
+/// would write to our own output, and that is where an AI app listens to us.
+#[cfg(windows)]
+pub fn in_window(mut run: impl Iterator<Item = std::ffi::OsString>) -> Result<(), String> {
+    let console = |name| {
+        let file = fs::OpenOptions::new().read(true).write(true).open(name);
+        file.map(Stdio::from).map_err(|e| format!("No console: {e}"))
+    };
+    let mut c = Command::new(run.next().ok_or("no program")?);
+    c.args(run)
+        .stdin(console("CONIN$")?)
+        .stdout(console("CONOUT$")?)
+        .stderr(console("CONOUT$")?);
+    c.status().map(|_| ()).map_err(|e| e.to_string())
+}
+
 fn in_terminal(program: &Path, args: &[String], folder: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+    #[cfg(windows)]
+    c.arg("in-window").arg(program);
+    #[cfg(not(windows))]
     let mut c = Command::new(program);
     c.args(args).current_dir(folder);
     c.env("NoDefaultCurrentDirectoryInExePath", "1");

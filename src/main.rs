@@ -42,6 +42,10 @@ fn main() {
     if std::env::args().skip(1).eq(["settings"]) {
         return or_fail(window::run());
     }
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|a| a == "in-window") {
+        return or_fail(crew::in_window(std::env::args_os().skip(2)));
+    }
     let settings = or_fail(config::load());
     risk::always_ask(&settings.always_ask);
     let mut args: Vec<String> = std::env::args().skip(1).collect();
