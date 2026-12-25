@@ -1,7 +1,7 @@
 //! The settings window. A key can be saved, replaced and removed here, and
 //! never read back.
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -44,15 +44,17 @@ enum Page {
     Orb,
     Permissions,
     Memory,
+    Sessions,
     About,
 }
-const PAGES: [(Page, &str, Key); 6] = [
+const PAGES: [(Page, &str, Key); 7] = [
     (Page::Ais, "AIs", Key::Num1),
     (Page::Voice, "Voice", Key::Num2),
     (Page::Orb, "Orb", Key::Num3),
     (Page::Permissions, "Permissions", Key::Num4),
     (Page::Memory, "Memory", Key::Num5),
-    (Page::About, "About", Key::Num6),
+    (Page::Sessions, "Sessions", Key::Num6),
+    (Page::About, "About", Key::Num7),
 ];
 
 #[derive(Clone, Copy)]
@@ -173,6 +175,8 @@ type Models = (usize, Result<Vec<String>, String>);
 
 struct Window {
     liquid: Liquid,
+    /// Another program wrote them, so they do not count until the user says so.
+    unseen: bool,
     mood: Mood,
     page: Page,
     picked: usize,
@@ -190,6 +194,8 @@ struct Window {
     never: String,
     hotkey: String,
     instructions: String,
+    /// A project folder that is being typed.
+    folder: String,
     mics: Vec<String>,
     tx: Sender<Models>,
     rx: Receiver<Models>,
@@ -331,6 +337,37 @@ fn learned(dir: &Path) -> Vec<(String, usize)> {
     found
 }
 
+/// The folder itself, however it is spelled. None: it is not there, or not on this computer.
+fn real(folder: &str) -> Option<PathBuf> {
+    let network = |p: &Path| match p.components().next() {
+        Some(Component::Prefix(x)) => !matches!(x.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)),
+        _ => false,
+    };
+    let path = Path::new(folder);
+    // Looking for a computer that is not there would hold up the window.
+    let real = (path.is_absolute() && !network(path)).then(|| path.canonicalize().ok())??;
+    (real.is_dir() && !network(&real)).then_some(real)
+}
+
+/// Name one more folder for AI sessions, once.
+fn add_folder(to: &mut Vec<String>, new: &str) -> Result<(), String> {
+    if new.is_empty() {
+        return Err("Which folder? Paste its full path.".into());
+    }
+    let path = real(new).ok_or_else(|| {
+        format!("There is no folder {new} on this computer. Its full path is needed, as in C:\\code.")
+    })?;
+    // A whole disk or home would put everything on it in reach.
+    let home = std::env::home_dir().and_then(|h| h.canonicalize().ok());
+    if path.parent().is_none() || home.is_some_and(|h| h.starts_with(&path)) {
+        return Err(format!("{new} is too much. Name the folder your projects are in."));
+    }
+    if !to.iter().any(|f| real(f).as_ref() == Some(&path)) {
+        to.push(new.into());
+    }
+    Ok(())
+}
+
 impl Window {
     fn new(cc: &eframe::CreationContext) -> Result<Window, String> {
         style(&cc.egui_ctx);
@@ -338,6 +375,7 @@ impl Window {
         let (tx, rx) = channel();
         let mut w = Window {
             liquid: Liquid::new(cc.gl.as_ref().ok_or("no OpenGL")?)?,
+            unseen: config::is_changed_by_others(),
             mood: Mood::default(),
             page: Page::Ais,
             picked: 0,
@@ -351,6 +389,7 @@ impl Window {
             never: list(&settings["never_apps"]),
             hotkey: settings["hotkey"].as_str().unwrap_or("Ctrl+Space").into(),
             instructions: settings["instructions"].as_str().unwrap_or_default().into(),
+            folder: String::new(),
             mics: orb::microphones(),
             settings,
             tx,
@@ -447,6 +486,7 @@ impl Window {
         match config::change(edit).and_then(|()| config::raw()) {
             Ok(v) => {
                 self.settings = v;
+                self.unseen = config::is_changed_by_others();
                 true
             }
             Err(e) => {
@@ -457,12 +497,12 @@ impl Window {
     }
 
     /// Null takes the setting out.
-    fn set(&mut self, key: &str, value: Value) {
+    fn set(&mut self, key: &str, value: Value) -> bool {
         self.note = (SOFT, String::new());
         self.change(|v| match (value, v.as_object_mut()) {
             (Value::Null, Some(all)) => drop(all.remove(key)),
             (value, _) => v[key] = value,
-        });
+        })
     }
 
     fn pick(&mut self, ctx: &Context, i: usize) {
@@ -969,6 +1009,83 @@ impl Window {
         }
     }
 
+    fn sessions(&mut self, ui: &mut Ui) {
+        let what = "Start, follow and stop Claude Code, Codex and OpenCode from the orb, without another AI. They may only be started in the folders you name here, and in folders inside them.";
+        head(ui, "Sessions", what);
+        let mut folders: Vec<String> = self.settings["projects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|f| Some(f.as_str()?.to_string()))
+            .collect();
+        let before = folders.len();
+        folders.retain(|f| {
+            let r = line(ui, WIDE_LABEL, "Folder", |ui| {
+                let remove = ui.button("Remove").clicked();
+                ui.label(f);
+                remove
+            });
+            !r
+        });
+        let mut changed = folders.len() != before;
+        let r = line(ui, WIDE_LABEL, "Add a folder", |ui| {
+            let r = ui.add(field(&mut self.folder).hint_text(faint("paste its path, or drop it here")));
+            r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) || ui.button("Add").clicked()
+        });
+        let mut new: Vec<String> = Vec::new();
+        if r {
+            new.push(self.folder.trim().trim_matches('"').into());
+        }
+        let dropped = ui.input(|i| i.raw.dropped_files.clone());
+        new.extend(
+            dropped
+                .into_iter()
+                .filter_map(|f| Some(f.path?.to_string_lossy().into())),
+        );
+        let mut wrong = None;
+        for f in new {
+            match add_folder(&mut folders, &f) {
+                Ok(()) => changed = true,
+                Err(e) => wrong = Some(e),
+            }
+        }
+        if changed {
+            // Written by hand, one of these keeps every setting from being saved.
+            folders.retain(|f| Path::new(f).is_absolute());
+            let saved = self.set(
+                "projects",
+                if folders.is_empty() {
+                    Value::Null
+                } else {
+                    json!(folders)
+                },
+            );
+            if saved && wrong.is_none() {
+                self.folder.clear();
+            }
+        }
+        if let Some(e) = wrong {
+            self.note = (BAD, e);
+        }
+        ui.add_space(12.0);
+        if folders.is_empty() {
+            return soft(ui, "Off, until there is a folder here.");
+        }
+        soft(ui, "Then say to the orb, or type:");
+        for say in [
+            "What's running?",
+            "Start claude in money manager to fix the login test",
+            "Tell the money manager session to add a test",
+            "What did the money manager session say?",
+        ] {
+            ui.label(say);
+        }
+        soft(
+            ui,
+            "The orb tells you when one is done or needs you. Each uses the plan or key of its own app.",
+        );
+    }
+
     fn about(&mut self, ui: &mut Ui) {
         let title = format!("SpaceLaunch {}", env!("CARGO_PKG_VERSION"));
         let what = "Lets the AI you already use see and use your apps. Free and open source (MIT).";
@@ -976,6 +1093,26 @@ impl Window {
         ui.hyperlink_to("Source, help and updates", "https://github.com/RitvikDayal/spacelaunch");
         if let Some(p) = config::path() {
             soft(ui, &format!("Settings file: {}", p.display()));
+        }
+    }
+
+    /// Nothing else can be done here until the user has looked.
+    fn look_first(&mut self, ui: &mut Ui) {
+        let why = "Another program changed the settings file, so SpaceLaunch waits for you. If you edited it yourself, all is well. If not, an AI may have tried to give itself more rights.";
+        head(ui, "Are these your settings?", why);
+        ui.label(config::in_words(&self.settings));
+        ui.add_space(12.0);
+        if ui.button("Use these settings").clicked() {
+            match config::accept(&self.settings) {
+                Ok(()) => (self.unseen, self.note) = (false, (GOOD, "They count again.".into())),
+                Err(e) => self.note = (BAD, e),
+            }
+        }
+        if let Some(p) = config::path() {
+            soft(
+                ui,
+                &format!("To change them first, edit {} and open this window again.", p.display()),
+            );
         }
     }
 
@@ -1024,11 +1161,13 @@ impl eframe::App for Window {
         CentralPanel::default().frame(main).show(ctx, |ui| {
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 match self.page {
+                    _ if self.unseen => self.look_first(ui),
                     Page::Ais => return self.ais(ui),
                     Page::Voice => self.voice(ui),
                     Page::Orb => self.orb(ui),
                     Page::Permissions => self.permissions(ui),
                     Page::Memory => self.memory(ui),
+                    Page::Sessions => self.sessions(ui),
                     Page::About => self.about(ui),
                 }
                 ui.label(RichText::new(&self.note.1).color(self.note.0));
@@ -1048,5 +1187,35 @@ mod tests {
     fn lists_are_read_and_written_the_same() {
         assert_eq!(words(" pay , ,send"), ["pay", "send"]);
         assert_eq!(list(&json!(words("pay, send"))), "pay, send");
+    }
+    #[test]
+    fn a_session_folder_is_there_and_not_everything() {
+        let dir = std::env::temp_dir();
+        let mut all = Vec::new();
+        add_folder(&mut all, dir.to_str().unwrap()).unwrap();
+        add_folder(&mut all, dir.to_str().unwrap()).unwrap();
+        assert_eq!(all.len(), 1, "named twice, there once");
+        let home = std::env::home_dir().unwrap();
+        let above = home.parent().unwrap().to_str().unwrap().to_string();
+        let home = home.to_str().unwrap();
+        let mut bad: Vec<String> = ["", "projects", home, &above].map(String::from).into();
+        bad.extend(["/.", "/../", "/.."].map(|end| format!("{home}{end}")));
+        if cfg!(windows) {
+            bad.extend([home.to_lowercase(), format!("{home}."), format!(r"\\?\{home}")]);
+            bad.push(format!(r"\\localhost\{}", home.replace(':', "$")));
+            // It would take 20 seconds to find out that nobody is there.
+            bad.push(r"\\192.0.2.1\share\code".into());
+        }
+        let asked = std::time::Instant::now();
+        for bad in bad
+            .iter()
+            .map(String::as_str)
+            .chain([if cfg!(windows) { "C:\\" } else { "/" }])
+        {
+            assert!(add_folder(&mut all, bad).is_err(), "{bad:?}");
+        }
+        assert!(asked.elapsed().as_secs() < 5, "looked for another computer");
+        assert!(add_folder(&mut all, dir.join("not there").to_str().unwrap()).is_err());
+        assert_eq!(all.len(), 1);
     }
 }

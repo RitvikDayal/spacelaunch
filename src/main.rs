@@ -64,7 +64,9 @@ fn main() {
     }
     // SpaceLaunch.app was opened: macOS itself starts it, and an AI app never does that.
     let is_app = cfg!(target_os = "macos") && std::env::args().len() == 1 && parent() == Some(1);
-    if is_app && config::load().is_err() {
+    // An orb that does not start would leave nobody to say why.
+    let is_orb = std::env::args().skip(1).eq(["orb"]);
+    if (is_app || is_orb) && config::load().is_err() {
         return or_fail(window::run());
     }
     let settings = or_fail(config::load());
@@ -108,12 +110,13 @@ fn main() {
         ["sessions"] if settings.projects.is_empty() => or_fail(Err(crew::OFF.into())),
         ["sessions"] => return println!("{}", crew::table(&crew::all())),
         ["sessions", order] => match crew::heard(order, &settings) {
+            Some(crew::Order::After(..) | crew::Order::Forget) => Err("only the orb can wait for a session. Tell it there".into()),
             Some(order) => match crew::look_up(&order, &settings, false) {
                 Ok(Some(deed)) => deed.act(&settings, consent, &|| true),
                 Ok(None) => Err("No session is called that.".into()),
                 Err(e) => Err(e),
             },
-            None => Err("not an order I know. Try \"what's running\", \"start claude in PROJECT to TASK\", \"tell the NAME session to TASK\", or open, stop or read the NAME session. The folders are \"projects\" in the settings".into()),
+            None => Err("not an order I know. Try \"what's running\", \"start claude in PROJECT to TASK\", \"tell the NAME session to TASK\", or open, stop or read the NAME session. The folders are on the page Sessions of the settings".into()),
         },
         // Keeps one session of an AI that has no list of its own.
         ["work", id] => return or_fail(crew::work(id)),

@@ -1279,7 +1279,14 @@ impl Orb {
         (self.goal, self.ring) = (None, None);
         self.early = Early::default();
         self.next.clear();
-        self.show(State::Stopped, "Nothing else will happen.");
+        self.show(
+            State::Stopped,
+            match crew::waiting() {
+                0 => "Nothing else will happen.",
+                // It is about other sessions, and can have been lined up hours ago.
+                _ => "Stopped. What waits for a session stays; say \u{201c}forget what waits\u{201d} to drop it.",
+            },
+        );
     }
 
     fn answer(&mut self, yes: bool) {

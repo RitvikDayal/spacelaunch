@@ -8,8 +8,8 @@ use std::fs::{self, File, TryLockError};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::LazyLock;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
@@ -20,7 +20,7 @@ use crate::hand::Consent;
 use crate::platform::Family;
 
 /// What to do with a session.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Order {
     List,
     Start {
@@ -37,6 +37,10 @@ pub enum Order {
     Read(String),
     Open(String),
     Stop(String),
+    /// The second once the session named first is done.
+    After(String, Box<Order>),
+    /// Drop all that waits for a session.
+    Forget,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,6 +62,10 @@ impl Stand {
         (Stand::Idle, "waiting for work"),
         (Stand::Stopped, "stopped"),
     ];
+
+    fn goes_on(self) -> bool {
+        matches!(self, Stand::Working | Stand::NeedsYou)
+    }
 
     fn word(self) -> &'static str {
         Stand::ALL.iter().find(|(s, _)| *s == self).map_or("", |(_, w)| w)
@@ -102,7 +110,7 @@ const LONG_WORK: Duration = Duration::from_secs(60);
 const LISTED: usize = 12;
 
 const STOPPED: &str = "Stopped.";
-pub const OFF: &str = "Sessions are off. Set \"projects\" in the settings file to the folders they may work in.";
+pub const OFF: &str = "Sessions are off. Name the folders they may work in on the page Sessions of the settings.";
 
 fn re(s: &str) -> Regex {
     Regex::new(&format!("(?is){s}")).unwrap()
@@ -129,6 +137,26 @@ static READ: LazyLock<Regex> = LazyLock::new(|| {
 });
 static OPEN: LazyLock<Regex> =
     LazyLock::new(|| re(r"^(?:open|show me|show|go to|take me to)(?: the| my)? (.+?) session$"));
+static AFTER: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"^(?:when|once|after|as soon as)(?: the| my)? (.+?) session (?:is |has |gets )?(?:done|finished|finishes|ready|over)",
+        r"\s*[,:.]?\s+(?:then )?(\S.*)$"
+    ))
+});
+/// The same with the order first.
+static AT_LAST: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"^(\S.*?)\s*,?\s+(?:when|once|after|as soon as)(?: the| my)? (\S+(?: \S+){0,5}?) session ",
+        r"(?:is |has |gets )?(?:done|finished|finishes|ready|over)$"
+    ))
+});
+/// Its first half, while the rest is still to be said.
+static WHEN: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"^(?:when|once|after|as soon as)\b.* session (?:is |has |gets )?(?:done|finished|finishes|ready|over)$")
+});
+static IT: LazyLock<Regex> = LazyLock::new(|| re(r"^(tell|read(?: me)?|open|stop) it\b"));
+static FORGET: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^(?:forget|cancel|drop) what(?: waits|(?:'s| is|\u{2019}s) waiting)$"));
 static STOP: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:stop|end|cancel|quit)(?: the| my)? (.+?) session$"));
 
 /// The order in what the user said; None when it is about something else.
@@ -144,6 +172,18 @@ pub fn heard(said: &str, settings: &Config) -> Option<Order> {
     };
     if LIST.is_match(said) {
         return Some(Order::List);
+    }
+    if FORGET.is_match(said) {
+        return Some(Order::Forget);
+    }
+    if let Some(c) = AFTER.captures(said) {
+        let then = IT.replace(&c[2], |v: &regex::Captures| format!("{} the {} session", &v[1], &c[1]));
+        return Some(Order::After(c[1].into(), Box::new(heard(&then, settings)?)));
+    }
+    if let Some(c) = AT_LAST.captures(said)
+        && let Some(order) = heard(&c[1], settings)
+    {
+        return Some(Order::After(c[2].into(), Box::new(order)));
     }
     if let Some(c) = START.captures(said) {
         let who = c[2].to_lowercase();
@@ -181,7 +221,7 @@ pub fn heard(said: &str, settings: &Config) -> Option<Order> {
 pub fn may_begin(said: &str) -> bool {
     let said = crate::instant::plain(said);
     let Ok(settings) = config::load() else { return false };
-    heard(&said, &settings).is_some()
+    heard(&said, &settings).is_some() || !settings.projects.is_empty() && WHEN.is_match(&said)
 }
 
 /// Tell what the sessions have to say, as long as somebody listens.
@@ -190,12 +230,22 @@ pub fn watch(mut tell: impl FnMut(String) -> bool) {
     let mut last: Option<(Vec<Mark>, Instant)> = None;
     loop {
         // Off costs nothing, and turning it on needs no restart.
-        if config::load().is_ok_and(|c| !c.projects.is_empty()) {
+        let on = config::load().map(|c| !c.projects.is_empty());
+        if on == Ok(false)
+            && let Ok(mut later) = LATER.lock()
+        {
+            later.clear();
+        }
+        if on == Ok(true) {
             let marks = marks();
             if last.as_ref().is_none_or(|(old, at)| is_due(old, &marks, at.elapsed())) {
                 // Without an answer from Claude Code its sessions would all look new next time.
-                let mut news = claude().map(|c| theirs.news(&c)).unwrap_or_default();
-                news.extend(own.news(&ours()));
+                let (listed, own_now) = (claude(), ours());
+                let mut news = listed.as_ref().map(|c| theirs.news(c)).unwrap_or_default();
+                news.extend(own.news(&own_now));
+                let knows_all = listed.is_some();
+                let workers: Vec<_> = listed.into_iter().flatten().chain(own_now).collect();
+                news.extend(do_later(&workers, knows_all));
                 if !news.into_iter().all(&mut tell) {
                     return;
                 }
@@ -247,9 +297,93 @@ pub enum Deed {
     Tell(Worker, String),
     Open(Worker),
     Stop(Worker),
+    /// The order, because "read it" is to read what is said by then.
+    After(Worker, Order, Box<Deed>),
+    Forget,
+}
+
+/// What waits for a session, as long as this program runs.
+static LATER: Mutex<Vec<(Worker, Order, Deed)>> = Mutex::new(Vec::new());
+
+/// How it stands now. None: it is gone. One that went on can be listed twice.
+fn stands(w: &Worker, workers: &[Worker]) -> Option<Stand> {
+    let same = workers.iter().filter(|n| n.session_or_id() == w.session_or_id());
+    same.map(|n| n.stand).min_by_key(|s| match s {
+        s if s.goes_on() => 0,
+        Stand::Done | Stand::Idle => 1,
+        _ => 2,
+    })
+}
+
+/// Do what waited for sessions that are over now. `workers`: all there are,
+/// or without those of Claude Code when it did not answer (`all` is false).
+fn do_later(workers: &[Worker], all: bool) -> Vec<String> {
+    let mut due = Vec::new();
+    if let Ok(mut later) = LATER.lock() {
+        for (w, order, deed) in std::mem::take(&mut *later) {
+            let stand = stands(&w, workers);
+            if stand.is_some_and(Stand::goes_on) || stand.is_none() && !all && w.kept != Kept::Ours {
+                later.push((w, order, deed));
+            } else {
+                due.push((w, order, deed, matches!(stand, Some(Stand::Done | Stand::Idle))));
+            }
+        }
+    }
+    // An answer is gone once the session is told something new.
+    due.sort_by_key(|(_, _, d, _)| !matches!(d, Deed::Say(_)));
+    let (mut said, mut told) = (Vec::new(), Vec::new());
+    for (w, order, deed, well) in due {
+        if !well {
+            said.push(format!(
+                "{} did not finish, so this was left out: {}",
+                w.name,
+                deed.brief()
+            ));
+            continue;
+        }
+        // One thing at a time: it waits until that session is done as well.
+        if let Deed::Tell(to, _) | Deed::Stop(to) | Deed::Open(to) = &deed {
+            let busy = stands(to, workers).is_some_and(Stand::goes_on) && !matches!(deed, Deed::Open(_));
+            if busy || told.contains(&to.session_or_id()) {
+                if let Ok(mut later) = LATER.lock() {
+                    later.push((to.clone(), order, deed));
+                }
+                continue;
+            }
+            told.push(to.session_or_id());
+        }
+        let done = config::load().and_then(|s| {
+            // Read what it says by now, and start only where that is still allowed.
+            let deed = match deed {
+                Deed::Say(_) | Deed::Start { .. } => look_up(&order, &s, false)?.ok_or("that session is gone")?,
+                d => d,
+            };
+            deed.act(&s, s.mode, &|| true)
+        });
+        said.push(done.unwrap_or_else(|e| format!("{} is done, but what should follow failed: {e}", w.name)));
+    }
+    said
+}
+
+/// How many steps wait for a session.
+pub fn waiting() -> usize {
+    LATER.lock().map_or(0, |l| l.len())
 }
 
 impl Deed {
+    /// A few words on it.
+    fn brief(&self) -> String {
+        match self {
+            Deed::Say(_) => "read an answer".into(),
+            Deed::Start { who, folder, .. } => format!("start {who} in {}", last_part(folder)),
+            Deed::Tell(w, words) => format!("tell {}: {}", w.name, cut(words, 60)),
+            Deed::Open(w) => format!("open {}", w.name),
+            Deed::Stop(w) => format!("stop {}", w.name),
+            Deed::After(w, _, then) => format!("after {}, {}", w.name, then.brief()),
+            Deed::Forget => "forget what waits".into(),
+        }
+    }
+
     /// What it is about in short, and the whole of it as a question. None: it changes nothing.
     pub fn question(&self) -> Option<(String, String)> {
         let of = |w: &Worker| format!("{} session {:?} in {}", w.who, w.name, w.folder.display());
@@ -274,6 +408,11 @@ impl Deed {
             ),
             Deed::Open(w) => (format!("open {}", w.id), format!("Open the {} in a terminal?", of(w))),
             Deed::Stop(w) => (format!("stop {}", w.id), format!("Stop the {}?", of(w))),
+            Deed::After(w, _, then) => (
+                format!("after {}: {}", w.id, then.brief()),
+                format!("When the {} is done: {}?", of(w), then.brief()),
+            ),
+            Deed::Forget => (self.brief(), "Forget all that waits for a session?".into()),
         })
     }
 
@@ -289,7 +428,10 @@ impl Deed {
                 Kept::Ours => ours(),
                 _ => claude().ok_or("Claude Code did not answer. Try again.")?,
             };
-            let same = list.into_iter().find(|n| n.id == w.id);
+            // It can have another id once it went on.
+            let same = list.iter().find(|n| n.id == w.id);
+            let same = same.or_else(|| list.iter().find(|n| n.session_or_id() == w.session_or_id()));
+            let same = same.cloned();
             let same = same.ok_or_else(|| format!("{} is gone.", w.name))?;
             match same.folder == w.folder {
                 _ if !wanted() => Err(STOPPED.into()),
@@ -308,6 +450,23 @@ impl Deed {
             Deed::Tell(w, words) => tell(settings, &now(w)?, &words, wanted),
             Deed::Open(w) => open(settings, &now(w)?),
             Deed::Stop(w) => stop(&now(w)?),
+            Deed::After(w, order, then) => {
+                let w = now(w)?;
+                if !w.stand.goes_on() {
+                    return Err(format!("{} is not working now. Ask without the \"when\".", w.name));
+                }
+                let said = format!(
+                    "When {} is done: {}. SpaceLaunch has to stay open.",
+                    w.name,
+                    then.brief()
+                );
+                LATER.lock().map_err(|e| e.to_string())?.push((w, order, *then));
+                Ok(said)
+            }
+            Deed::Forget => {
+                let n = std::mem::take(&mut *LATER.lock().map_err(|e| e.to_string())?).len();
+                Ok(if n == 0 { "Nothing waits." } else { "Forgotten." }.into())
+            }
         }
     }
 }
@@ -344,7 +503,26 @@ pub fn look_up(order: &Order, settings: &Config, by_ai: bool) -> Result<Option<D
             workers.truncate(LISTED);
             Some(Deed::Say(table(&workers)))
         }
-        Order::List | Order::Start { .. } => Some(Deed::Say(sum_up(&workers))),
+        Order::List | Order::Start { .. } => {
+            let later = LATER.lock().map_err(|e| e.to_string())?;
+            let waits = later
+                .iter()
+                .map(|(w, _, d)| format!("\nAfter {}: {}.", w.name, d.brief()));
+            Some(Deed::Say(sum_up(&workers) + &waits.collect::<String>()))
+        }
+        Order::After(which, then) => match (one(which, false)?, look_up(then, settings, by_ai)?) {
+            (Some(w), Some(deed)) => {
+                let then = match &**then {
+                    // By then another one can have that name.
+                    Order::Read(name) => one(name, true)?.map(|w| Order::Read(w.session_or_id())),
+                    _ => None,
+                }
+                .unwrap_or((**then).clone());
+                Some(Deed::After(w, then, Box::new(deed)))
+            }
+            _ => None,
+        },
+        Order::Forget => Some(Deed::Forget),
         Order::Tell { which, words: said } => match one(which, false)? {
             Some(w) => Some(Deed::Tell(w, words(said)?)),
             None => None,
@@ -516,7 +694,10 @@ fn folders_in(p: &Path) -> Vec<PathBuf> {
 
 /// The session with this id, name, folder or task; `loose`: or with a name like it.
 fn find(workers: &[Worker], which: &str, loose: bool) -> Result<Option<Worker>, String> {
-    if let Some(w) = workers.iter().find(|w| w.id == which.trim()) {
+    if let Some(w) = workers
+        .iter()
+        .find(|w| w.id == which.trim() || w.session_or_id() == which.trim())
+    {
         return Ok(Some(w.clone()));
     }
     let name = bare(which);
@@ -1288,6 +1469,38 @@ mod tests {
                 words: "add a test".into()
             })
         );
+        let run_tests = Order::Tell {
+            which: "money manager".into(),
+            words: "run the tests".into(),
+        };
+        let after = |then: Order| Some(Order::After("money manager".into(), Box::new(then)));
+        for said in [
+            "When the money manager session is done, tell it to run the tests.",
+            "When the money manager session is done. Tell it to run the tests.",
+            "once the money manager session finishes tell the money manager session to run the tests",
+        ] {
+            assert_eq!(heard(said), after(run_tests.clone()), "{said}");
+        }
+        assert_eq!(
+            heard("after the money manager session is done start claude in web to tidy up"),
+            after(start("claude", "web", "tidy up", false).unwrap())
+        );
+        assert_eq!(
+            heard("as soon as my money manager session is finished, read it"),
+            after(Order::Read("money manager".into()))
+        );
+        assert_eq!(
+            heard("tell the money manager session to run the tests when the money manager session is done"),
+            after(run_tests)
+        );
+        assert_eq!(heard("forget what waits"), Some(Order::Forget));
+        assert!(WHEN.is_match("when the web session is done"), "it is not over");
+        assert_eq!(heard("when the web session is done"), None, "it is still being said");
+        assert_eq!(
+            heard("when the web session is done, open Chrome"),
+            None,
+            "no order for a session"
+        );
         let near = "start claude in money to fix it";
         assert!(heard(near).is_some(), "it says which one there is");
         let start_near = look_up(&heard(near).unwrap(), &settings, false);
@@ -1338,6 +1551,62 @@ mod tests {
         let out = root.join("apps").join("..").join("..");
         assert!(folder(out.to_str().unwrap()).is_err(), "out by ..");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn what_waits_runs_once_the_session_is_over() {
+        let wait = |name: &str| {
+            let (w, order) = (worker(name, Stand::Working, Kept::Ours), Order::Forget);
+            LATER.lock().unwrap().push((w, order, Deed::Forget));
+        };
+        for name in ["good", "bad", "gone", "asks"] {
+            wait(name);
+        }
+        let now = |name, stand| worker(name, stand, Kept::Ours);
+        let first = [
+            now("good", Stand::Working),
+            now("bad", Stand::Working),
+            now("gone", Stand::Idle),
+            now("asks", Stand::NeedsYou),
+        ];
+        // Only one of them is over, and what waited for it drops the rest.
+        assert_eq!(do_later(&first, true), ["Forgotten."]);
+        assert_eq!(waiting(), 0);
+        for name in ["good", "bad", "gone"] {
+            wait(name);
+        }
+        let out = do_later(&[now("good", Stand::Working), now("bad", Stand::Failed)], true);
+        assert_eq!(out.len(), 2, "{out:?}");
+        assert!(
+            out[0].starts_with("bad did not finish") && out[1].starts_with("gone did not"),
+            "{out:?}"
+        );
+        assert_eq!(waiting(), 1, "the good one goes on");
+        LATER.lock().unwrap().clear();
+
+        // Without an answer from Claude Code, its sessions are not gone.
+        let theirs = worker("theirs", Stand::Working, Kept::Claude);
+        LATER.lock().unwrap().push((theirs, Order::Forget, Deed::Forget));
+        assert!(do_later(&[], false).is_empty());
+        assert_eq!(waiting(), 1);
+        LATER.lock().unwrap().clear();
+
+        let twice = [now("x", Stand::Stopped), now("x", Stand::Done)];
+        assert_eq!(
+            stands(&twice[0], &twice),
+            Some(Stand::Done),
+            "listed twice once it went on"
+        );
+
+        // What is for a session that works now waits for that one.
+        let tell = Deed::Tell(now("b", Stand::Done), "go".into());
+        LATER
+            .lock()
+            .unwrap()
+            .push((now("a", Stand::Working), Order::Forget, tell));
+        assert!(do_later(&[now("a", Stand::Done), now("b", Stand::Working)], true).is_empty());
+        assert_eq!(LATER.lock().unwrap()[0].0.name, "b");
+        LATER.lock().unwrap().clear();
     }
 
     #[test]
