@@ -3,6 +3,10 @@
 
 mod brain;
 mod desk;
+pub use desk::escape_down;
+
+/// Set for the AI behind the orb: Esc twice ends that one as a whole.
+pub const BY_ORB: &str = "SPACELAUNCH_BY_ORB";
 mod guide;
 pub mod paint;
 mod speaker;
@@ -1592,7 +1596,8 @@ impl Orb {
                 // A mouse button that is still down starts nothing any more.
                 self.press.is_used();
             }
-            if twice && (self.working() || self.talk.on || self.talk.reading || !self.questions.is_empty()) {
+            let waits = !self.next.is_empty() || !self.questions.is_empty();
+            if twice && (self.working() || self.talk.on || self.talk.reading || waits) {
                 self.stop();
             } else if twice && self.hands_free.is_some() {
                 self.flip_hands_free();
