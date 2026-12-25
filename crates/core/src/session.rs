@@ -850,9 +850,7 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode == Mode::Background && secure_row {
             return Err(privacy::SECURE_BACKGROUND_FOCUS.into());
         }
-        if self.cfg.mode == Mode::Background
-            && (matches!(action, AxAction::Focus)
-                || (matches!(action, AxAction::Press) && matches!(current.role.as_str(), "field" | "document")))
+        if self.cfg.mode == Mode::Background && focus_steals_front(self.cfg.platform.as_deref(), &action, &current.role)
         {
             return Err(
                 "background_focus: focusing would steal the foreground in Background mode; use coordinates or Drive mode"
@@ -968,9 +966,32 @@ impl<T: Transport> Drop for Client<T> {
     }
 }
 
+/// Whether this puts the focus in a field and with it the app in front. On
+/// macOS a field can have the focus while its app stays behind.
+fn focus_steals_front(platform: Option<&str>, action: &AxAction, role: &str) -> bool {
+    platform != Some("macos")
+        && (matches!(action, AxAction::Focus)
+            || (matches!(action, AxAction::Press) && matches!(role, "field" | "document")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_field_behind_other_windows_gets_the_focus_only_on_macos() {
+        for (action, role) in [
+            (AxAction::Focus, "button"),
+            (AxAction::Press, "field"),
+            (AxAction::Press, "document"),
+        ] {
+            assert!(!focus_steals_front(Some("macos"), &action, role));
+            for other in [Some("windows"), Some("linux"), None] {
+                assert!(focus_steals_front(other, &action, role), "{other:?} {role}");
+            }
+        }
+        assert!(!focus_steals_front(Some("windows"), &AxAction::Press, "button"));
+    }
 
     #[test]
     fn a_refusal_hint_needs_one_unambiguous_input_family() {

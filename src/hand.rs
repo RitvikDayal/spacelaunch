@@ -36,7 +36,26 @@ const APPEARS: Duration = Duration::from_secs(3);
 const READY: Duration = Duration::from_secs(6);
 /// Their windows always hold a page; without one it is still loading.
 /// shortcut: apps built on a browser are not known here, so theirs can still look empty.
-pub const BROWSERS: [&str; 7] = ["zen", "msedge", "chrome", "firefox", "brave", "vivaldi", "opera"];
+/// The longer names are those of macOS.
+pub const BROWSERS: [&str; 12] = [
+    "zen",
+    "msedge",
+    "chrome",
+    "firefox",
+    "brave",
+    "vivaldi",
+    "opera",
+    "safari",
+    "google chrome",
+    "microsoft edge",
+    "brave browser",
+    "arc",
+];
+const MAC: bool = cfg!(target_os = "macos");
+/// Whether shortcuts work here. They need the app in front.
+const SHORTCUTS: bool = cfg!(any(windows, target_os = "macos"));
+/// Takes back the last change in any app.
+const UNDO: &str = if MAC { "cmd+z" } else { "ctrl+z" };
 const LOADING: &str = "\nThe page has not loaded yet, so its controls are missing here. That does not mean it is empty: `act` with `wait 3000`, then look at what comes back.\n";
 /// To reach a control further down; a page can grow while it scrolls.
 const MAX_SCROLLS: usize = 5;
@@ -1172,7 +1191,7 @@ impl Hand {
 
     fn run(&mut self, raw: &str, line: &Line, cmd: &Command) -> Result<(), String> {
         match line {
-            Line::Press { .. } if cfg!(windows) && has_modifier(cmd) => self.keys(raw, line, cmd),
+            Line::Press { .. } if SHORTCUTS && has_modifier(cmd) => self.keys(raw, line, cmd),
             // Many apps miss keys that reach them in the background. While the
             // user is in another app, the keyboard stays theirs.
             Line::Press { .. } | Line::Type { .. } if self.front && platform::is_front(&self.app) => {
@@ -1192,7 +1211,7 @@ impl Hand {
         }
     }
 
-    /// The real keyboard, which Windows gives only to the app in front.
+    /// The real keyboard, which the system gives only to the app in front.
     fn keys(&mut self, raw: &str, line: &Line, cmd: &Command) -> Result<(), String> {
         if !self.front {
             return Err(
@@ -1214,7 +1233,7 @@ impl Hand {
         let before = self.values()?;
         let (mut last, mut steps) = (before.clone(), 1);
         loop {
-            let out = self.act(&vec!["press ctrl+z".into(); steps], Shown::Nothing)?;
+            let out = self.act(&vec![format!("press {UNDO}"); steps], Shown::Nothing)?;
             if self.consent == Consent::DryRun || typed.is_empty() || !out.lines().all(|l| l.starts_with("ok: ")) {
                 return Ok(out);
             }
@@ -1230,7 +1249,7 @@ impl Hand {
             }
             if now == last || gone == 0 {
                 return Err(format!(
-                    "Ctrl+Z took back {gone} of {all} typed letters, and then nothing more"
+                    "{UNDO} took back {gone} of {all} typed letters, and then nothing more"
                 ));
             }
             // Half of what is left, so a bigger step does not reach the user's own text.
@@ -1246,7 +1265,10 @@ impl Hand {
         let until = Instant::now() + LET_GO;
         while (self.holding)() {
             if Instant::now() > until {
-                return Err("the user holds Shift, Ctrl, Alt or Win, which would change what this does".into());
+                let last = if MAC { "Cmd" } else { "Win" };
+                return Err(format!(
+                    "the user holds Shift, Ctrl, Alt or {last}, which would change what this does"
+                ));
             }
             self.check_stop()?;
             std::thread::sleep(Duration::from_millis(20));
@@ -1528,9 +1550,23 @@ fn has_modifier(cmd: &Command) -> bool {
     cmd.keys.iter().flatten().any(|k| is_modifier(k))
 }
 
-/// Combinations that Windows or another app takes, whatever is in front.
-fn leaves_app(keys: &[String]) -> bool {
+/// Combinations that the system or another app takes, whatever is in front.
+fn leaves_app(keys: &[String], mac: bool) -> bool {
     let has = |k: &str| holds(keys, k);
+    if mac {
+        let (cmd, alt, ctrl, shift) = (has("cmd"), has("option"), has("control"), has("shift"));
+        let any = |all: &[&str]| all.iter().any(|k| has(k));
+        // Other apps, Spotlight, input sources and emoji.
+        return cmd && any(&["tab", "escape"]) || (cmd || alt || ctrl) && has("space")
+            // Lock, log out, and pictures of the screen.
+            || cmd && has("q") && (ctrl || shift)
+            || cmd && shift && any(&["3", "4", "5", "6"])
+            // The Dock, Mission Control and the other desktops.
+            || cmd && alt && has("d")
+            || ctrl && any(&["up", "down", "left", "right"])
+            || ctrl && !alt && !cmd && any(&["1", "2", "3", "4", "5", "6", "7", "8", "9"])
+            || (cmd || ctrl) && any(&["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8"]);
+    }
     let (win, alt, ctrl) = (has("cmd"), has("option"), has("control"));
     win || alt && (has("tab") || has("escape") || has("space"))
         || ctrl && (has("escape") || alt && has("forwarddelete"))
@@ -1615,10 +1651,10 @@ fn gate_command(line: &Line) -> Result<Command, String> {
         Line::Press { keys } => {
             let keys: Option<Vec<String>> = keys.iter().map(|k| normalize_key(k, cfg!(windows))).collect();
             let keys = keys.ok_or("unknown key")?;
-            if leaves_app(&keys) {
+            if leaves_app(&keys, MAC) {
                 return Err("shortcuts that work outside the app are not available".into());
             }
-            if !cfg!(windows) && keys.iter().any(|k| is_modifier(k)) {
+            if !SHORTCUTS && keys.iter().any(|k| is_modifier(k)) {
                 return Err(
                     "shortcuts with Ctrl, Alt, Shift or Win are not available; use the app's own controls".into(),
                 );
@@ -1662,31 +1698,73 @@ fn explain(code: &str) -> String {
 mod tests {
     use super::*;
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn only_a_change_around_the_stroke_counts() {
-        use spacelaunch_windows::{frame::Bgra, win};
-        win::init().unwrap();
-        let encoder = win::jpeg::Jpeg::new().unwrap();
+        const SIZE: (usize, usize) = (200, 100);
+        #[cfg(windows)]
+        let encoder = {
+            spacelaunch_windows::win::init().unwrap();
+            spacelaunch_windows::win::jpeg::Jpeg::new().unwrap()
+        };
+        #[cfg(windows)]
+        let encode = |data: Vec<u8>| {
+            let (width, height) = (SIZE.0 as u32, SIZE.1 as u32);
+            let picture = spacelaunch_windows::frame::Bgra { width, height, data };
+            encoder.encode(&picture).unwrap()
+        };
+        #[cfg(target_os = "macos")]
+        let encode = |data: Vec<u8>| platform::jpeg(&data, SIZE.0 as u32, SIZE.1 as u32).unwrap();
         let picture = |dark: Option<(usize, usize)>| {
-            let (width, height) = (200, 100);
-            let mut data = vec![255; width * height * 4];
+            let mut data = vec![255; SIZE.0 * SIZE.1 * 4];
             for (x, y) in dark.iter().flat_map(|(x, y)| (0..20).map(move |i| (x + i, y + i % 4))) {
-                data[(y * width + x) * 4..][..3].fill(0);
+                data[(y * SIZE.0 + x) * 4..][..3].fill(0);
             }
-            encoder
-                .encode(&Bgra {
-                    width: width as u32,
-                    height: height as u32,
-                    data,
-                })
-                .unwrap()
+            encode(data)
         };
         let stroke = [vec![(20, 20), (60, 30)]];
         let (blank, near, far) = (picture(None), picture(Some((30, 20))), picture(Some((150, 80))));
         assert!(differs(&blank, &near, &stroke));
         assert!(!differs(&blank, &far, &stroke) && !differs(&blank, &blank, &stroke));
         assert!(differs(&blank, b"no picture", &stroke));
+    }
+
+    #[test]
+    fn a_mac_shortcut_stays_in_its_app() {
+        let leaves = |combo: &str| {
+            let keys: Option<Vec<String>> = combo.split('+').map(|k| normalize_key(k, false)).collect();
+            leaves_app(&keys.unwrap_or_else(|| panic!("{combo}")), true)
+        };
+        for bad in [
+            "cmd+tab",
+            "rightcmd+tab",
+            "cmd+shift+tab",
+            "cmd+space",
+            "ctrl+space",
+            "cmd+alt+space",
+            "cmd+alt+escape",
+            "ctrl+cmd+q",
+            "cmd+shift+q",
+            "cmd+shift+4",
+            "cmd+alt+d",
+            "ctrl+up",
+            "ctrl+3",
+            "cmd+f5",
+        ] {
+            assert!(leaves(bad), "{bad}");
+        }
+        for good in [
+            "cmd+s",
+            "cmd+shift+n",
+            "cmd+q",
+            "ctrl+tab",
+            "cmd+alt+right",
+            "cmd+1",
+            "alt+f1",
+            "shift+space",
+        ] {
+            assert!(!leaves(good), "{good}");
+        }
     }
 
     #[test]

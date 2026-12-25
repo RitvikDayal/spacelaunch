@@ -3,11 +3,50 @@
 /// Longer than this is for reading, not for listening.
 const LONGEST: usize = 400;
 
-/// shortcut: Windows only; on Linux speech-dispatcher could do it.
+/// shortcut: Windows and macOS only; on Linux speech-dispatcher could do it.
 #[derive(Default)]
 pub struct Speaker {
     #[cfg(windows)]
     voice: Option<windows::Win32::Media::Speech::ISpVoice>,
+    #[cfg(target_os = "macos")]
+    voice: std::cell::RefCell<Option<std::process::Child>>,
+}
+
+#[cfg(target_os = "macos")]
+impl Speaker {
+    /// Returns at once; a new text replaces the one being read.
+    pub fn say(&mut self, answer: &str) {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        self.hush();
+        // The text goes in by a pipe, so it cannot be taken for an option.
+        let Ok(mut voice) = Command::new("/usr/bin/say").stdin(Stdio::piped()).spawn() else {
+            return; // without a voice the answer is only shown
+        };
+        if let Some(mut to) = voice.stdin.take() {
+            let _ = to.write_all(spoken(answer).as_bytes());
+        }
+        *self.voice.borrow_mut() = Some(voice);
+    }
+
+    pub fn hush(&self) {
+        if let Some(mut voice) = self.voice.borrow_mut().take() {
+            let _ = voice.kill();
+            let _ = voice.wait();
+        }
+    }
+
+    pub fn is_speaking(&self) -> bool {
+        let mut voice = self.voice.borrow_mut();
+        voice.as_mut().is_some_and(|v| matches!(v.try_wait(), Ok(None)))
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Speaker {
+    fn drop(&mut self) {
+        self.hush();
+    }
 }
 
 #[cfg(windows)]
@@ -49,7 +88,7 @@ impl Speaker {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl Speaker {
     pub fn say(&mut self, answer: &str) {
         let _ = spoken(answer);
@@ -92,6 +131,20 @@ mod tests {
         let long = spoken(&"Ünder ten words. ".repeat(60));
         assert!(long.ends_with("words. The rest is on the screen."), "{long}");
         assert!(long.chars().count() < LONGEST + 40);
+    }
+
+    /// Makes a sound: `cargo test starts_and_stops_reading -- --ignored`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore]
+    fn starts_and_stops_reading() {
+        let mut s = Speaker::default();
+        assert!(!s.is_speaking());
+        s.say("This is a long answer, long enough to be still going on when it is looked at.");
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        assert!(s.is_speaking());
+        s.hush();
+        assert!(!s.is_speaking());
     }
 
     /// Needs a sound device: `cargo test speaks_and_stops -- --ignored`.

@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-latest, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -22,6 +22,8 @@ jobs:
       # The safety rules and what they stand on; the two capture parts need a real desktop.
       - run: cargo test --locked -p spacelaunch-gate -p spacelaunch-lines -p spacelaunch-protocol -p spacelaunch-pycompat -p spacelaunch-client-core
       - run: cargo build --locked --release
+      - if: runner.os == 'macOS'
+        run: sh installer/macos.sh target/release/spacelaunch
   audit:
     runs-on: ubuntu-latest
     steps:

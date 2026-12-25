@@ -237,7 +237,11 @@ mod os {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+#[path = "desk_mac.rs"]
+mod os;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod os {
     pub fn raise(_: isize) -> bool {
         true

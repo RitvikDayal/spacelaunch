@@ -1,8 +1,10 @@
 //! The first run: the orb introduces itself in the middle of the desktop, asks
-//! what it needs to know, and has the user try it in Notepad.
+//! what it needs to know, and has the user try it in a text editor.
 //! The approved design this follows is design/first-run.html, layout B.
 
 use std::net::{Ipv4Addr, TcpStream};
+#[cfg(target_os = "macos")]
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -16,6 +18,8 @@ use serde_json::json;
 use super::{desk, voice};
 use crate::config;
 use crate::link::State;
+#[cfg(target_os = "macos")]
+use crate::platform::access::{self, Right};
 
 /// Large enough for the orb with the tallest page below it.
 pub const SIZE: Vec2 = vec2(560.0, 705.0);
@@ -31,6 +35,9 @@ const LOUD: (f32, f32) = (0.1, 0.3);
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Step {
     Welcome,
+    /// What macOS lets it do.
+    #[cfg(target_os = "macos")]
+    Access,
     Voice,
     Thinking,
     Permission,
@@ -38,12 +45,18 @@ pub enum Step {
     Ready,
 }
 use Step::*;
-const STEPS: [Step; 6] = [Welcome, Voice, Thinking, Permission, Practice, Ready];
+#[cfg(target_os = "macos")]
+const STEPS: &[Step] = &[Welcome, Access, Voice, Thinking, Permission, Practice, Ready];
+#[cfg(not(target_os = "macos"))]
+const STEPS: &[Step] = &[Welcome, Voice, Thinking, Permission, Practice, Ready];
+const MAC: bool = cfg!(target_os = "macos");
 
 pub enum Go {
     To(Step),
-    /// To Windows' own page for the microphone.
+    /// To the system's own page for the microphone.
     Unblock,
+    #[cfg(target_os = "macos")]
+    Allow(Right),
     End,
 }
 
@@ -78,6 +91,31 @@ pub struct Guide {
     task: usize,
     /// None: this system or this copy cannot do it.
     startup: Option<bool>,
+    /// What macOS allows by now: using apps, seeing them.
+    #[cfg(target_os = "macos")]
+    allowed: Arc<[AtomicBool; 2]>,
+}
+
+/// Look every second what macOS allows, for as long as the guide is there.
+#[cfg(target_os = "macos")]
+fn watch() -> Arc<[AtomicBool; 2]> {
+    let allowed: Arc<[AtomicBool; 2]> = Arc::default();
+    let seen = Arc::downgrade(&allowed);
+    std::thread::spawn(move || {
+        loop {
+            let now = access::now();
+            let Some(to) = seen.upgrade() else { return };
+            for (to, on) in to.iter().zip(now) {
+                to.store(on, Relaxed);
+            }
+            if now[0] && now[1] {
+                return;
+            }
+            drop(to);
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    });
+    allowed
 }
 
 /// The row that is chosen at first, so that going on changes nothing.
@@ -124,6 +162,8 @@ impl Guide {
             mode: MODES.iter().position(|m| now["mode"] == *m).unwrap_or(0),
             task: 0,
             startup: desk::starts_with_system().map(|on| on || is_new),
+            #[cfg(target_os = "macos")]
+            allowed: watch(),
         }
     }
 
@@ -137,6 +177,8 @@ impl Guide {
     pub fn state(&self) -> Option<State> {
         match self.step {
             Welcome => Some(State::Idle),
+            #[cfg(target_os = "macos")]
+            Access => Some(State::Asking),
             Voice if self.blocked || self.mic.is_some() => Some(State::Stopped),
             Voice => Some(State::Listening),
             Thinking => Some(State::Thinking),
@@ -274,10 +316,70 @@ impl Guide {
                 head(ui, "Hold me and say what you want", text);
                 self.ways(ui, "Get started", true, Go::To(self.next(1)))
             }
+            #[cfg(target_os = "macos")]
+            Access => {
+                let on = [0, 1].map(|i| self.allowed[i].load(Relaxed));
+                let next = [Right::Control, Right::See].into_iter().find(|r| !on[*r as usize]);
+                let text = if next.is_some() {
+                    "macOS asks you to allow two things. Turn on SpaceLaunch in the list that opens. If macOS wants to reopen me, let it."
+                } else {
+                    "I can use your apps now. You can change this in System Settings, under Privacy & Security."
+                };
+                head(ui, "Let me use your apps", text);
+                let rows = [
+                    ("Accessibility", "To press, type and scroll for you, and to hear Esc"),
+                    (
+                        "Screen & System Audio Recording",
+                        "To see the app you are using. I never record sound",
+                    ),
+                ];
+                let wide = ui.max_rect().x_range();
+                for ((title, text), on) in rows.into_iter().zip(on) {
+                    let (r, row) = ui.allocate_exact_size(vec2(wide.span(), 58.0), Sense::hover());
+                    let note = if on { "Allowed" } else { "Not yet" };
+                    let said = format!("{title}: {note}");
+                    row.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &said));
+                    let p = ui.painter();
+                    p.hline(wide, r.top(), Stroke::new(1.0_f32, LINE));
+                    let (left, plain) = (r.left() + 6.0, FontId::proportional);
+                    p.text(pos2(left, r.top() + 9.0), Align2::LEFT_TOP, title, strong(16.0), INK);
+                    p.text(pos2(left, r.top() + 31.0), Align2::LEFT_TOP, text, plain(14.0), SOFT);
+                    let end = pos2(r.right() - 6.0, r.top() + 12.0);
+                    p.text(end, Align2::RIGHT_TOP, note, plain(13.0), if on { GOOD } else { SOFT });
+                }
+                ui.painter().hline(wide, ui.cursor().top(), Stroke::new(1.0_f32, LINE));
+                ui.add_space(20.0);
+                let Some(right) = next else {
+                    return self.ways(ui, "Continue", true, Go::To(self.next(1)));
+                };
+                let button = match right {
+                    Right::Control => "Allow Accessibility",
+                    _ => "Allow Screen Recording",
+                };
+                let go = self.ways(ui, button, true, Go::Allow(right));
+                let later = RichText::new("Continue without it. I can\u{2019}t use your apps until it is on.");
+                let later = Button::new(later.size(14.0).color(SOFT)).frame(false);
+                if ui.add(later).clicked() {
+                    return Some(Go::To(self.next(1)));
+                }
+                go
+            }
             Voice if self.blocked => {
-                let text = "In Windows settings, turn on \u{201c}Let desktop apps access your microphone\u{201d}. I\u{2019}ll notice when it\u{2019}s on.";
-                head(ui, "Windows is blocking the microphone", text);
-                self.ways(ui, "Open Windows settings", true, Go::Unblock)
+                let (title, text, button) = if MAC {
+                    (
+                        "macOS is blocking the microphone",
+                        "In System Settings, under Privacy & Security, Microphone, turn on SpaceLaunch. I\u{2019}ll notice when it\u{2019}s on.",
+                        "Open System Settings",
+                    )
+                } else {
+                    (
+                        "Windows is blocking the microphone",
+                        "In Windows settings, turn on \u{201c}Let desktop apps access your microphone\u{201d}. I\u{2019}ll notice when it\u{2019}s on.",
+                        "Open Windows settings",
+                    )
+                };
+                head(ui, title, text);
+                self.ways(ui, button, true, Go::Unblock)
             }
             Voice => {
                 let heard = self.spoke > LOUD.1;
@@ -358,7 +460,13 @@ impl Guide {
                     }
                     ui.add(Checkbox::new(
                         on,
-                        RichText::new("Start with Windows").size(16.0).color(INK),
+                        RichText::new(if MAC {
+                            "Open when I sign in"
+                        } else {
+                            "Start with Windows"
+                        })
+                        .size(16.0)
+                        .color(INK),
                     ));
                     ui.add_space(20.0);
                 }
@@ -479,6 +587,8 @@ mod tests {
             mode: 0,
             task: 0,
             startup: None,
+            #[cfg(target_os = "macos")]
+            allowed: Arc::default(),
         }
     }
 

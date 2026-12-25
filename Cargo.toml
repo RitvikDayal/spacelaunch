@@ -36,6 +36,18 @@ windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_Graphics
 [target.'cfg(target_os = "linux")'.dependencies]
 spacelaunch-linux = { path = "crates/linux" }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "=0.6.2"
+jpeg-encoder = "=0.6.1"
+libc = "=0.2.191"
+objc2 = "=0.6.5"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSRunningApplication", "NSScreen", "NSWindow", "NSWorkspace", "NSGraphics", "libc"] }
+objc2-application-services = { version = "=0.3.2", default-features = false, features = ["std", "HIServices", "AXUIElement", "AXValue", "AXError", "libc"] }
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFArray", "CFBase", "CFDate", "CFDictionary", "CFMachPort", "CFNumber", "CFRunLoop", "CFString", "CFURL", "CFUserNotification", "CFData", "CFCGTypes"] }
+objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGDirectDisplay", "CGError", "CGEvent", "CGEventSource", "CGEventTypes", "CGImage", "CGRemoteOperation", "CGWindow", "CGWindowLevel", "libc"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSError", "NSString", "NSURL", "NSGeometry"] }
+objc2-screen-capture-kit = { version = "=0.3.2", default-features = false, features = ["std", "SCShareableContent", "SCStream", "SCScreenshotManager", "block2", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-media"] }
+
 [profile.release]
 lto = true
 codegen-units = 1

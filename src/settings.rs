@@ -200,15 +200,23 @@ pub fn run() -> Result<(), String> {
         return Ok(());
     }
     orb::drop_console();
+    let viewport = egui::ViewportBuilder::default()
+        .with_title(TITLE)
+        .with_inner_size([1000.0, 690.0])
+        .with_min_inner_size([820.0, 560.0]);
+    // Empty: the Dock keeps the icon of the app instead of the toolkit's.
+    #[cfg(target_os = "macos")]
+    let viewport = viewport.with_icon(egui::IconData::default());
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(TITLE)
-            .with_inner_size([1000.0, 690.0])
-            .with_min_inner_size([820.0, 560.0]),
+        viewport,
         centered: true,
         ..Default::default()
     };
-    let start = |cc: &eframe::CreationContext| Ok(Box::new(Window::new(cc)?) as Box<dyn eframe::App>);
+    let start = |cc: &eframe::CreationContext| {
+        #[cfg(target_os = "macos")]
+        orb::in_dock(true);
+        Ok(Box::new(Window::new(cc)?) as Box<dyn eframe::App>)
+    };
     eframe::run_native(TITLE, options, Box::new(start)).map_err(|e| e.to_string())
 }
 
@@ -674,11 +682,12 @@ impl Window {
             }
             How::Key(url, _) => {
                 line(ui, LABEL, "API key", |ui| self.key_field(ui, i, url));
-                match cfg!(windows) {
-                    true => {
-                        "Windows keeps the key encrypted for your account. It is never shown again, and only sent to this provider. Your requests and pictures of the app in use go there too."
-                    }
-                    false => "Saving keys works on Windows only so far. Use the environment variable from the README.",
+                if cfg!(windows) {
+                    "Windows keeps the key encrypted for your account. It is never shown again, and only sent to this provider. Your requests and pictures of the app in use go there too."
+                } else if MAC {
+                    "Your keychain keeps the key encrypted. It is never shown again, and only sent to this provider. Your requests and pictures of the app in use go there too."
+                } else {
+                    "Saving keys works on Windows and macOS only so far. Use the environment variable from the README."
                 }
             }
             How::Local(_) => {
@@ -795,7 +804,7 @@ impl Window {
         if r.changed() {
             self.set("live", json!(live));
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let mut speak = self.settings["speak"].as_bool().unwrap_or(false);
             let r = line(ui, WIDE_LABEL, "Answers", |ui| {
@@ -885,7 +894,14 @@ impl Window {
         }
         if let Some(mut on) = orb::starts_with_system() {
             let r = line(ui, WIDE_LABEL, "Start", |ui| {
-                ui.checkbox(&mut on, "Open the orb when I sign in to Windows")
+                ui.checkbox(
+                    &mut on,
+                    if MAC {
+                        "Open the orb when I sign in"
+                    } else {
+                        "Open the orb when I sign in to Windows"
+                    },
+                )
             });
             if r.changed()
                 && let Err(e) = orb::start_with_system(on)
@@ -940,9 +956,11 @@ impl Window {
             };
             line(ui, WIDE_LABEL, &app, |ui| ui.label(count));
         }
-        if cfg!(windows) && dir.is_dir() && ui.button("Open the folder").clicked() {
+        if (cfg!(windows) || MAC) && dir.is_dir() && ui.button("Open the folder").clicked() {
             // It only shows the folder; when that fails, there is nothing to undo.
-            let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+            let _ = std::process::Command::new(if MAC { "/usr/bin/open" } else { "explorer" })
+                .arg(&dir)
+                .spawn();
         }
     }
 
@@ -959,7 +977,9 @@ impl Window {
     fn pages(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 2.0;
         for (n, (page, name, _)) in PAGES.into_iter().enumerate() {
-            let keys = RichText::new(format!("Ctrl+{}", n + 1)).color(SOFT).size(12.5);
+            let keys = RichText::new(format!("{}+{}", if MAC { "Cmd" } else { "Ctrl" }, n + 1))
+                .color(SOFT)
+                .size(12.5);
             let b = Button::new(name)
                 .shortcut_text(keys)
                 .fill(if page == self.page { SHEET } else { DEEP })
@@ -972,6 +992,7 @@ impl Window {
     }
 }
 
+const MAC: bool = cfg!(target_os = "macos");
 /// Stands in the settings until a model is picked, because one is needed there.
 const NO_MODEL: &str = "Pick a model";
 
@@ -984,7 +1005,7 @@ impl eframe::App for Window {
         let pace = if orb::is_calm() { 0.15 } else { 1.0 };
         self.mood.step(state, 0.0, dt, pace);
         for (page, _, key) in PAGES {
-            if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, key)) {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, key)) {
                 self.go(ctx, page);
             }
         }

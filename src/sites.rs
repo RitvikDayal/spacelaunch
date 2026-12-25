@@ -62,8 +62,21 @@ const SITES: &[Site] = &[
     (&["npm"], "https://www.npmjs.com/", "https://www.npmjs.com/search?q="),
     (&["pypi"], "https://pypi.org/", "https://pypi.org/search/?q="),
 ];
+#[cfg(target_os = "macos")]
+const FOLDERS: &[(&str, &str)] = &[
+    ("downloads", "~/Downloads"),
+    ("documents", "~/Documents"),
+    ("pictures", "~/Pictures"),
+    ("music", "~/Music"),
+    ("videos", "~/Movies"),
+    ("movies", "~/Movies"),
+    ("desktop", "~/Desktop"),
+    ("trash", "~/.Trash"),
+    ("recycle bin", "~/.Trash"),
+];
 /// Windows' own names for them, the same in every language and account.
-const FOLDERS: [(&str, &str); 7] = [
+#[cfg(not(target_os = "macos"))]
+const FOLDERS: &[(&str, &str)] = &[
     ("downloads", "shell:Downloads"),
     ("documents", "shell:Personal"),
     ("pictures", "shell:My Pictures"),
@@ -153,7 +166,7 @@ pub fn find(name: &str) -> Option<Place> {
     let sure = !["music", "desktop"].contains(&&*lower);
     let folder = lower.strip_suffix(" folder").or(sure.then_some(&*lower));
     if let Some((n, a)) = folder.and_then(|f| FOLDERS.iter().find(|(n, _)| *n == f)) {
-        return cfg!(windows).then(|| place(n, a.to_string()));
+        return cfg!(any(windows, target_os = "macos")).then(|| place(n, a.to_string()));
     }
     let said = DOT.replace_all(&lower, ".");
     let address = &ADDRESS.captures(&said)?[1];
@@ -218,7 +231,11 @@ mod tests {
             assert_eq!(find(said).map(|p| p.address).as_deref(), address, "{said}");
         }
         for (said, folder) in [("downloads folder", true), ("pictures", true), ("music", false)] {
-            assert_eq!(find(said).is_some(), folder && cfg!(windows), "{said}");
+            assert_eq!(
+                find(said).is_some(),
+                folder && cfg!(any(windows, target_os = "macos")),
+                "{said}"
+            );
         }
     }
 
