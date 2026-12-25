@@ -777,11 +777,8 @@ fn in_terminal(program: &Path, args: &[String], folder: &Path) -> Result<(), Str
 
 /// The words that open this AI's own app at a task.
 fn with_task(stem: &str, args: &[String], task: &str) -> Vec<String> {
-    let mut out = if stem == "opencode" {
-        without_run(args)
-    } else {
-        args.to_vec()
-    };
+    // The options in the settings belong to `opencode run`; its window refuses them.
+    let mut out = if stem == "opencode" { Vec::new() } else { args.to_vec() };
     if !task.is_empty() {
         out.extend((stem == "opencode").then(|| "--prompt".into()));
         out.push(task.into());
@@ -1509,9 +1506,6 @@ mod tests {
         let unseen = unseen("opencode", &args, None, "fix it").unwrap();
         assert_eq!(unseen[..4], ["--standalone", "run", "--format", "json"]);
         assert_eq!(unseen[4..], ["--model", "a/run", "fix it"]);
-        assert_eq!(
-            with_task("opencode", &args, "fix it"),
-            ["--model", "a/run", "--prompt", "fix it"]
-        );
+        assert_eq!(with_task("opencode", &args, "fix it"), ["--prompt", "fix it"]);
     }
 }
