@@ -376,7 +376,9 @@ impl Walk<'_> {
             rect,
             obj: obj.clone(),
         });
-        for child in self.src.children(obj).unwrap_or_default() {
+        let children = self.src.children(obj);
+        self.cut |= children.is_err();
+        for child in children.unwrap_or_default() {
             if child.bus != obj.bus && !self.owned_by_target(&child.bus) {
                 continue;
             }

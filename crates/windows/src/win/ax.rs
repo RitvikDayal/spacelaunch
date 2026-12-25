@@ -430,7 +430,10 @@ impl Accessibility for WinAx {
             // SAFETY: a window of the target, checked just above.
             let root = match unsafe { self.uia.ElementFromHandleBuildCache(probe::hwnd(root), &self.cache) } {
                 Ok(r) => r,
-                Err(_) => continue, // closed between the list and the read
+                Err(_) => {
+                    self.cut = true; // closed since, or it does not answer
+                    continue;
+                }
             };
             let mut e = self.read(&root, false, 0)?;
             map_rects(&mut e, region, frame);
