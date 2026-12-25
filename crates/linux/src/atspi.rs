@@ -298,6 +298,7 @@ struct Walk<'a> {
     region: [f64; 4],
     frame: [u32; 2],
     nodes: usize,
+    cut: bool,
     listed: Vec<Listed>,
 }
 
@@ -317,6 +318,7 @@ impl Walk<'_> {
 
     fn node(&mut self, obj: &ObjRef, depth: usize) -> Option<Accessible> {
         if depth > MAX_DEPTH || self.nodes >= MAX_NODES {
+            self.cut = true;
             return None;
         }
         self.nodes += 1;
@@ -394,7 +396,7 @@ pub fn read_tree(
     probe: &dyn ProcessProbe,
     region: [f64; 4],
     frame: [u32; 2],
-) -> Result<(Vec<AxNode>, Vec<Listed>), String> {
+) -> Result<(Vec<AxNode>, Vec<Listed>, bool), String> {
     let apps = target_apps(src, target, probe)?;
     let buses = apps.iter().map(|a| (a.bus.clone(), true)).collect();
     let mut w = Walk {
@@ -405,6 +407,7 @@ pub fn read_tree(
         region,
         frame,
         nodes: 0,
+        cut: false,
         listed: Vec::new(),
     };
     let mut roots = Vec::new();
@@ -413,7 +416,7 @@ pub fn read_tree(
             roots.push(to_ax(&a, target));
         }
     }
-    Ok((roots, w.listed))
+    Ok((roots, w.listed, w.cut))
 }
 
 /// The listed object an element of the table refers to (same role, title,
@@ -930,7 +933,7 @@ pub mod tests {
         let target = TargetBinding { pid: 10, start_time: 7 };
         let probe = Alive(HashMap::from([(10, 7), (20, 9)]));
         // Frame shows global [100,100,400,300] at 800x600 (scale 2).
-        let (roots, listed) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [800, 600]).unwrap();
+        let (roots, listed, _) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [800, 600]).unwrap();
         assert!(
             bus.info_reads.iter().all(|o| o.bus != ":1.9"),
             "the other app's objects are never read, even embedded"
@@ -991,7 +994,7 @@ pub mod tests {
         // STATE_FOCUSED on the password field: typing lands there.
         let mut bus = FakeBus::fixture();
         bus.nodes.get_mut(&obj(":1.5", "/pw")).unwrap().0.states[0] |= 1 << state::FOCUSED;
-        let (roots, _) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [800, 600]).unwrap();
+        let (roots, _, _) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [800, 600]).unwrap();
         assert!(types_into_secure(&roots, target, None));
         assert!(bus.text_reads.iter().all(|o| o.path != "/pw"), "still never read");
 
@@ -1001,7 +1004,7 @@ pub mod tests {
             pid: 10,
             start_time: 99,
         };
-        let (roots, listed) = read_tree(&mut bus, reused, &probe, [0.0, 0.0, 10.0, 10.0], [10, 10]).unwrap();
+        let (roots, listed, _) = read_tree(&mut bus, reused, &probe, [0.0, 0.0, 10.0, 10.0], [10, 10]).unwrap();
         assert!(roots.is_empty() && listed.is_empty() && bus.info_reads.is_empty());
     }
 
@@ -1043,7 +1046,7 @@ pub mod tests {
             .push(obj(":1.5", "/dlg"));
         let target = TargetBinding { pid: 10, start_time: 7 };
         let probe = Alive(HashMap::from([(10, 7)]));
-        let (roots, _) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [400, 300]).unwrap();
+        let (roots, _, _) = read_tree(&mut bus, target, &probe, [100.0, 100.0, 400.0, 300.0], [400, 300]).unwrap();
         let (table, _) = element_table(&roots, target, [400, 300]);
         let dialog = |t: &str| {
             table

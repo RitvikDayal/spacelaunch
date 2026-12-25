@@ -93,6 +93,8 @@ struct Inbox {
     table: String,
     elements: Vec<AxElement>,
     truncated: bool,
+    /// Controls can be missing, also ones on the screen.
+    cut: bool,
     results: Vec<CommandResult>,
 }
 
@@ -113,6 +115,7 @@ impl Transport for Wire {
                 if let Some(elements) = t.elements {
                     inbox.elements = elements;
                     inbox.truncated = t.truncated == Some(true);
+                    inbox.cut = t.cut;
                 }
             }
             ev::COMMAND_RESULTS => {
@@ -144,6 +147,8 @@ struct View {
     elements: Vec<AxElement>,
     /// There are more controls than the list holds.
     truncated: bool,
+    /// Controls can be missing, also ones on the screen.
+    cut: bool,
 }
 
 impl View {
@@ -646,6 +651,7 @@ impl Hand {
             table: inbox.table.clone(),
             elements: inbox.elements.clone(),
             truncated: inbox.truncated,
+            cut: inbox.cut,
         })
     }
 
@@ -1460,6 +1466,8 @@ impl Hand {
                     Some((on, "a middle click can close or open things".into()))
                 } else if now.truncated {
                     Some((on, "the app has more controls than can be checked".into()))
+                } else if now.cut && !under.iter().any(|el| risk::is_control(el)) {
+                    Some((on, "there is too much on this page to check what is there".into()))
                 } else {
                     None
                 }

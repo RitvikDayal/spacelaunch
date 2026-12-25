@@ -315,6 +315,9 @@ pub struct AxElements {
     pub elements: Option<Vec<AxElement>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub truncated: Option<bool>,
+    /// SpaceLaunch: controls can be missing that are on the screen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unchanged: Option<bool>,
 }
