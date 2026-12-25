@@ -64,7 +64,9 @@ fn main() {
     }
     // SpaceLaunch.app was opened: macOS itself starts it, and an AI app never does that.
     let is_app = cfg!(target_os = "macos") && std::env::args().len() == 1 && parent() == Some(1);
-    if is_app && config::load().is_err() {
+    // An orb that does not start would leave nobody to say why.
+    let is_orb = std::env::args().skip(1).eq(["orb"]);
+    if (is_app || is_orb) && config::load().is_err() {
         return or_fail(window::run());
     }
     let settings = or_fail(config::load());

@@ -175,6 +175,8 @@ type Models = (usize, Result<Vec<String>, String>);
 
 struct Window {
     liquid: Liquid,
+    /// Another program wrote them, so they do not count until the user says so.
+    unseen: bool,
     mood: Mood,
     page: Page,
     picked: usize,
@@ -373,6 +375,7 @@ impl Window {
         let (tx, rx) = channel();
         let mut w = Window {
             liquid: Liquid::new(cc.gl.as_ref().ok_or("no OpenGL")?)?,
+            unseen: config::is_changed_by_others(),
             mood: Mood::default(),
             page: Page::Ais,
             picked: 0,
@@ -483,6 +486,7 @@ impl Window {
         match config::change(edit).and_then(|()| config::raw()) {
             Ok(v) => {
                 self.settings = v;
+                self.unseen = config::is_changed_by_others();
                 true
             }
             Err(e) => {
@@ -1092,6 +1096,26 @@ impl Window {
         }
     }
 
+    /// Nothing else can be done here until the user has looked.
+    fn look_first(&mut self, ui: &mut Ui) {
+        let why = "Another program changed the settings file, so SpaceLaunch waits for you. If you edited it yourself, all is well. If not, an AI may have tried to give itself more rights.";
+        head(ui, "Are these your settings?", why);
+        ui.label(config::in_words(&self.settings));
+        ui.add_space(12.0);
+        if ui.button("Use these settings").clicked() {
+            match config::accept(&self.settings) {
+                Ok(()) => (self.unseen, self.note) = (false, (GOOD, "They count again.".into())),
+                Err(e) => self.note = (BAD, e),
+            }
+        }
+        if let Some(p) = config::path() {
+            soft(
+                ui,
+                &format!("To change them first, edit {} and open this window again.", p.display()),
+            );
+        }
+    }
+
     fn pages(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 2.0;
         for (n, (page, name, _)) in PAGES.into_iter().enumerate() {
@@ -1137,6 +1161,7 @@ impl eframe::App for Window {
         CentralPanel::default().frame(main).show(ctx, |ui| {
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 match self.page {
+                    _ if self.unseen => self.look_first(ui),
                     Page::Ais => return self.ais(ui),
                     Page::Voice => self.voice(ui),
                     Page::Orb => self.orb(ui),

@@ -32,6 +32,16 @@ fn check(key: &str) -> Result<(), String> {
     }
 }
 
+/// What the settings file was when it was last known to be the user's. Kept here
+/// because an AI that uses a text editor can write files, but not this.
+pub fn mark(file: &str) -> Option<String> {
+    system::get(&format!("SpaceLaunch settings in {file}"))
+}
+
+pub fn set_mark(file: &str, mark: &str) -> Result<(), String> {
+    system::save(&format!("SpaceLaunch settings in {file}"), mark)
+}
+
 pub fn save(url: &str, key: &str) -> Result<(), String> {
     check(key.trim())?;
     system::save(&place(url)?, key.trim())

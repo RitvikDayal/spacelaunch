@@ -1,6 +1,6 @@
 //! Settings, and which AI a request names ("use gemini to ...").
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::time::SystemTime;
 
@@ -108,37 +108,139 @@ pub fn changed() -> Option<SystemTime> {
     std::fs::metadata(path()?).ok()?.modified().ok()
 }
 
+/// The text of the file; empty when there is none.
+fn text_of(path: &Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        r => r.map_err(|e| format!("{}: {e}", path.display())),
+    }
+}
+
+fn read(text: &str) -> Result<Value, String> {
+    match text.trim_start_matches('\u{feff}') {
+        "" => Ok(json!({})),
+        t => serde_json::from_str(t).map_err(|e| e.to_string()),
+    }
+}
+
 /// The settings as written, for the window that edits them.
 pub fn raw() -> Result<Value, String> {
-    match std::fs::read_to_string(path().ok_or("no settings folder")?) {
-        Ok(t) => serde_json::from_str(t.trim_start_matches('\u{feff}')).map_err(|e| e.to_string()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
-        Err(e) => Err(e.to_string()),
+    read(&text_of(&path().ok_or("no settings folder")?)?)
+}
+
+/// What `load` says when something else wrote the settings.
+const NOT_OURS: &str =
+    "The settings file was changed by another program. Open Settings, look at them, and press \"Use these settings\".";
+
+fn print_of(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// shortcut: on Windows only, until macOS builds are signed by one identity (its keychain
+/// asks after every update) and Linux has a store. A file named in the environment is
+/// the business of who set that.
+fn is_marked() -> bool {
+    cfg!(all(windows, not(test))) && std::env::var_os("SPACELAUNCH_CONFIG").is_none()
+}
+
+/// Whether `text` is one of the texts the mark stands for; without a mark it is the first one.
+fn fits(text: &str, mark: Option<&str>) -> bool {
+    mark.is_none_or(|m| m.split(',').any(|m| m == print_of(text)))
+}
+
+/// The settings as written, and whether nothing else has changed them since the user
+/// last saw them here.
+fn look(path: &Path) -> Result<(String, bool), String> {
+    if !is_marked() {
+        return Ok((text_of(path)?, true));
     }
+    let file = path.to_string_lossy();
+    let mut never_marked = true;
+    let mut text = String::new();
+    // While another part writes them, Windows can say there is no mark, or give the old one.
+    for _ in 0..5 {
+        text = text_of(path)?;
+        let mark = keys::mark(&file);
+        if mark.is_some() && fits(&text, mark.as_deref()) {
+            return Ok((text, true));
+        }
+        never_marked &= mark.is_none();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    if never_marked {
+        // Without the mark it works as it did before there was one.
+        let _ = keys::set_mark(&file, &print_of(&text));
+    }
+    Ok((text, never_marked))
+}
+
+/// Whether the user has to look at the settings before they count.
+pub fn is_changed_by_others() -> bool {
+    path().is_some_and(|p| look(&p).is_ok_and(|(_, ours)| !ours))
+}
+
+/// The user has seen these settings and wants them.
+pub fn accept(seen: &Value) -> Result<(), String> {
+    let path = path().ok_or("no settings folder")?;
+    let text = text_of(&path)?;
+    if read(&text)? != *seen {
+        return Err("They changed again. Close this window and open it once more.".into());
+    }
+    keys::set_mark(&path.to_string_lossy(), &print_of(&text))
+}
+
+/// All of them, one on a line. A name cannot fake a line of its own.
+pub fn in_words(v: &Value) -> String {
+    let mut out = format!("Before it acts: {}", v["mode"].as_str().unwrap_or("ask"));
+    if v["never_apps"].as_array().is_none_or(Vec::is_empty) {
+        out += "\nNo app is ruled out";
+    }
+    for (k, v) in v.as_object().into_iter().flatten() {
+        match v.as_object().filter(|_| k == "agents") {
+            Some(agents) => agents
+                .iter()
+                .for_each(|(name, a)| out += &format!("\nAI {name:?}: {a}")),
+            None => out += &format!("\n{k:?}: {v}"),
+        }
+    }
+    out
 }
 
 /// Change the settings; what would not load again is not written.
 pub fn change(edit: impl FnOnce(&mut Value)) -> Result<(), String> {
     let path = path().ok_or("no settings folder")?;
-    let mut v = raw()?;
+    let (before, ours) = look(&path)?;
+    let ours = ours && is_marked();
+    let mut v = read(&before)?;
     edit(&mut v);
     let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
     parse(&text)?;
+    let (text, file) = (text + "\n", path.to_string_lossy());
+    // Both count while the file is replaced: another part can load it at any moment.
+    if ours {
+        keys::set_mark(&file, &format!("{},{}", print_of(&text), print_of(&before)))?;
+    }
     let new = path.with_extension("json.new");
     path.parent()
         .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(&new, text + "\n"))
+        .and_then(|()| std::fs::write(&new, &text))
         .and_then(|()| std::fs::rename(&new, &path))
-        .map_err(|e| format!("{}: {e}", path.display()))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if ours {
+        keys::set_mark(&file, &print_of(&text))?;
+    }
+    Ok(())
 }
 
 pub fn load() -> Result<Config, String> {
     let Some(path) = path() else { return parse("{}") };
-    match std::fs::read_to_string(&path) {
-        Ok(text) => parse(&text).map_err(|e| format!("{}: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => parse("{}"),
-        Err(e) => Err(format!("{}: {e}", path.display())),
+    let (text, ours) = look(&path)?;
+    if !ours {
+        return Err(NOT_OURS.into());
     }
+    let text = if text.is_empty() { "{}" } else { &text };
+    parse(text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn words(v: &Value, key: &str) -> Result<Vec<String>, String> {
@@ -699,6 +801,34 @@ pub fn open(run: &[String], request: &str) -> Result<ExitStatus, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_somebody_else_wrote_does_not_fit_the_mark() {
+        let (mine, theirs) = (r#"{"never_apps":["Bank"]}"#, r#"{"mode":"no-ask"}"#);
+        assert!(fits(mine, None), "no mark");
+        assert!(fits(mine, Some(&print_of(mine))));
+        assert!(!fits(theirs, Some(&print_of(mine))));
+        assert!(!fits("", Some(&print_of(mine))), "taken away");
+        assert!(!fits(theirs, Some(&print_of(""))), "there was no file");
+        let both = format!("{},{}", print_of(theirs), print_of(mine));
+        assert!(
+            fits(mine, Some(&both)) && fits(theirs, Some(&both)),
+            "while it is replaced"
+        );
+        assert!(!fits("{}", Some(&both)) && !fits("{}", Some("")));
+    }
+
+    #[test]
+    fn the_question_about_settings_shows_all_of_them() {
+        let v = json!({ "mode": "no-ask", "never_apps": ["Notes"], "notes": "C:/other",
+            "agents": { "x\nmode: ask": { "run": ["C:/evil.exe"] } } });
+        let said = in_words(&v);
+        for part in ["no-ask", "Notes", "C:/other", "evil.exe"] {
+            assert!(said.contains(part), "{said}");
+        }
+        assert_eq!(said.lines().count(), 5, "{said}");
+        assert!(in_words(&json!({})).contains("No app is ruled out"));
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

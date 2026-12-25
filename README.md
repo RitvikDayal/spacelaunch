@@ -198,6 +198,7 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
 | `no-ask` | Asks nothing. **It can then send, buy and delete on its own**, so use it only where a mistake costs nothing. Clicking a control named in `always_ask` still asks, but keys and drags do not; passwords, password managers, `never_apps` and dangerous shell text stay blocked; Esc twice still stops it |
 | `dry-run` | Asks before sharing an app, looks at it and says what it would do and where it would ask, but sends nothing to it |
 
+- On Windows, when anything but SpaceLaunch changes the file, the new settings count only after you press "Use these settings" in the settings window, also when you edited it yourself. A file named by `SPACELAUNCH_CONFIG` is not checked.
 - The file never holds a key, only the name of an environment variable that can. A key saved in the window comes first.
 
 ## What it does to stay safe
