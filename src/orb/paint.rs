@@ -60,6 +60,7 @@ fn color(c: Rgb, alpha: f32) -> Color32 {
 }
 
 /// The look right now, always on its way to the look of the state.
+#[derive(Clone)]
 pub struct Mood {
     mid: Rgb,
     light: Rgb,
@@ -127,6 +128,7 @@ impl Mood {
     }
 }
 
+#[derive(Clone)]
 pub struct Liquid {
     program: glow::Program,
     vao: glow::VertexArray,
