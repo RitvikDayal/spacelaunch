@@ -126,7 +126,7 @@ pub fn raw() -> Result<Value, String> {
     read(&text_of(&path().ok_or("no settings folder")?)?)
 }
 
-/// What `load` says when an AI with a text editor could have written the settings.
+/// What `load` says when something else wrote the settings.
 const NOT_OURS: &str =
     "The settings file was changed by another program. Open Settings, look at them, and press \"Use these settings\".";
 
