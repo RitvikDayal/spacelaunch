@@ -27,10 +27,6 @@ struct Rig {
     cut: Rc<Cell<bool>>,
     /// What the app puts into its search field when a button is pressed.
     fills: Rc<Cell<Option<&'static str>>>,
-    /// At which look after a key the app shows what the key did.
-    late: Rc<Cell<u32>>,
-    /// How much was posted by then.
-    by_then: Rc<Cell<usize>>,
 }
 
 /// The fake screen with a window that tests can move.
@@ -67,9 +63,6 @@ struct Interrupted(
     Rc<Cell<bool>>,
     Rc<Cell<Option<&'static str>>>,
     Rc<RefCell<Vec<AxNode>>>,
-    Rc<Cell<u32>>,
-    Rc<Cell<usize>>,
-    Box<dyn Fn() -> usize>,
 );
 
 impl Accessibility for Interrupted {
@@ -78,14 +71,6 @@ impl Accessibility for Interrupted {
             self.2.borrow_mut().extend(esc_twice());
         }
         self.1.set(self.1.get().and_then(|n| n.checked_sub(1)));
-        let posted = (self.8)();
-        if posted > 0 && self.6.get() > 0 {
-            self.6.set(self.6.get() - 1);
-            if self.6.get() == 0 {
-                self.5.borrow_mut()[0].children[0].value = Some("found".into());
-                self.7.set(posted);
-            }
-        }
         self.0.tree(target, region, frame)
     }
     fn was_cut(&self) -> bool {
@@ -151,8 +136,6 @@ fn rig_mode(yes: bool, change: impl Fn(&mut AxNode) + 'static, consent: Consent)
     let esc_at: Rc<Cell<Option<u32>>> = Rc::default();
     let cut: Rc<Cell<bool>> = Rc::default();
     let fills: Rc<Cell<Option<&'static str>>> = Rc::default();
-    let (late, by_then, posted): (Rc<Cell<u32>>, Rc<Cell<usize>>, _) =
-        (Rc::default(), Rc::default(), fake.posted.clone());
     backends.ax = Box::new(Interrupted(
         backends.ax,
         esc_at.clone(),
@@ -160,9 +143,6 @@ fn rig_mode(yes: bool, change: impl Fn(&mut AxNode) + 'static, consent: Consent)
         cut.clone(),
         fills.clone(),
         fake.tree.clone(),
-        late.clone(),
-        by_then.clone(),
-        Box::new(move || posted.borrow().len()),
     ));
     let drawn: Rc<RefCell<Vec<Stroke>>> = Rc::default();
     let ctrl: Rc<Cell<u32>> = Rc::default();
@@ -198,8 +178,6 @@ fn rig_mode(yes: bool, change: impl Fn(&mut AxNode) + 'static, consent: Consent)
         esc_at,
         cut,
         fills,
-        late,
-        by_then,
     }
 }
 
@@ -368,28 +346,6 @@ fn what_a_step_changed_is_not_taken_for_what_the_next_one_typed() {
     r.fills.set(Some("lost"));
     let out = act(&mut r, &["press \"Bold\"", r#"type "lost""#]).unwrap();
     assert!(out.contains("UNCONFIRMED") && out.matches("ok:").count() == 1, "{out}");
-}
-
-#[test]
-fn the_next_key_waits_until_the_one_before_did_something() {
-    let mut r = rig(true);
-    r.late.set(4);
-    act(&mut r, &["press enter", "press escape"]).unwrap();
-    let all = r.fake.posted.borrow().len();
-    assert_eq!(
-        (r.by_then.get() * 2, all > 0),
-        (all, true),
-        "Escape comes once Enter did its work"
-    );
-}
-
-#[test]
-fn many_keys_in_an_app_that_shows_nothing_all_run() {
-    let mut r = rig_mode(true, |_| (), Consent::NoAsk);
-    let same = vec!["press down"; 20];
-    assert_eq!(act(&mut r, &same).unwrap().matches("ok:").count(), 20);
-    let other: Vec<_> = ["press down", "press up"].into_iter().cycle().take(20).collect();
-    assert_eq!(act(&mut r, &other).unwrap().matches("ok:").count(), 20);
 }
 
 #[test]

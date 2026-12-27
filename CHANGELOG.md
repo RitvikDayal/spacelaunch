@@ -8,8 +8,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 - Filling a form takes a fraction of the time: it looks at the app once per step instead of three times.
 
 **Fixed**
-- A taught task could go wrong because a key overtook the one before it, for example Escape before a search had finished. Each key now waits for the one before.
-- After a taught task failed while your AI was unreachable, the orb did nothing more until you stopped it.
+- When a request waited for an AI that could not be reached, the next ones waited with it, also those that need no AI. Those are done at once now.
 - The orb says at which step a taught task stopped.
 - Linux: another program could cut SpaceLaunch off from the desktop with one odd message (RUSTSEC-2026-0724 in the zbus package). It uses the repaired version now.
 

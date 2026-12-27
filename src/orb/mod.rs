@@ -84,6 +84,8 @@ fn scale(ctx: &Context) -> f32 {
 const STRONG: &str = "strong";
 /// How many requests can wait.
 const MOST_WAITING: usize = 5;
+/// A service that did not answer is taken to be away for this long, until it does.
+const STILL_AWAY: Duration = Duration::from_secs(120);
 const NO_ANSWER: &str = "Your AI does not answer.";
 const STILL_WORKING: &str = "Still working. Press Esc twice to stop it.";
 const CONTROLS: &str =
@@ -311,6 +313,8 @@ struct Orb {
     untouched: Option<(String, Option<isize>)>,
     /// A request the AI could not be reached for, given up for one that needs none.
     given_up: Option<String>,
+    /// The AI that was let go because its service did not answer, and when.
+    left: Option<(String, Instant)>,
     /// What the AI is at, to learn from.
     doing: Option<Doing>,
     practice: Practice,
@@ -535,6 +539,7 @@ impl Orb {
             early: Early::default(),
             untouched: None,
             given_up: None,
+            left: None,
             doing: None,
             practice: Practice::open(),
             changed: None,
@@ -1100,6 +1105,13 @@ impl Orb {
         let wake = move || ctx.request_repaint();
         let mut brain = Brain::start(name, self.brains, program, self.answers.0.clone(), wake)?;
         brain.steers = steers;
+        if self
+            .left
+            .as_ref()
+            .is_some_and(|(n, t)| n == name && t.elapsed() < STILL_AWAY)
+        {
+            brain.presume_away();
+        }
         self.brain = Some(brain);
         Ok(true)
     }
@@ -1135,6 +1147,7 @@ impl Orb {
             if is_away {
                 let first = self.untouched.take().map(|(said, _)| said);
                 self.given_up = first.filter(|s| *s != request.said);
+                self.left = self.brain.as_ref().map(|b| (b.name.clone(), Instant::now()));
                 (self.brain, self.doing) = (None, None);
             }
             let message = self.for_quick(&request);
