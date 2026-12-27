@@ -85,7 +85,7 @@ impl Brain {
             String::from_utf8_lossy(&kept).into_owned()
         });
         std::thread::spawn(move || {
-            let (mut taken, mut before) = (0, String::new());
+            let (mut taken, mut before) = (0, Default::default());
             let is_away = reads_away;
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 taken += u32::from(is_taken(&line));
@@ -176,20 +176,30 @@ fn tries_again(line: &str) -> Option<(u64, u64)> {
     Some((m["attempt"].as_u64()?, m["max_retries"].as_u64()?))
 }
 
-/// What the AI said right before it saves what it learned: nothing else is left
-/// to do then. `before` keeps its words from one line to the next.
-fn early(line: &str, before: &mut String) -> Option<String> {
-    if !line.starts_with(r#"{"type":"assistant""#) {
+/// What the AI said right before it saved what it learned: nothing else is left
+/// to do then. Only once that worked, as it may say that it is saved. `before`
+/// keeps its words from one line to the next, with the calls that save.
+fn early(line: &str, before: &mut (String, Vec<String>)) -> Option<String> {
+    if !line.starts_with(r#"{"type":"assistant""#) && !line.starts_with(r#"{"type":"user""#) {
         return None;
     }
     let m: Value = serde_json::from_str(line).ok()?;
     let mut answer = None;
     for part in m["message"]["content"].as_array()? {
-        match (part["type"].as_str()?, part["name"].as_str()) {
-            ("text", _) => *before = part["text"].as_str()?.trim().into(),
-            ("tool_use", Some(tool)) => {
-                let said = std::mem::take(before);
-                answer = (tool.ends_with("learn") && !said.is_empty()).then_some(said);
+        match part["type"].as_str()? {
+            "text" if m["type"] == "assistant" => *before = (part["text"].as_str()?.trim().into(), vec![]),
+            "tool_use" => match part["name"].as_str()?.ends_with("learn") {
+                true => before.1.push(part["id"].as_str()?.into()),
+                false => *before = Default::default(),
+            },
+            "tool_result" if before.1.iter().any(|id| part["tool_use_id"] == id.as_str()) => {
+                before.1.retain(|id| part["tool_use_id"] != id.as_str());
+                if part["is_error"] == true {
+                    before.0.clear();
+                }
+                if before.1.is_empty() && !before.0.is_empty() {
+                    answer = Some(std::mem::take(&mut before.0));
+                }
             }
             _ => {}
         }
@@ -240,24 +250,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_answer_comes_before_what_was_learned_is_saved() {
+    fn the_answer_comes_once_what_was_learned_is_saved() {
         let say = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"It is 408. "}]}}"#;
-        let tool =
-            |t: &str| format!(r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"{t}"}}]}}}}"#);
-        let mut before = String::new();
-        assert_eq!(early(say, &mut before), None);
-        assert_eq!(
-            early(&tool("mcp__spacelaunch__learn"), &mut before).as_deref(),
-            Some("It is 408.")
+        let tool = |t: &str| {
+            format!(r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"t1","name":"{t}"}}]}}}}"#)
+        };
+        let done = |id: &str, error: bool| {
+            format!(
+                r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"{id}","is_error":{error},"content":"x"}}]}}}}"#
+            )
+        };
+        let run = |lines: &[&str]| {
+            let mut before = Default::default();
+            lines.iter().filter_map(|l| early(l, &mut before)).collect::<Vec<_>>()
+        };
+        let (learn, act) = (&*tool("mcp__spacelaunch__learn"), &*tool("mcp__spacelaunch__act"));
+        let (saved, refused, other) = (&*done("t1", false), &*done("t1", true), &*done("t0", false));
+        assert!(run(&[say, learn]).is_empty(), "not saved yet");
+        assert!(run(&[say, learn, other]).is_empty(), "another result");
+        assert_eq!(run(&[say, learn, saved]), ["It is 408."]);
+        assert!(
+            run(&[say, learn, refused, learn, saved]).is_empty(),
+            "it may have said that it is saved"
         );
-        assert_eq!(early(&tool("mcp__spacelaunch__learn"), &mut before), None, "said once");
-        early(say, &mut before);
-        assert_eq!(
-            early(&tool("mcp__spacelaunch__act"), &mut before),
-            None,
-            "it goes on working"
+        let (two, saved_two) = (&*learn.replace("t1", "t2"), &*done("t2", false));
+        assert!(
+            run(&[say, learn, two, refused, saved_two]).is_empty(),
+            "not all is saved"
         );
-        assert_eq!(early(&tool("mcp__spacelaunch__learn"), &mut before), None);
+        assert_eq!(run(&[say, learn, two, saved, saved_two]).len(), 1);
+        assert!(run(&[say, act, saved, learn, saved]).is_empty(), "it went on working");
     }
 
     #[test]
