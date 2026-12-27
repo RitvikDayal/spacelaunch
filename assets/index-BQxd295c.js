@@ -1,0 +1,1 @@
+import"./modulepreload-polyfill-BnyTyFZV.js";/* empty css             */var e=document.querySelector(`#versus`);matchMedia(`(prefers-reduced-motion: reduce)`).matches||new IntersectionObserver(([t])=>t.isIntersecting?e.play().catch(()=>{}):e.pause(),{threshold:.5}).observe(e);
