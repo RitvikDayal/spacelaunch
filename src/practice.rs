@@ -569,7 +569,7 @@ mod tests {
             "",
         );
         p.hint(&memory, &mut d);
-        let used = "press ctrl+f\ntype \"Revenue\"\npress enter\npress \"Sort Z to A\"";
+        let used = "press \"Find\"\ntype \"Revenue\"\npress enter\npress \"Sort Z to A\"";
         let name = "sort the table by revenue, highest to lowest";
         memory.learn("Mail", name, used).unwrap();
         // On the way there it looked around.
