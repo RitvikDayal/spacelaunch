@@ -217,7 +217,7 @@ pub fn start(wait: Wait, window: isize, news: impl FnOnce(String) + Send + 'stat
         };
         let done = match (&wait, &sign) {
             (Wait::Shows(words), _) => format!("{app} shows \u{201c}{words}\u{201d} now."),
-            (_, Some(s)) => format!("{app} is done: {} is gone.", s.told()),
+            (_, Some(s)) => format!("{app} looks done: {} is gone.", s.told()),
             _ => String::new(),
         };
         let word = watch(look, is_over, id).map(|end| match end {
