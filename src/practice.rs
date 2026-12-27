@@ -174,6 +174,12 @@ fn saved(said: &str, learned: &str) -> Option<Plan> {
     instant::plan(said, learned).filter(|p| matches!(p, Plan::Lines(_)))
 }
 
+/// Whether the saved lines were all run and end where the work ended.
+fn is_to_the_end(saved: &[String], did: &[String]) -> bool {
+    let last = |l: &[String]| l.iter().rfind(|l| !l.starts_with("wait")).map(|l| l.to_lowercase());
+    last(saved) == last(did) && saved.iter().all(|s| did.iter().any(|d| d.eq_ignore_ascii_case(s)))
+}
+
 /// Only the words: an AI adds a full stop or a capital.
 fn bare(s: &str) -> String {
     let words = s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
@@ -298,7 +304,11 @@ impl Practice {
             // With a blank for what the user said, it is. All that was done goes first: the AI can have left out too much.
             let needs_ai = pattern(&doing.said, &doing.steps, true).is_none();
             let general = match now_before {
-                Some(Plan::Lines(l)) if doing.taught && !doing.mixed && needs_ai => pattern(&doing.said, &l, true),
+                Some(Plan::Lines(l))
+                    if doing.taught && !doing.mixed && (needs_ai || is_to_the_end(&l, &doing.steps)) =>
+                {
+                    pattern(&doing.said, &l, true)
+                }
                 _ => None,
             };
             let app = name(memory, &doing.app, &doing.title);
@@ -561,6 +571,21 @@ mod tests {
             panic!("not saved")
         };
         assert_eq!(lines, ["fill \"Search\" \"Waves\"", "press \"Details\""]);
+
+        // The AI added it twice by mistake, and left that out when it saved the task.
+        let right = ["press \"New item\"", "type \"Item\" \"Milk\"", "press \"Add\""];
+        let mut d = Doing::new("add Milk to the list and remember how to do this", "Player", "");
+        p.hint(&memory, &mut d);
+        memory
+            .learn("Player", "add Milk to the list", &right.join("\n"))
+            .unwrap();
+        d.did("Player", steps(&[right, right].concat()));
+        p.done(&memory, d);
+        let plan = instant::plan("add Eggs to the list", &memory.recall("Player", ""));
+        let Some(Plan::Lines(lines)) = plan else {
+            panic!("not saved")
+        };
+        assert_eq!(lines.len(), 3, "{lines:?}");
     }
 
     #[test]

@@ -857,6 +857,7 @@ impl Hand {
             let step = match step {
                 Step::Draw(strokes) => match self.draw(&strokes) {
                     Ok(()) => {
+                        self.menu = false;
                         self.did.push(r);
                         out += &format!("ok: drew {} strokes\n", strokes.len());
                         continue;
