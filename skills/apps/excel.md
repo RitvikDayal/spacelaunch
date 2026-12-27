@@ -2,7 +2,7 @@
 
 Typing into the selected cell: `type "text"`, then `press Tab` for the cell to the right or `press Enter` for the one below. Formulas start with =.
 `press "C2"` opens that cell for editing, and the ribbon is grey until `press Escape`. To select it, use "go to cell" below.
-To reach a column by its heading, also when it has moved: `press ctrl+home`, `press ctrl+f`, `type` the heading, `press Enter`, `press Escape`, `press Down`.
+To reach a column by its heading, also when it has moved: `press ctrl+end`, `press Down`, `press Right`, `press ctrl+f`, `type` the heading, `press Enter`, `press Escape`, `press Down`. The search then starts at the first cell, and takes the first one that contains the text: check that it is the heading, and do not `learn` this way when a cell before it contains the word too, such as "Net revenue" before "Revenue".
 To sort a table, select a value in the column, not its heading, then `press "Data"` and `press "Sort Largest to Smallest"` or `press "Sort Smallest to Largest"`; in a column of text they are "Sort Z to A" and "Sort A to Z", in a column of dates "Sort Newest to Oldest" and "Sort Oldest to Newest". The table is sorted at once: do not sort it again.
 
 ## new workbook
