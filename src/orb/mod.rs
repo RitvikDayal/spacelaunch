@@ -2086,6 +2086,8 @@ impl Orb {
         let [left, top, right, bottom] = paint::around(&self.marks, k);
         let size = vec2(right - left, bottom - top) / k;
         let mut window = window(MARKS_TITLE, size).with_mouse_passthrough(true);
+        // Each time: it is open for seconds, and black where Windows forgot this.
+        desk::see_through(MARKS_TITLE);
         if !desk::place(MARKS_TITLE, [left, top]) {
             window = window.with_position(pos2(left / k, top / k));
         }
@@ -2225,7 +2227,6 @@ impl eframe::App for Orb {
         // be opaque, and would hide the orb.
         if cfg!(any(windows, target_os = "macos")) || far || self.goal.is_some() {
             self.cursor_window(ctx, far, pose, seconds);
-            self.marks_window(ctx);
             // Windows can forget this while the window is open, and a black square covers the orb.
             if self.flown < 4 || self.flown.is_multiple_of(20) {
                 desk::see_through(CURSOR_TITLE);
@@ -2234,6 +2235,7 @@ impl eframe::App for Orb {
         } else {
             self.flown = 0;
         }
+        self.marks_window(ctx);
         if let Some(at) = desk::pointer() {
             self.let_clicks_through(ctx, here(at.into()), pose.orb, panel);
         }

@@ -384,15 +384,15 @@ pub fn marks(p: &Painter, marks: &[Mark], light: Rgb, corner: [f32; 2], k: f32) 
     let (dark, light) = (Color32::from_black_alpha(110), color(light, 1.0));
     // Dark under light, so it shows on any app.
     let both = [Stroke::new(6.5_f32, dark), Stroke::new(3.0_f32, light)];
-    let mut taken: Vec<Rect> = vec![];
+    let mut words = vec![];
     for m in marks {
         let on = place(m.on).expand(5.0);
-        let mut beside = on;
+        let mut beside = Beside::Thing(on);
         match m.shape {
             link::Shape::Circle => {
                 let shape = |s| egui::epaint::EllipseShape::stroke(on.center(), on.size() * 0.5 + vec2(7.0, 5.0), s);
                 p.extend(both.map(|s| shape(s).into()));
-                beside = on.expand2(vec2(7.0, 5.0));
+                beside = Beside::Thing(on.expand2(vec2(7.0, 5.0)));
             }
             link::Shape::Box => {
                 p.extend(both.map(|s| Shape::rect_stroke(on, CornerRadius::same(7), s, StrokeKind::Middle)))
@@ -402,8 +402,10 @@ pub fn marks(p: &Painter, marks: &[Mark], light: Rgb, corner: [f32; 2], k: f32) 
             }
             link::Shape::Arrow => {
                 // From another thing, or from the free side.
-                let from = m.from.map(|f| place(f).center());
-                let start = from.unwrap_or(on.center() + vec2(-on.width() / 2.0 - 70.0, on.height() / 2.0 + 50.0));
+                let start = match m.from.map(|f| place(f).expand(5.0)) {
+                    Some(from) => edge(from, on.center()),
+                    None => on.center() + vec2(-on.width() / 2.0 - 70.0, on.height() / 2.0 + 50.0),
+                };
                 let tip = edge(on, start);
                 let along = (tip - start).normalized();
                 let side = vec2(-along.y, along.x);
@@ -412,13 +414,23 @@ pub fn marks(p: &Painter, marks: &[Mark], light: Rgb, corner: [f32; 2], k: f32) 
                     p.line_segment([start, tip], s);
                     p.add(Shape::line(vec![wing(1.0), tip, wing(-1.0)], s));
                 }
-                beside = Rect::from_center_size(from.map_or(start, |f| f + (tip - f) * 0.5), vec2(8.0, 8.0));
+                beside = Beside::Line(start, tip);
             }
         }
-        if !m.text.is_empty() {
-            taken.push(label(p, &m.text, beside, &taken));
-        }
+        words.push((m.text.as_str(), beside));
     }
+    // Over all lines, and not on what is marked.
+    let mut taken: Vec<Rect> = marks.iter().map(|m| place(m.on)).collect();
+    for (text, beside) in words.into_iter().filter(|(t, _)| !t.is_empty()) {
+        taken.push(label(p, text, beside, &taken));
+    }
+}
+
+/// What words belong to.
+#[derive(Clone, Copy)]
+enum Beside {
+    Thing(Rect),
+    Line(Pos2, Pos2),
 }
 
 /// Where the line from `start` to the middle of `on` meets its side.
@@ -428,17 +440,29 @@ fn edge(on: Rect, start: Pos2) -> Pos2 {
     on.center() + away / share.max(1.0)
 }
 
-/// Words under a mark, or where nothing else is written yet.
-fn label(p: &Painter, text: &str, on: Rect, taken: &[Rect]) -> Rect {
+/// Words beside a mark, where nothing else is yet.
+fn label(p: &Painter, text: &str, beside: Beside, taken: &[Rect]) -> Rect {
     let words = p.layout(text.into(), FontId::proportional(15.0), Color32::WHITE, 220.0);
     let size = words.size() + vec2(18.0, 10.0);
-    let c = on.center();
-    let spots = [
-        pos2(c.x, on.bottom() + 6.0 + size.y / 2.0),
-        pos2(c.x, on.top() - 6.0 - size.y / 2.0),
-        pos2(on.right() + 6.0 + size.x / 2.0, c.y),
-        pos2(on.left() - 6.0 - size.x / 2.0, c.y),
-    ];
+    let half = size / 2.0 + Vec2::splat(6.0);
+    let spots = match beside {
+        Beside::Thing(on) => {
+            let c = on.center();
+            [
+                pos2(c.x, on.bottom() + half.y),
+                pos2(c.x, on.top() - half.y),
+                pos2(on.right() + half.x, c.y),
+                pos2(on.left() - half.x, c.y),
+            ]
+        }
+        Beside::Line(start, tip) => {
+            let along = (tip - start).normalized();
+            // As far as the words reach towards the line.
+            let away = vec2(-along.y, along.x) * (half.x * along.y.abs() + half.y * along.x.abs());
+            let (middle, first) = (start + (tip - start) * 0.5, start + (tip - start) * 0.2);
+            [middle + away, middle - away, first + away, first - away]
+        }
+    };
     let at = spots.map(|s| Rect::from_center_size(s, size));
     let free = |r: &&Rect| !taken.iter().any(|t| t.intersects(**r));
     let place = *at.iter().find(free).unwrap_or(&at[0]);
@@ -475,9 +499,20 @@ mod tests {
         let ctx = egui::Context::default();
         let _ = ctx.run(Default::default(), |ctx| {
             let p = ctx.debug_painter();
-            let one = label(&p, "first", on, &[]);
-            let two = label(&p, "second", on, &[one]);
+            let one = label(&p, "first", Beside::Thing(on), &[]);
+            let two = label(&p, "second", Beside::Thing(on), &[one]);
             assert!(!one.intersects(two) && !one.intersects(on));
+            // Words do not lie on their own arrow, whichever way it goes.
+            for tip in [
+                pos2(400.0, 0.0),
+                pos2(300.0, 290.0),
+                pos2(20.0, 310.0),
+                pos2(310.0, 700.0),
+            ] {
+                let start = pos2(300.0, 300.0);
+                let words = label(&p, "2. Then sort", Beside::Line(start, tip), &[]);
+                assert!((0..=100).all(|i| !words.contains(start + (tip - start) * (i as f32 / 100.0))));
+            }
         });
     }
 }
