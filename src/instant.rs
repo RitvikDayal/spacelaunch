@@ -498,9 +498,29 @@ impl Runner {
     }
 }
 
+/// The line where it stopped, when it got that far.
+pub fn stopped_at(tried: &str) -> Option<&str> {
+    let line = tried
+        .lines()
+        .find_map(|l| l.strip_prefix("FAILED: ").or(l.strip_prefix("UNCONFIRMED: ")))?;
+    // What stands in quotes can hold a colon too.
+    let (mut quoted, mut escaped) = (false, false);
+    let end = line.char_indices().find(|(i, c)| {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = quoted,
+            '"' => quoted = !quoted,
+            _ => {}
+        }
+        !quoted && line[*i..].starts_with(": ")
+    });
+    end.map(|(i, _)| &line[..i])
+}
+
 /// `spacelaunch instant`: does what `plan` finds, for the orb. It speaks the
 /// same lines as the AI does; an error means the AI has to do it.
 pub fn serve(input: impl BufRead, mut output: impl Write, session: Session) -> Result<(), String> {
+    link::NO_AI.store(true, std::sync::atomic::Ordering::Relaxed);
     // Listing the installed apps takes a second, so it starts right away.
     std::thread::spawn(platform::installed_once);
     let mut runner = Runner {
@@ -539,6 +559,16 @@ pub fn serve(input: impl BufRead, mut output: impl Write, session: Session) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_the_line_where_it_stopped() {
+        let at = |out: &str| stopped_at(out).map(str::to_string);
+        let tried =
+            "ok: press enter\nFAILED: fill \"Note\" \"Total: \\\"5\\\": x\": not there\nLater lines were not run.\n";
+        assert_eq!(at(tried).as_deref(), Some(r#"fill "Note" "Total: \"5\": x""#));
+        assert_eq!(at("UNCONFIRMED: type \"a\": sent, but").as_deref(), Some("type \"a\""));
+        assert_eq!(at("no window"), None);
+    }
 
     #[test]
     fn only_a_plain_yes_is_a_yes() {

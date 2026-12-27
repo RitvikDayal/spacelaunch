@@ -143,6 +143,11 @@ impl Brain {
         (self.busy, self.used) = (self.steers && taken < self.asked, Instant::now());
     }
 
+    /// Its service did not answer a moment ago. It says so itself only after some tries.
+    pub fn presume_away(&self) {
+        self.away.store(true, Relaxed);
+    }
+
     pub fn is_away(&self) -> bool {
         self.busy && self.away.load(Relaxed)
     }

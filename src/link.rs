@@ -70,6 +70,8 @@ pub struct News {
     pub did: Vec<String>,
     /// Set for a question: where the answer goes.
     pub reply: Option<Sender<bool>>,
+    /// From the part that needs no AI.
+    pub no_ai: bool,
 }
 
 const MAX_MESSAGE: u64 = 16 * 1024;
@@ -77,6 +79,8 @@ const QUICK: Duration = Duration::from_millis(300);
 
 /// Set by tests that use a pretend app, which the user's orb must not show.
 pub static MUTE: AtomicBool = AtomicBool::new(false);
+/// This process is the part that needs no AI.
+pub static NO_AI: AtomicBool = AtomicBool::new(false);
 
 fn file() -> Option<PathBuf> {
     Some(config::path()?.with_file_name("orb"))
@@ -84,10 +88,11 @@ fn file() -> Option<PathBuf> {
 
 /// Connect to the orb and send one message; gives the connection and the
 /// word its answer must start with.
-fn send(message: Value) -> Option<(TcpStream, String)> {
+fn send(mut message: Value) -> Option<(TcpStream, String)> {
     if cfg!(test) || MUTE.load(Relaxed) {
         return None;
     }
+    message["no_ai"] = NO_AI.load(Relaxed).into();
     let text = std::fs::read_to_string(file()?).ok()?;
     let mut parts = text.split_whitespace();
     let (port, key, proof) = (parts.next()?.parse::<u16>().ok()?, parts.next()?, parts.next()?);
@@ -202,6 +207,7 @@ fn hear(mut s: TcpStream, key: &str, proof: &str, news: impl Fn(News)) -> Option
         ring: message["ring"].as_f64().map(|r| r as f32),
         marks,
         reply: (state == State::Asking).then_some(reply),
+        no_ai: message["no_ai"] == true,
     });
     if state == State::Asking {
         let yes = answer.recv_timeout(Duration::from_secs(ASK_SECONDS)).unwrap_or(false);
@@ -238,7 +244,8 @@ mod tests {
             (n.state, n.text.as_str(), n.at),
             (State::Acting, "hi", Some([5.0, -7.5]))
         );
-        assert_eq!((answer.as_str(), n.ring), ("", None));
+        assert_eq!((answer.as_str(), n.ring, n.no_ai), ("", None, false));
+        assert!(talk(r#"key {"state":"acting","no_ai":true}"#, true).0.unwrap().no_ai);
         let (n, _) = talk(r#"key {"state":"acting","text":"here","at":[5,7],"ring":30}"#, true);
         assert_eq!(n.unwrap().ring, Some(30.0));
         let mark = Mark {

@@ -25,6 +25,8 @@ struct Rig {
     /// During which read of the controls the user presses Esc twice.
     esc_at: Rc<Cell<Option<u32>>>,
     cut: Rc<Cell<bool>>,
+    /// What the app puts into its search field when a button is pressed.
+    fills: Rc<Cell<Option<&'static str>>>,
 }
 
 /// The fake screen with a window that tests can move.
@@ -59,6 +61,8 @@ struct Interrupted(
     Rc<RefCell<Vec<UserEvent>>>,
     /// Whether it was too much to read.
     Rc<Cell<bool>>,
+    Rc<Cell<Option<&'static str>>>,
+    Rc<RefCell<Vec<AxNode>>>,
 );
 
 impl Accessibility for Interrupted {
@@ -73,6 +77,9 @@ impl Accessibility for Interrupted {
         self.3.get()
     }
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
+        if let Some(text) = self.4.get() {
+            self.5.borrow_mut()[0].children[0].value = Some(text.into());
+        }
         self.0.act(target, element, action)
     }
 }
@@ -128,7 +135,15 @@ fn rig_mode(yes: bool, change: impl Fn(&mut AxNode) + 'static, consent: Consent)
     let user: Rc<RefCell<Vec<UserEvent>>> = Rc::default();
     let esc_at: Rc<Cell<Option<u32>>> = Rc::default();
     let cut: Rc<Cell<bool>> = Rc::default();
-    backends.ax = Box::new(Interrupted(backends.ax, esc_at.clone(), user.clone(), cut.clone()));
+    let fills: Rc<Cell<Option<&'static str>>> = Rc::default();
+    backends.ax = Box::new(Interrupted(
+        backends.ax,
+        esc_at.clone(),
+        user.clone(),
+        cut.clone(),
+        fills.clone(),
+        fake.tree.clone(),
+    ));
     let drawn: Rc<RefCell<Vec<Stroke>>> = Rc::default();
     let ctrl: Rc<Cell<u32>> = Rc::default();
     let held = ctrl.clone();
@@ -162,6 +177,7 @@ fn rig_mode(yes: bool, change: impl Fn(&mut AxNode) + 'static, consent: Consent)
         ctrl,
         esc_at,
         cut,
+        fills,
     }
 }
 
@@ -299,7 +315,7 @@ fn escape_twice_stops_for_good() {
 
 #[test]
 fn escape_twice_during_a_read_stops_what_comes_after_it() {
-    for (line, reads) in [("press \"Bold\"", 3), ("press a", 2)] {
+    for (line, reads) in [("press \"Bold\"", 2), ("press a", 2)] {
         let mut stopped = 0;
         for read in 0..6 {
             let mut r = rig(true);
@@ -314,6 +330,22 @@ fn escape_twice_during_a_read_stops_what_comes_after_it() {
         }
         assert_eq!(stopped, reads, "{line}: every read before it acts");
     }
+}
+
+#[test]
+fn a_control_that_changes_while_the_user_decides_is_not_pressed() {
+    let mut r = rig_with(true, |w| w.children[2].title = Some("Pay".into()));
+    let out = act(&mut r, &["press \"Send\""]).unwrap();
+    assert!(out.contains("changed") && r.asked.borrow().len() == 1, "{out}");
+    assert!(r.fake.acted.borrow().is_empty());
+}
+
+#[test]
+fn what_a_step_changed_is_not_taken_for_what_the_next_one_typed() {
+    let mut r = rig(true);
+    r.fills.set(Some("lost"));
+    let out = act(&mut r, &["press \"Bold\"", r#"type "lost""#]).unwrap();
+    assert!(out.contains("UNCONFIRMED") && out.matches("ok:").count() == 1, "{out}");
 }
 
 #[test]

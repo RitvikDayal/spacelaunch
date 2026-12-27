@@ -86,6 +86,8 @@ fn scale(ctx: &Context) -> f32 {
 const STRONG: &str = "strong";
 /// How many requests can wait.
 const MOST_WAITING: usize = 5;
+/// A service that did not answer is taken to be away for this long, until it does.
+const STILL_AWAY: Duration = Duration::from_secs(120);
 const NO_ANSWER: &str = "Your AI does not answer.";
 const STILL_WORKING: &str = "Still working. Press Esc twice to stop it.";
 const CONTROLS: &str =
@@ -313,6 +315,8 @@ struct Orb {
     untouched: Option<(String, Option<isize>)>,
     /// A request the AI could not be reached for, given up for one that needs none.
     given_up: Option<String>,
+    /// The AI that was let go because its service did not answer, and when.
+    left: Option<(String, Instant)>,
     /// What the AI is at, to learn from.
     doing: Option<Doing>,
     practice: Practice,
@@ -539,6 +543,7 @@ impl Orb {
             early: Early::default(),
             untouched: None,
             given_up: None,
+            left: None,
             doing: None,
             practice: Practice::open(),
             changed: None,
@@ -1067,6 +1072,29 @@ impl Orb {
         self.front = front;
     }
 
+    /// The AI cannot be reached and has done nothing yet, nor may it for minutes.
+    fn is_away(&self) -> bool {
+        self.untouched.is_some() && self.orders.open == 0 && self.brain.as_ref().is_some_and(Brain::is_away)
+    }
+
+    /// The next request that waits goes first when it needs no AI and the AI is away.
+    fn run_past(&mut self) {
+        let talks = self.talk.on || self.talk.reading || self.typing.is_some() || !self.questions.is_empty();
+        if talks || !self.is_away() || self.quick.as_ref().is_some_and(|q| q.busy) {
+            return;
+        }
+        let Some((request, asked_in)) = self.next.front().cloned() else {
+            return;
+        };
+        let front = std::mem::replace(&mut self.front, asked_in);
+        let looked = self.look_at(&request);
+        if looked.app.is_some() && self.needs_no_ai(&looked) && asked_in.is_none_or(desk::raise) {
+            self.next.pop_front();
+            self.run(&request);
+        }
+        self.front = front;
+    }
+
     /// Say why it failed. What waits can build on it, so that is not done either.
     fn fail(&mut self, why: &str) {
         let more = if self.next.is_empty() {
@@ -1126,6 +1154,13 @@ impl Orb {
         let wake = move || ctx.request_repaint();
         let mut brain = Brain::start(name, self.brains, program, self.answers.0.clone(), wake)?;
         brain.steers = steers;
+        if self
+            .left
+            .as_ref()
+            .is_some_and(|(n, t)| n == name && t.elapsed() < STILL_AWAY)
+        {
+            brain.presume_away();
+        }
         self.brain = Some(brain);
         Ok(true)
     }
@@ -1155,11 +1190,13 @@ impl Orb {
         let memory = config::load().map(|c| c.memory()).unwrap_or_default();
         self.practice.is_wrong(&memory, &request.said);
         // An AI that cannot be reached has done nothing yet, and may not for minutes.
-        let is_away = self.untouched.is_some() && self.brain.as_ref().is_some_and(Brain::is_away);
-        let is_free = !self.working() || is_away && self.orders.open == 0;
+        let is_away = self.is_away();
+        let is_free = !self.working() || is_away;
         if request.app.is_some() && is_free && self.needs_no_ai(&request) {
             if is_away {
-                self.given_up = self.untouched.take().map(|(said, _)| said);
+                let first = self.untouched.take().map(|(said, _)| said);
+                self.given_up = first.filter(|s| *s != request.said);
+                self.left = self.brain.as_ref().map(|b| (b.name.clone(), Instant::now()));
                 (self.brain, self.doing) = (None, None);
             }
             let message = self.for_quick(&request);
@@ -1194,8 +1231,9 @@ impl Orb {
     }
 
     fn needs_no_ai(&self, request: &Request) -> bool {
-        // What comes after a question of the AI's is the answer to it.
-        if self.brain.is_some() && self.answer.contains('?') {
+        // What comes after a question of the AI's is the answer to it. When it is
+        // busy, it has that already.
+        if self.brain.as_ref().is_some_and(|b| !b.busy) && self.answer.contains('?') {
             return false;
         }
         match instant::plan(&request.said, &request.learned) {
@@ -1228,8 +1266,13 @@ impl Orb {
         let said = request.said.clone();
         // One more request while it works: the first may have been acted on.
         let alone = !self.working();
+        let before = self.untouched.take();
         self.hand_over(request, "")?;
-        self.untouched = alone.then_some((said, self.front));
+        self.untouched = match before {
+            _ if alone => Some((said, self.front)),
+            Some((first, asked_in)) if first.ends_with(&said) => Some((first, asked_in)),
+            before => before.map(|(first, asked_in)| (format!("{first}. {said}"), asked_in)),
+        };
         Ok(())
     }
 
@@ -1456,6 +1499,7 @@ impl Orb {
                         let what = format!("{NO_ANSWER} Trying again, {n} of {of}. Esc twice stops it.");
                         self.show(State::Thinking, what);
                     }
+                    self.run_past();
                     continue;
                 }
                 Said::Early(a) => {
@@ -1610,7 +1654,11 @@ impl Orb {
                     self.unheard
                         .push(format!("Tried for this request, by the steps you learned:\n{tried}"));
                 }
-                self.show(State::Thinking, request.said.as_str());
+                let what = match instant::stopped_at(&tried) {
+                    Some(line) => format!("The steps I know stopped at: {line}. Now your AI does it."),
+                    None => request.said.clone(),
+                };
+                self.show(State::Thinking, what);
                 match self.start_ai(request) {
                     Ok(()) => self.ask_first(),
                     Err(e) => self.fail(&e),
@@ -1625,7 +1673,10 @@ impl Orb {
     /// What a session says.
     fn hear(&mut self, n: News) {
         if !n.did.is_empty() {
-            self.untouched = None;
+            // What was done without the AI can be heard after it was asked.
+            if !n.no_ai {
+                self.untouched = None;
+            }
             for line in &n.did {
                 let (verb, rest) = line.split_once(' ').unwrap_or((line, ""));
                 let text = match verb {
@@ -1638,7 +1689,7 @@ impl Orb {
                 };
                 self.changed = text.map(|t| (n.text.clone(), t));
             }
-            if let Some(d) = &mut self.doing {
+            if let Some(d) = self.doing.as_mut().filter(|_| !n.no_ai) {
                 d.did(&n.text, n.did);
             }
             return;
@@ -1654,7 +1705,9 @@ impl Orb {
         }
         match n.state {
             State::Acting => {
-                self.untouched = None;
+                if !n.no_ai {
+                    self.untouched = None;
+                }
                 self.tap = 1.0;
                 self.goal = n.at.map(|[x, y]| vec2(x, y)).or(self.goal);
                 self.ring = n.ring.map(|r| (r, Instant::now()));

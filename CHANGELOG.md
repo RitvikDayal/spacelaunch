@@ -8,7 +8,13 @@ What changed for users, newest first. A pull request that users notice adds a li
 - "Tell me when this is done": SpaceLaunch watches a download, an export, a build or an AI that writes, and tells you when it looks finished. "Tell me when it says ..." waits for words. No AI and no picture are used. Not in a terminal, and Windows only so far.
 - "Show me how" can mark several places at once: circles, boxes, underlines and arrows, with a few words beside each. Your clicks go through them, and the next one takes them away. Windows and macOS.
 
+**Faster**
+- Filling a form takes a fraction of the time: it looks at the app once per step instead of three times.
+
 **Fixed**
+- When a request waited for an AI that could not be reached, the next ones waited with it, also those that need no AI. Those are done at once now.
+- The orb says at which step a taught task stopped.
+- "When the web session is done, ..." ran also when that session was only cut off by its usage limit. It now waits until the limit is over, in case the session goes on. If it does not, or nobody knows how long the limit lasts, the work is left out. The orb says when a limit stopped a session.
 - Windows: SpaceLaunch could stop in the middle of a task and never go on, in any app, when the screen capture of Windows did not answer. It now waits four seconds at most and then lets the window draw its own picture.
 
 ## 0.9.1 (2026-12-27)
