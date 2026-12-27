@@ -4,6 +4,10 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+## 0.10.1 (2026-12-28)
+
+Tasks you taught it no longer rush ahead of a search.
+
 **Fixed**
 - A taught task could go on before a search that Enter had started was finished, and then work in the wrong column. In our Excel test that happened in 2 of 27 repeats. After Enter it now waits for a change in the app, for about half a second at most.
 
