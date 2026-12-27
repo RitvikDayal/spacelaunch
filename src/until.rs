@@ -203,6 +203,13 @@ fn goes_on(pick: &Pick, now: &[Sign]) -> bool {
     })
 }
 
+/// A browser by the name at the end of its title, as "msedge" says little.
+fn called(app: &str, title: &str) -> String {
+    let name = title.rsplit(" - ").next().filter(|n| *n != title && n.len() < 40);
+    // Edge writes an invisible sign into its own name.
+    name.map_or(app.into(), |n| n.replace('\u{200b}', ""))
+}
+
 /// Whole words only: "ready" is not in "already".
 fn shows(words: &str, w: &Window) -> bool {
     let Ok(find) = Regex::new(&format!(r"(?i)(?:^|\W){}(?:\W|$)", regex::escape(words))) else {
@@ -282,11 +289,17 @@ fn find(
     let look = move || platform::signs(window);
     let closed = || format!("The window of {app} is closed.");
     let first = look()?.ok_or_else(closed)?;
+    let is_browser = BROWSERS.contains(&&*app.to_lowercase());
+    let app = if is_browser {
+        called(&app, &first.title)
+    } else {
+        app.clone()
+    };
     let (pick, said) = match &wait {
         Wait::Shows(words) if shows(words, &first) => {
             return Err(format!("{app} shows \u{201c}{words}\u{201d} already."));
         }
-        Wait::Shows(words) => (None, format!("I tell you when {app} shows \u{201c}{words}\u{201d}.")),
+        Wait::Shows(words) => (None, format!("I'll tell you when {app} shows \u{201c}{words}\u{201d}.")),
         Wait::Done { named } => {
             let mut pick = working(&first.signs, &[], false);
             let mut before = first.signs.clone();
@@ -313,9 +326,9 @@ fn find(
             };
             let said = match &pick.sign {
                 s if pick.still.contains(s) => {
-                    format!("The progress bar in {app} has not moved yet. I tell you when it is full or gone.")
+                    format!("The progress bar in {app} has not moved yet. I'll tell you when it is full or gone.")
                 }
-                s => format!("I tell you when {} in {app} is gone.", s.told()),
+                s => format!("I'll tell you when {} in {app} is gone.", s.told()),
             };
             let pick = Pick {
                 still: pick.still.into_iter().filter(|s| *s != pick.sign).collect(),
@@ -337,7 +350,6 @@ fn find(
             (_, Some(p)) => format!("{app} looks done: {} is gone.", p.sign.told()),
             _ => String::new(),
         };
-        let is_browser = BROWSERS.contains(&&*app.to_lowercase());
         let mut title = key(&first.title);
         let is_over = |w: &Window| match (&wait, &pick) {
             (Wait::Shows(words), _) => shows(words, w),
@@ -417,6 +429,13 @@ fn watch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_browser_goes_by_its_own_name() {
+        let edge = "Trip to the lake - [InPrivate] - Microsoft\u{200b} Edge";
+        assert_eq!(called("msedge", edge), "Microsoft Edge");
+        assert_eq!(called("chrome", "ChatGPT"), "chrome");
+    }
 
     fn sign(kind: Kind, name: &str) -> Sign {
         Sign {
