@@ -694,12 +694,12 @@ fn sessions(s: &mut Session, args: &Value) -> Result<String, String> {
         }
     }
     let changes = deed.question().is_some() && s.consent != Consent::DryRun;
-    let answer = deed.act(&settings, s.consent, &|| true)?;
-    // The orb must not take this AI for one that has done nothing yet.
+    let answer = deed.act(&settings, s.consent, &|| true);
+    // Also when it failed, for a part of it can be done: this AI is not one that did nothing yet.
     if changes {
         link::did("sessions", &["sessions".into()]);
     }
-    Ok(answer)
+    answer
 }
 
 fn answer(session: &mut Session, images: bool, method: &str, params: &Value) -> Result<Value, (i32, String)> {
