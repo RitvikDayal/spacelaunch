@@ -2,7 +2,9 @@
 
 What changed for users, newest first. A pull request that users notice adds a line under "Unreleased".
 
-## Unreleased
+## 0.9.1 (2026-12-27)
+
+A security fix for Linux, and the orb says "saved" only when it is.
 
 **Fixed**
 - After "and remember how to do this", the orb could say for a moment that the steps are saved when they were not. It now waits until they are.
