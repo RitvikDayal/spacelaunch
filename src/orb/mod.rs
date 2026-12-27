@@ -85,6 +85,8 @@ fn scale(ctx: &Context) -> f32 {
 const STRONG: &str = "strong";
 /// How many requests can wait.
 const MOST_WAITING: usize = 5;
+/// A service that did not answer is taken to be away for this long, until it does.
+const STILL_AWAY: Duration = Duration::from_secs(120);
 const NO_ANSWER: &str = "Your AI does not answer.";
 const STILL_WORKING: &str = "Still working. Press Esc twice to stop it.";
 const CONTROLS: &str =
@@ -273,6 +275,17 @@ enum Crew {
     News(String),
 }
 
+/// A request that waits for the one before it.
+#[derive(Clone)]
+struct Next {
+    said: String,
+    /// The window it was said in.
+    front: Option<isize>,
+    /// It was said when the AI did not answer, with nothing else waiting: it
+    /// is not about what the AI was asked before it.
+    knew: bool,
+}
+
 struct Orb {
     liquid: Liquid,
     mood: Mood,
@@ -312,6 +325,8 @@ struct Orb {
     untouched: Option<(String, Option<isize>)>,
     /// A request the AI could not be reached for, given up for one that needs none.
     given_up: Option<String>,
+    /// The AI that was let go because its service did not answer, and when.
+    left: Option<(String, Instant)>,
     /// What the AI is at, to learn from.
     doing: Option<Doing>,
     practice: Practice,
@@ -355,8 +370,8 @@ struct Orb {
     below: bool,
     through: bool,
     last: Instant,
-    /// Requests for after this one, each with the window it was said in.
-    next: VecDeque<(String, Option<isize>)>,
+    /// Requests for after this one.
+    next: VecDeque<Next>,
     /// The first run, until it is done.
     guide: Option<Guide>,
     /// Of the window; the first run needs a larger one.
@@ -538,6 +553,7 @@ impl Orb {
             early: Early::default(),
             untouched: None,
             given_up: None,
+            left: None,
             doing: None,
             practice: Practice::open(),
             changed: None,
@@ -901,7 +917,11 @@ impl Orb {
             self.show(State::Thinking, "Five requests are waiting already.");
             return false;
         }
-        self.next.push_back((request.into(), self.front));
+        self.next.push_back(Next {
+            said: request.into(),
+            front: self.front,
+            knew: self.is_away() && self.next.is_empty(),
+        });
         self.show(State::Thinking, format!("After this: {request}"));
         true
     }
@@ -951,7 +971,11 @@ impl Orb {
                 }
                 // Not over what the user says now.
                 Crew::Not(_, request, front) if self.talk.on || self.talk.reading => {
-                    self.next.push_back((request, front));
+                    self.next.push_back(Next {
+                        said: request,
+                        front,
+                        knew: false,
+                    });
                 }
                 // About the window the user was in then.
                 Crew::Not(_, request, front) => {
@@ -1010,7 +1034,12 @@ impl Orb {
             // It would be taken for the answer.
             return self.show(State::Done, shorten(&self.answer) + " I wait for your answer.");
         }
-        let Some((request, asked_in)) = self.next.pop_front() else {
+        let Some(Next {
+            said: request,
+            front: asked_in,
+            ..
+        }) = self.next.pop_front()
+        else {
             return;
         };
         // It is about the window the user was in then, not another one of that app.
@@ -1019,6 +1048,39 @@ impl Orb {
         }
         let front = std::mem::replace(&mut self.front, asked_in);
         self.run(&request);
+        self.front = front;
+    }
+
+    /// The AI cannot be reached and has done nothing yet, nor may it for minutes.
+    fn is_away(&self) -> bool {
+        self.untouched.is_some() && self.orders.open == 0 && self.brain.as_ref().is_some_and(Brain::is_away)
+    }
+
+    /// The next request that waits goes first when it needs no AI and the AI is away.
+    fn run_past(&mut self) {
+        let talks = self.talk.on || self.talk.reading || self.typing.is_some() || !self.questions.is_empty();
+        if talks || !self.is_away() || self.quick.as_ref().is_some_and(|q| q.busy) {
+            return;
+        }
+        let Some(Next {
+            said: request,
+            front: asked_in,
+            knew,
+        }) = self.next.front().cloned()
+        else {
+            return;
+        };
+        let front = std::mem::replace(&mut self.front, asked_in);
+        let looked = self.look_at(&request);
+        let plan = instant::plan(&looked.said, &looked.learned);
+        if looked.app.is_some()
+            && goes_past(knew, plan.as_ref())
+            && self.needs_no_ai(&looked)
+            && asked_in.is_none_or(desk::raise)
+        {
+            self.next.pop_front();
+            self.run(&request);
+        }
         self.front = front;
     }
 
@@ -1051,6 +1113,7 @@ impl Orb {
         let now = config::changed();
         if now != self.settled && !self.working() {
             (self.brain, self.quick, self.peeking) = (None, None, None);
+            self.left = None;
             self.settled = now;
         }
     }
@@ -1081,6 +1144,13 @@ impl Orb {
         let wake = move || ctx.request_repaint();
         let mut brain = Brain::start(name, self.brains, program, self.answers.0.clone(), wake)?;
         brain.steers = steers;
+        if self
+            .left
+            .as_ref()
+            .is_some_and(|(n, t)| n == name && t.elapsed() < STILL_AWAY)
+        {
+            brain.presume_away();
+        }
         self.brain = Some(brain);
         Ok(true)
     }
@@ -1110,11 +1180,13 @@ impl Orb {
         let memory = config::load().map(|c| c.memory()).unwrap_or_default();
         self.practice.is_wrong(&memory, &request.said);
         // An AI that cannot be reached has done nothing yet, and may not for minutes.
-        let is_away = self.untouched.is_some() && self.brain.as_ref().is_some_and(Brain::is_away);
-        let is_free = !self.working() || is_away && self.orders.open == 0;
+        let is_away = self.is_away();
+        let is_free = !self.working() || is_away;
         if request.app.is_some() && is_free && self.needs_no_ai(&request) {
             if is_away {
-                self.given_up = self.untouched.take().map(|(said, _)| said);
+                let first = self.untouched.take().map(|(said, _)| said);
+                self.given_up = first.filter(|s| *s != request.said);
+                self.left = self.brain.as_ref().map(|b| (b.name.clone(), Instant::now()));
                 (self.brain, self.doing) = (None, None);
             }
             let message = self.for_quick(&request);
@@ -1149,8 +1221,9 @@ impl Orb {
     }
 
     fn needs_no_ai(&self, request: &Request) -> bool {
-        // What comes after a question of the AI's is the answer to it.
-        if self.brain.is_some() && self.answer.contains('?') {
+        // What comes after a question of the AI's is the answer to it. When it is
+        // busy, it has that already.
+        if self.brain.as_ref().is_some_and(|b| !b.busy) && self.answer.contains('?') {
             return false;
         }
         match instant::plan(&request.said, &request.learned) {
@@ -1183,8 +1256,13 @@ impl Orb {
         let said = request.said.clone();
         // One more request while it works: the first may have been acted on.
         let alone = !self.working();
+        let before = self.untouched.take();
         self.hand_over(request, "")?;
-        self.untouched = alone.then_some((said, self.front));
+        self.untouched = if alone {
+            Some((said, self.front))
+        } else {
+            before.and_then(|before| joined(before, &said, self.front))
+        };
         Ok(())
     }
 
@@ -1411,6 +1489,7 @@ impl Orb {
                         let what = format!("{NO_ANSWER} Trying again, {n} of {of}. Esc twice stops it.");
                         self.show(State::Thinking, what);
                     }
+                    self.run_past();
                     continue;
                 }
                 Said::Early(a) => {
@@ -1433,8 +1512,13 @@ impl Orb {
             b.answered(taken);
             match answer {
                 // Not the last word: more was said meanwhile, or is being said.
-                Ok(a) if b.busy || self.early.live => (self.answer, self.crew_said) = (a, String::new()),
+                Ok(a) if b.busy || self.early.live => {
+                    (self.answer, self.crew_said) = (a, String::new());
+                    // One of them is done, and nobody knows which: neither is given to another AI.
+                    (self.untouched, self.left) = (None, None);
+                }
                 Ok(a) => {
+                    self.left = None;
                     self.dock();
                     self.show(State::Done, shorten(&a));
                     if let Some(g) = &mut self.guide {
@@ -1565,7 +1649,11 @@ impl Orb {
                     self.unheard
                         .push(format!("Tried for this request, by the steps you learned:\n{tried}"));
                 }
-                self.show(State::Thinking, request.said.as_str());
+                let what = match instant::stopped_at(&tried) {
+                    Some(line) => format!("The steps I know stopped at: {line}. Now your AI does it."),
+                    None => request.said.clone(),
+                };
+                self.show(State::Thinking, what);
                 match self.start_ai(request) {
                     Ok(()) => self.ask_first(),
                     Err(e) => self.fail(&e),
@@ -1580,7 +1668,10 @@ impl Orb {
     /// What a session says.
     fn hear(&mut self, n: News) {
         if !n.did.is_empty() {
-            self.untouched = None;
+            // What was done without the AI can be heard after it was asked.
+            if !n.no_ai {
+                self.untouched = None;
+            }
             for line in &n.did {
                 let (verb, rest) = line.split_once(' ').unwrap_or((line, ""));
                 let text = match verb {
@@ -1593,7 +1684,7 @@ impl Orb {
                 };
                 self.changed = text.map(|t| (n.text.clone(), t));
             }
-            if let Some(d) = &mut self.doing {
+            if let Some(d) = self.doing.as_mut().filter(|_| !n.no_ai) {
                 d.did(&n.text, n.did);
             }
             return;
@@ -1609,7 +1700,9 @@ impl Orb {
         }
         match n.state {
             State::Acting => {
-                self.untouched = None;
+                if !n.no_ai {
+                    self.untouched = None;
+                }
                 self.tap = 1.0;
                 self.goal = n.at.map(|[x, y]| vec2(x, y)).or(self.goal);
                 self.ring = n.ring.map(|r| (r, Instant::now()));
@@ -2119,6 +2212,24 @@ impl Orb {
     }
 }
 
+/// Whether a request may go before the one that an AI does not answer. "Press
+/// Approve" after "open the March invoice" would press it in another one.
+fn goes_past(knew: bool, plan: Option<&Plan>) -> bool {
+    knew || matches!(plan, Some(Plan::Scroll(_) | Plan::Open(_)))
+}
+
+/// Two requests as one. None: they were said in different windows, and one AI
+/// call has only one.
+fn joined(first: (String, Option<isize>), said: &str, front: Option<isize>) -> Option<(String, Option<isize>)> {
+    let (first, asked_in) = first;
+    let both = if first == said || first.ends_with(&format!(". {said}")) {
+        first
+    } else {
+        format!("{first}. {said}")
+    };
+    (asked_in == front).then_some((both, front))
+}
+
 /// Whether a request has to wait: `busy` with one before it, `more` wait already.
 fn waits(busy: bool, more: bool, is_answer: bool) -> bool {
     busy || more && !is_answer
@@ -2294,6 +2405,35 @@ mod tests {
         assert!(waits(true, false, false));
         assert!(waits(false, true, false), "in the order they were said");
         assert!(!waits(false, true, true), "the AI asked something");
+    }
+
+    #[test]
+    fn only_what_builds_on_nothing_goes_before_an_ai_that_does_not_answer() {
+        let past = |said: &str, learned: &str, knew| goes_past(knew, instant::plan(said, learned).as_ref());
+        assert!(past("scroll down", "", false) && past("open notepad", "", false));
+        assert!(
+            !past("press Approve", "", false),
+            "the invoice before it is not open yet"
+        );
+        assert!(past("press Approve", "", true));
+        let learned = "\n## open approvals\n\npress \"Approvals\"\npress \"All\"\n";
+        assert!(
+            !past("open approvals", learned, false),
+            "it was learned, and does more than open"
+        );
+    }
+
+    #[test]
+    fn requests_from_two_windows_are_not_joined() {
+        let first = || ("select the total and copy it".to_string(), Some(1));
+        let both = Some(("select the total and copy it. copy it".to_string(), Some(1)));
+        assert_eq!(joined(first(), "copy it", Some(1)), both);
+        assert_eq!(
+            joined(both.clone().unwrap(), "copy it", Some(1)),
+            both,
+            "it is in there"
+        );
+        assert_eq!(joined(first(), "copy it", Some(2)), None);
     }
 
     #[test]

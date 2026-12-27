@@ -27,6 +27,8 @@ pub struct Brain {
     asked: u32,
     /// Its service does not answer at the moment.
     away: Arc<AtomicBool>,
+    /// It did not a moment ago, so the first try that fails counts.
+    presumed: Arc<AtomicBool>,
     child: Child,
     /// It and the program it starts, which does the clicking.
     family: Option<Family>,
@@ -76,6 +78,8 @@ impl Brain {
         };
         let away = Arc::new(AtomicBool::new(false));
         let reads_away = away.clone();
+        let presumed = Arc::new(AtomicBool::new(false));
+        let is_presumed = presumed.clone();
         let errors = std::thread::spawn(move || {
             let mut kept = Vec::new();
             let mut err = err;
@@ -91,11 +95,12 @@ impl Brain {
                 taken += u32::from(is_taken(&line));
                 if let Some((n, of)) = tries_again(&line) {
                     // The first time is often only a moment.
-                    is_away.store(n > 1, Relaxed);
+                    is_away.store(n > 1 || is_presumed.load(Relaxed), Relaxed);
                     let _ = answers.send((id, Said::Away(n, of)));
                     wake();
                 } else if line.starts_with(r#"{"type":"assistant""#) {
                     is_away.store(false, Relaxed);
+                    is_presumed.store(false, Relaxed);
                 }
                 if let Some(answer) = result(&line) {
                     let _ = answers.send((id, Said::Last(answer, taken)));
@@ -121,6 +126,7 @@ impl Brain {
             steers: false,
             asked: 0,
             away,
+            presumed,
             child,
             family,
             input,
@@ -141,6 +147,12 @@ impl Brain {
     /// Still busy when something was said that this answer does not cover.
     pub fn answered(&mut self, taken: u32) {
         (self.busy, self.used) = (self.steers && taken < self.asked, Instant::now());
+    }
+
+    /// Its service did not answer a moment ago. Only its silence says nothing:
+    /// it can be thinking.
+    pub fn presume_away(&self) {
+        self.presumed.store(true, Relaxed);
     }
 
     pub fn is_away(&self) -> bool {
@@ -287,6 +299,36 @@ mod tests {
         let line = r#"{"type":"system","subtype":"api_retry","attempt":7,"max_retries":10,"retry_delay_ms":32966,"error_status":null,"error":"unknown"}"#;
         assert_eq!(tries_again(line), Some((7, 10)));
         assert_eq!(tries_again(r#"{"type":"system","subtype":"init"}"#), None);
+    }
+
+    #[test]
+    fn a_silent_ai_is_not_away_and_the_first_failed_try_counts_after_an_outage() {
+        let retry = r#"{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10}"#;
+        for was_away in [false, true] {
+            let program = if cfg!(windows) {
+                let mut c = Command::new("powershell");
+                c.args(["-NoProfile", "-Command"]);
+                c.arg(format!(
+                    "$null = [Console]::In.ReadLine(); '{retry}'; $null = [Console]::In.ReadLine()"
+                ));
+                c
+            } else {
+                let mut c = Command::new("sh");
+                c.args(["-c", &format!("read x; echo '{retry}'; read x")]);
+                c
+            };
+            let (to, said) = std::sync::mpsc::channel();
+            let mut brain = Brain::start("test", 1, program, to, || ()).unwrap();
+            if was_away {
+                brain.presume_away();
+            }
+            brain.busy = true;
+            assert!(!brain.is_away(), "it can be thinking");
+            brain.ask("scroll").unwrap();
+            let first = said.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+            assert!(matches!(first.1, Said::Away(1, 10)));
+            assert_eq!(brain.is_away(), was_away);
+        }
     }
 
     #[test]
