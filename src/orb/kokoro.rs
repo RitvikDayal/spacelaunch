@@ -58,6 +58,11 @@ pub fn number(name: &str) -> Option<i32> {
     VOICES.iter().find(is_it).map(|(_, id)| *id)
 }
 
+/// Whether any of it is on the disk, also from a download that was stopped.
+pub fn has_files() -> bool {
+    model_dir(&KOKORO).is_ok_and(|d| d.read_dir().is_ok_and(|mut files| files.next().is_some()))
+}
+
 /// Delete the files, also those of a download that was stopped.
 pub fn remove() -> Result<(), String> {
     let dir = model_dir(&KOKORO)?;

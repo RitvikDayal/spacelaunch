@@ -964,8 +964,13 @@ impl Window {
         if let Some(why) = self.speaker.failure() {
             line(ui, WIDE_LABEL, "", |ui| ui.label(RichText::new(why).color(WARN)));
         }
-        if has_natural {
-            let text = format!("Delete the natural voices ({} MB)", KOKORO.megabytes());
+        // What a stopped download left can go as well, but not while one runs.
+        let is_getting = self.getting.as_ref().is_some_and(|g| g.load(Relaxed) < 100);
+        if has_natural || !is_getting && kokoro::has_files() {
+            let text = match has_natural {
+                true => format!("Delete the natural voices ({} MB)", KOKORO.megabytes()),
+                false => "Delete what was downloaded of the natural voices".into(),
+            };
             if line(ui, WIDE_LABEL, "", |ui| ui.button(text)).clicked() {
                 self.speaker.drop_natural();
                 self.getting = None;

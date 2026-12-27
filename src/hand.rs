@@ -2,7 +2,7 @@
 //! the capture, input and stop handling; this file plays the brain's side in
 //! the same process and decides what needs the user's yes.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -457,15 +457,15 @@ fn read(raw: &str, shown: Shown, after_name: bool, size: Option<(u32, u32)>) -> 
 
 /// Whether this opens a menu that takes letters; None when it changes nothing.
 /// Such a menu can miss a letter, and then it replaces what is selected.
-fn alt_menu(step: &Step, is_open: bool) -> Result<Option<bool>, &'static str> {
+fn alt_menu(line: Option<&Line>, is_open: bool) -> Result<Option<bool>, &'static str> {
     const LETTERS: &str =
         "letters after Alt can be typed into the page instead of choosing from the menu; press the controls by name";
     let is_letter = |k: &str| k.chars().count() == 1 && k.chars().all(char::is_alphanumeric);
-    let keys: Vec<String> = match step {
+    let keys: Vec<String> = match line {
         _ if MAC => return Ok(None),
-        Step::Line(Line::Wait { .. }, _) => return Ok(None),
-        Step::Line(Line::Type { text }, _) if is_open && is_letter(text) => return Err(LETTERS),
-        Step::Line(Line::Press { keys }, _) => keys.iter().filter_map(|k| normalize_key(k, cfg!(windows))).collect(),
+        Some(Line::Wait { .. }) => return Ok(None),
+        Some(Line::Type { text }) if is_open && is_letter(text) => return Err(LETTERS),
+        Some(Line::Press { keys }) => keys.iter().filter_map(|k| normalize_key(k, cfg!(windows))).collect(),
         _ => return Ok(Some(false)),
     };
     let is_alt = |k: &String| k.ends_with("alt") || k.ends_with("option");
@@ -483,7 +483,7 @@ fn read_all(
     shown: Shown,
     size: Option<(u32, u32)>,
     names: HashMap<u32, String>,
-    menu: Rc<Cell<bool>>,
+    mut menu: bool,
 ) -> impl Iterator<Item = Result<(String, Step), String>> {
     let mut after_name = false;
     raw.enumerate().map(move |(i, r)| {
@@ -496,9 +496,11 @@ fn read_all(
             return Err(format!("{r:?}: at most {MAX_LINES} lines in one call"));
         }
         let step = read(&r, shown, after_name, size)?;
-        if let Some(opens) = alt_menu(&step, menu.get()).map_err(|e| format!("{r:?}: {e}"))? {
-            menu.set(opens);
-        }
+        let line = match &step {
+            Step::Line(line, _) => Some(line),
+            _ => None,
+        };
+        menu = alt_menu(line, menu).map_err(|e| format!("{r:?}: {e}"))?.unwrap_or(menu);
         after_name |= matches!(step, Step::Named(..));
         Ok((r, step))
     })
@@ -604,7 +606,7 @@ pub struct Hand {
     /// The last lines that worked, as `outcome` writes them.
     worked: VecDeque<String>,
     /// A menu that takes letters was opened with Alt.
-    menu: Rc<Cell<bool>>,
+    menu: bool,
     /// Every line that worked since this was last taken, by name where there is one.
     pub did: Vec<String>,
 }
@@ -642,7 +644,7 @@ impl Hand {
             just_filled: false,
             count: 0,
             worked: VecDeque::new(),
-            menu: Rc::default(),
+            menu: false,
             did: vec![],
         })
     }
@@ -770,25 +772,17 @@ impl Hand {
             return Err(format!("send 1 to {MAX_LINES} lines"));
         }
         // Every line is read before any runs, so a bad one leaves nothing half done.
-        let menu = self.menu.get();
-        let steps = read_all(
-            raw.iter().cloned(),
-            shown,
-            self.size(),
-            self.names(),
-            Rc::clone(&self.menu),
-        );
-        let steps = steps.collect::<Result<Vec<_>, _>>().map_err(|e| {
-            self.menu.set(menu);
-            format!("{e}. Nothing was run")
-        })?;
+        let steps = read_all(raw.iter().cloned(), shown, self.size(), self.names(), self.menu);
+        let steps = steps
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("{e}. Nothing was run"))?;
         self.run_all(steps.into_iter().map(Ok), BATCH)
     }
 
     /// The same for lines that are still being written: each runs once it is there.
     pub fn act_as_written(&mut self, raw: &mut dyn Iterator<Item = String>, shown: Shown) -> Result<String, String> {
         // Nobody waits for this call to end but the model that writes it.
-        let steps = read_all(raw, shown, self.size(), self.names(), Rc::clone(&self.menu));
+        let steps = read_all(raw, shown, self.size(), self.names(), self.menu);
         self.run_all(steps, Duration::MAX)
     }
 
@@ -894,7 +888,14 @@ impl Hand {
             let by_name = self.in_names(&line).unwrap_or_else(|| r.clone());
             let allowed = self.permit(&line, &cmd);
             let may = allowed.is_ok();
-            match allowed.and_then(|()| self.run(&sent, &line, &cmd)) {
+            let ran = allowed.and_then(|()| self.run(&sent, &line, &cmd));
+            // Only a line that ran opens or closes a menu.
+            if ran.is_ok()
+                && let Ok(Some(opens)) = alt_menu(Some(&line), false)
+            {
+                self.menu = opens;
+            }
+            match ran {
                 Ok(()) if self.arrived(&line, before) => {
                     out += &format!("ok: {r}\n");
                     if self.worked.len() == WORKED {
@@ -1887,7 +1888,7 @@ mod tests {
     fn letters_after_alt_are_not_typed_into_the_page() {
         let all = |l: &[&str]| {
             let l: Vec<String> = l.iter().map(|l| l.to_string()).collect();
-            read_all(l.into_iter(), Shown::Controls, None, HashMap::new(), Rc::default()).all(|l| l.is_ok())
+            read_all(l.into_iter(), Shown::Controls, None, HashMap::new(), false).all(|l| l.is_ok())
         };
         assert!(all(&["press k"]), "a video player's key");
         if MAC || !SHORTCUTS {
@@ -1914,18 +1915,16 @@ mod tests {
             assert!(all(good), "{good:?}");
         }
         // The menu is still open in the next call.
-        let menu = Rc::default();
-        let next = |l: &str| {
-            let mut all = read_all(
-                [l.to_string()].into_iter(),
-                Shown::Controls,
-                None,
-                HashMap::new(),
-                Rc::clone(&menu),
-            );
+        let next = |l: &str, menu| {
+            let mut all = read_all([l.to_string()].into_iter(), Shown::Controls, None, HashMap::new(), menu);
             all.next().unwrap().is_ok()
         };
-        assert!(next("press alt+a") && !next("press s") && next("press escape") && next("press s"));
+        assert!(!next("press s", true) && next("press escape", true) && next("press s", false));
+        let opens = |keys: &str| {
+            let keys = keys.split('+').map(String::from).collect();
+            alt_menu(Some(&Line::Press { keys }), false).unwrap()
+        };
+        assert_eq!((opens("alt+a"), opens("escape")), (Some(true), Some(false)));
     }
 
     #[test]
@@ -1936,7 +1935,7 @@ mod tests {
                 Shown::Nothing,
                 None,
                 HashMap::new(),
-                Rc::default(),
+                false,
             );
             let Some(Ok((_, Step::Named(name, Do::Fill(text))))) = read.next() else {
                 panic!("{raw}")

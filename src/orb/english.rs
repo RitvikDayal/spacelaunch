@@ -152,8 +152,11 @@ pub fn can_read(text: &str) -> bool {
     let is_listed = |c: char| "<>~".contains(c) || SIGNS.iter().any(|(s, _)| s.starts_with(c));
     text.chars().all(|c| match c {
         _ if is_listed(c) => true,
-        // Mathematics.
-        '\u{2200}'..='\u{22ff}' => false,
+        '€' | '₹' | '™' => true,
+        // Money, units and mathematics.
+        '^' | '‰' | '¢' | '¤' | '¥' | '\u{20a0}'..='\u{20cf}' | '\u{2100}'..='\u{214f}' | '\u{2200}'..='\u{22ff}' => {
+            false
+        }
         c if c.is_numeric() => c.is_ascii_digit(),
         c => !c.is_alphabetic() || plain(c).is_some(),
     })
@@ -231,7 +234,7 @@ impl English {
         text = before_sums(&text);
         let (mut all, mut now) = (Vec::new(), Vec::<String>::new());
         for chunk in text.split_whitespace() {
-            let start = chunk.trim_start_matches(|c: char| !c.is_alphanumeric() && !"$€£₹-+.".contains(c));
+            let start = chunk.trim_start_matches(|c: char| !c.is_alphanumeric() && !"$€£₹-+.°".contains(c));
             let core = start.trim_end_matches(|c: char| !c.is_alphanumeric() && !"%°+$€£₹".contains(c));
             let end = &start[core.len()..];
             let words = match chunk {
@@ -446,7 +449,8 @@ fn expand(text: &str) -> String {
     if text == "A" {
         return "a".into();
     }
-    if let Some(sum) = text.strip_prefix('-').filter(|t| t.starts_with(COIN_SIGNS)) {
+    let is_money = |t: &&str| t.starts_with(COIN_SIGNS) || t.ends_with(COIN_SIGNS);
+    if let Some(sum) = text.strip_prefix('-').filter(is_money) {
         return format!("minus {}", expand(sum));
     }
     time(text).or_else(|| money(text)).unwrap_or_else(|| signs(text))
@@ -671,6 +675,7 @@ mod tests {
             ("-.5", "minus point five"),
             ("3*4", "three times four"),
             ("°C", "degrees C"),
+            ("-5€", "minus five euros"),
             ("$5-$10", "five to ten dollars"),
             ("5%-10%", "five percent to ten percent"),
             (
@@ -719,6 +724,7 @@ mod tests {
         let read = e.sentences("to open - the 🙂 launch");
         assert_eq!(read, ["tu ˈOpᵊn, ðə lˈɔnʧ"]);
         assert!(e.sentences(" 🙂 … ").is_empty());
+        assert_eq!(e.sentences("It is 5 °C."), e.sentences("It is 5°C."));
         for text in ["a!=b", "a ≠ b", "❌ b", "-5", "−5", "<5", "a ≥ b", "½", "10²"] {
             let bare: String = text.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
             let words = |t: &str| e.sentences(t).join(" ").split(' ').count();
@@ -748,6 +754,10 @@ mod tests {
     #[test]
     fn leaves_other_languages_to_other_voices() {
         assert!(can_read("Café Müller, 5 €. 🙂"));
+        assert!(can_read("“Done” – 3 files… • © 2026, SpaceLaunch™ costs ₹5"));
+        for lost in ["2^3", "5‰", "¥500", "20 ℃"] {
+            assert!(!can_read(lost), "{lost}");
+        }
         assert!(!can_read("नमस्ते"));
         assert!(!can_read("Say 你好"));
         assert!(!can_read("٣ mails") && !can_read("⅓ left") && !can_read("a ∉ b"));
