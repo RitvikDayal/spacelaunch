@@ -2,6 +2,7 @@
 //! going on, asks for a yes, and lends its cursor to the work.
 
 mod brain;
+mod converse;
 mod desk;
 pub use desk::escape_down;
 
@@ -300,6 +301,7 @@ struct Orb {
     questions: VecDeque<Question>,
     voice: Voice,
     speaker: speaker::Speaker,
+    converse: converse::Converse,
     talk: Talk,
     /// The number of the shortcut's key.
     key: i32,
@@ -540,6 +542,7 @@ impl Orb {
             questions: VecDeque::new(),
             voice: Voice::start(speech, local, mic, live, move || wake.request_repaint()),
             speaker: speaker::Speaker::default(),
+            converse: converse::Converse::default(),
             talk: Talk::default(),
             key,
             by_key: false,
@@ -815,6 +818,7 @@ impl Orb {
                 self.hands_free = None;
                 self.show(State::Stopped, e);
             }
+            Heard::Text(t) if self.over_answer(&t) => {}
             Heard::Text(t) => match instant::overheard(&t, !self.questions.is_empty()) {
                 Some(Overheard::StopListening) => self.flip_hands_free(),
                 Some(Overheard::No) => self.answer(false),
@@ -825,6 +829,38 @@ impl Orb {
             },
             Heard::Part(_) => {}
         }
+    }
+
+    /// Words that came while an answer was read. True: there is nothing more to do.
+    fn over_answer(&mut self, said: &str) -> bool {
+        let Some((answer, ..)) = self.speaker.natural() else {
+            return false;
+        };
+        if !self.converse.is_user(said, answer) {
+            self.speaker.hold(false);
+            return true;
+        }
+        self.speaker.hush();
+        // A question on show is not answered by what was said over the answer.
+        let is_over = converse::only_quiet(said) || !self.questions.is_empty();
+        if is_over && !self.working() {
+            self.show(State::Idle, "");
+        }
+        is_over
+    }
+
+    /// Fall silent when the user speaks while an answer is read, and go on when it was nothing.
+    fn give_way(&mut self) {
+        let Some((_, output, sounds)) = self.speaker.natural().filter(|_| self.hands_free.is_some()) else {
+            self.converse.begin();
+            return self.voice.set_deaf(self.speaker.is_speaking());
+        };
+        match self.converse.step(Instant::now(), &output, sounds, self.voice.level()) {
+            Some(converse::Do::Pause) => self.speaker.hold(true),
+            Some(converse::Do::GoOn) => self.speaker.hold(false),
+            None => {}
+        }
+        self.voice.set_deaf(!self.converse.hears(&output));
     }
 
     /// Take over how the orb should look, soon after the settings changed.
@@ -2330,7 +2366,7 @@ impl eframe::App for Orb {
         self.guide_on(dt);
         self.run_next();
         self.restyle();
-        self.voice.set_deaf(self.speaker.is_speaking());
+        self.give_way();
         let pace = match self.calm {
             _ if !self.look.animated => 0.0,
             true => 0.15,

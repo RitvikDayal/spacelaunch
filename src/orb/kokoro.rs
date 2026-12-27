@@ -1,7 +1,7 @@
 //! A natural voice on this computer, for whoever downloads it: Kokoro 82M.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -92,6 +92,12 @@ struct Order {
 struct Turn {
     last: AtomicU64,
     now: AtomicU64,
+    /// Silent for now, and it goes on from there.
+    held: AtomicBool,
+    /// It can be heard right now.
+    sounds: AtomicBool,
+    /// The name of the sound output.
+    output: Mutex<String>,
 }
 
 pub struct Reader {
@@ -114,6 +120,7 @@ impl Reader {
     /// Returns at once; a new text replaces the one being read.
     pub fn say(&self, text: String, voice: i32, speed: f32) {
         let ticket = self.turn.last.fetch_add(1, Relaxed) + 1;
+        self.hold(false);
         self.turn.now.store(ticket, Relaxed);
         let order = Order {
             ticket,
@@ -129,6 +136,17 @@ impl Reader {
 
     pub fn hush(&self) {
         self.turn.now.store(0, Relaxed);
+    }
+
+    /// Be silent, or go on from there.
+    pub fn hold(&self, on: bool) {
+        self.turn.held.store(on, Relaxed);
+    }
+
+    /// Where it is heard, and whether it is right now.
+    pub fn output(&self) -> (String, bool) {
+        let name = self.turn.output.lock().map(|n| n.clone()).unwrap_or_default();
+        (name, self.turn.sounds.load(Relaxed))
     }
 
     /// Also while it gets ready to.
@@ -205,7 +223,7 @@ fn read(o: &Order, turn: &Arc<Turn>, model: &mut Option<Model>) -> Result<(), St
         out.add(&samples)?;
     }
     match out {
-        Some(out) => out.finish(is_on),
+        Some(out) => out.finish(is_on, &turn.held),
         None => Ok(()),
     }
 }
@@ -224,6 +242,8 @@ impl Output {
             .default_output_device()
             .ok_or("There is no sound output.")?;
         let config = device.default_output_config().map_err(no_sound)?;
+        let name = device.description().map(|d| d.name().to_string()).unwrap_or_default();
+        *turn.output.lock().map_err(|e| e.to_string())? = name;
         let from = LinearResampler::create(rate, config.sample_rate() as i32).ok_or("no resampler")?;
         let tape = Arc::new(Mutex::new(VecDeque::new()));
         let (t, c) = (tape.clone(), config.config());
@@ -250,7 +270,7 @@ impl Output {
     }
 
     /// Wait until all of it was played.
-    fn finish(self, is_on: impl Fn() -> bool) -> Result<(), String> {
+    fn finish(self, is_on: impl Fn() -> bool, held: &AtomicBool) -> Result<(), String> {
         let (mut left, mut stuck) = (usize::MAX, 0);
         while is_on() {
             std::thread::sleep(Duration::from_millis(50));
@@ -261,7 +281,11 @@ impl Output {
                 break;
             }
             // Headphones that were pulled out take nothing more.
-            stuck = if now == left { stuck + 1 } else { 0 };
+            stuck = if now == left && !held.load(Relaxed) {
+                stuck + 1
+            } else {
+                0
+            };
             if stuck > 40 {
                 return Err("The sound output stopped.".into());
             }
@@ -283,8 +307,9 @@ fn play<T: SizedSample + FromSample<f32>>(
     device.build_output_stream(
         config,
         move |data: &mut [T], _: &_| {
-            let is_on = turn.now.load(Relaxed) == ticket;
+            let is_on = turn.now.load(Relaxed) == ticket && !turn.held.load(Relaxed);
             let mut tape = tape.lock().ok().filter(|_| is_on);
+            turn.sounds.store(tape.as_ref().is_some_and(|t| !t.is_empty()), Relaxed);
             for frame in data.chunks_mut(channels) {
                 let sample = tape.as_mut().and_then(|t| t.pop_front()).unwrap_or(0.0);
                 frame.fill(T::from_sample_(sample));

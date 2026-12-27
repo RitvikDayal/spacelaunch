@@ -34,6 +34,8 @@ pub fn pick(all: &[String], part: &str) -> Option<usize> {
 pub struct Speaker {
     system: System,
     natural: Option<kokoro::Reader>,
+    /// The text that the natural voice reads.
+    reading: String,
 }
 
 impl Speaker {
@@ -53,7 +55,8 @@ impl Speaker {
             Speed::Fast => 1.3,
         };
         let reader = self.natural.get_or_insert_with(kokoro::Reader::start);
-        reader.say(spoken(answer), voice, speed);
+        self.reading = spoken(answer);
+        reader.say(self.reading.clone(), voice, speed);
     }
 
     /// Why the natural voice could not read the last text.
@@ -71,6 +74,21 @@ impl Speaker {
         self.system.hush();
         if let Some(n) = &self.natural {
             n.hush();
+        }
+    }
+
+    /// While the natural voice reads: its text, where it is heard, and whether
+    /// it is right now. The other voices do not tell.
+    pub fn natural(&self) -> Option<(&str, String, bool)> {
+        let reader = self.natural.as_ref().filter(|n| n.is_speaking())?;
+        let (output, sounds) = reader.output();
+        Some((&self.reading, output, sounds))
+    }
+
+    /// The natural voice is silent, or goes on from there.
+    pub fn hold(&self, on: bool) {
+        if let Some(n) = &self.natural {
+            n.hold(on);
         }
     }
 

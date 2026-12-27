@@ -1,0 +1,253 @@
+//! Talking over the orb while it reads an answer aloud. It falls silent first,
+//! and is understood second.
+
+use std::time::{Duration, Instant};
+
+/// Louder than this is somebody speaking; the scale is that of `Voice::level`.
+const SPEECH: f32 = 0.09;
+/// This long without a break, or it was a click.
+const LONG_ENOUGH: Duration = Duration::from_millis(90);
+/// So much of the orb's voice has to stay out of the microphone to call it a headset.
+const MEASURE: Duration = Duration::from_secs(3);
+/// Recognised words come within this time after the last sound.
+const NO_WORDS: Duration = Duration::from_millis(3500);
+/// After this many pauses for nothing, a television is on.
+const MOST_PAUSES: u8 = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Do {
+    Pause,
+    GoOn,
+}
+
+#[derive(Default)]
+pub struct Converse {
+    /// The sound output that was measured, and that the microphone does not hear it.
+    headset: Option<String>,
+    /// For how long this answer has sounded, without anything in the microphone.
+    silent_for: Duration,
+    /// Something was in the microphone during this answer, so it measures nothing.
+    spoiled: bool,
+    loud_since: Option<Instant>,
+    /// The last sound since it fell silent for the user.
+    paused: Option<Instant>,
+    pauses: u8,
+    last: Option<Instant>,
+}
+
+impl Converse {
+    /// An answer is about to be read.
+    pub fn begin(&mut self) {
+        let headset = self.headset.take();
+        *self = Converse {
+            headset,
+            ..Default::default()
+        };
+    }
+
+    /// Whether the microphone may stay open while an answer is read to `output`.
+    pub fn hears(&self, output: &str) -> bool {
+        self.headset.as_deref() == Some(output) && (self.paused.is_some() || self.pauses < MOST_PAUSES)
+    }
+
+    /// Once a picture while an answer is read. `sounds`: it can be heard right now.
+    pub fn step(&mut self, now: Instant, output: &str, sounds: bool, level: f32) -> Option<Do> {
+        let passed = self.last.replace(now).map_or(Duration::ZERO, |l| now - l);
+        let loud = level > SPEECH;
+        if let Some(last) = &mut self.paused {
+            if loud {
+                *last = now;
+            }
+            if now - *last < NO_WORDS {
+                return None;
+            }
+            (self.paused, self.loud_since) = (None, None);
+            return Some(Do::GoOn);
+        }
+        if self.headset.as_deref() != Some(output) {
+            // Half as loud is enough to doubt it.
+            self.spoiled |= level > SPEECH / 2.0;
+            if sounds && !self.spoiled {
+                // A picture that came late proves nothing about the time before it.
+                self.silent_for += passed.min(Duration::from_millis(100));
+                if self.silent_for >= MEASURE {
+                    self.headset = Some(output.into());
+                }
+            }
+            return None;
+        }
+        if !loud || !self.hears(output) {
+            self.loud_since = None;
+            return None;
+        }
+        if now - *self.loud_since.get_or_insert(now) < LONG_ENOUGH {
+            return None;
+        }
+        self.paused = Some(now);
+        self.pauses += 1;
+        Some(Do::Pause)
+    }
+
+    /// Words were heard while `answer` was read. False: they are its own.
+    pub fn is_user(&mut self, words: &str, answer: &str) -> bool {
+        self.paused = None;
+        let is_echo = is_echo(words, answer);
+        if is_echo {
+            // So the microphone does hear it; measure again.
+            (self.headset, self.spoiled) = (None, true);
+        }
+        !is_echo
+    }
+}
+
+fn words(s: &str) -> Vec<String> {
+    let bare = |w: &str| {
+        w.chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect::<String>()
+            .to_lowercase()
+    };
+    s.split_whitespace().map(bare).filter(|w| !w.is_empty()).collect()
+}
+
+/// Most of it is in the answer, in the same order. One or two words prove
+/// nothing: "stop" can be in the answer too.
+fn is_echo(heard: &str, answer: &str) -> bool {
+    let (heard, answer) = (words(heard), words(answer));
+    if heard.len() < 3 {
+        return false;
+    }
+    // The longest row of words that both have in this order.
+    let mut row = vec![0; answer.len() + 1];
+    for h in &heard {
+        let mut before = 0;
+        for (i, a) in answer.iter().enumerate() {
+            let up = row[i + 1];
+            row[i + 1] = if h == a { before + 1 } else { up.max(row[i]) };
+            before = up;
+        }
+    }
+    row[answer.len()] * 10 >= heard.len() * 6
+}
+
+/// Only asks for silence; there is nothing to do.
+pub fn only_quiet(said: &str) -> bool {
+    let said = words(said).join(" ");
+    matches!(
+        said.as_str(),
+        "stop"
+            | "stop stop"
+            | "stop talking"
+            | "stop it"
+            | "wait"
+            | "wait wait"
+            | "wait a moment"
+            | "hold on"
+            | "quiet"
+            | "be quiet"
+            | "enough"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ANSWER: &str = "I sorted the table by revenue, and the best region was West. Do you want me to stop here?";
+
+    struct Run(Converse, Instant);
+    impl Run {
+        fn new() -> Run {
+            Run(Converse::default(), Instant::now())
+        }
+        /// So many seconds of an answer with this in the microphone.
+        fn hear(&mut self, seconds: f32, level: f32) -> Vec<Do> {
+            let step = |_| {
+                self.1 += Duration::from_millis(32);
+                self.0.step(self.1, "Headset", true, level)
+            };
+            (0..(seconds / 0.032) as usize).filter_map(step).collect()
+        }
+        fn with_headset() -> Run {
+            let mut r = Run::new();
+            assert_eq!(r.hear(4.0, 0.01), []);
+            r.0.begin();
+            r
+        }
+    }
+
+    #[test]
+    fn listens_only_after_a_silent_answer() {
+        let mut r = Run::new();
+        assert!(!r.0.hears("Headset"));
+        assert_eq!(r.hear(2.0, 0.01), []);
+        assert!(!r.0.hears("Headset"), "too short to know");
+        r.hear(2.0, 0.01);
+        assert!(r.0.hears("Headset"));
+        assert!(!r.0.hears("Speakers"), "another output is measured again");
+    }
+
+    #[test]
+    fn stays_deaf_when_its_voice_is_in_the_microphone() {
+        let mut r = Run::new();
+        r.hear(1.0, 0.06);
+        assert_eq!(r.hear(10.0, 0.01), []);
+        assert!(!r.0.hears("Headset"));
+        // Loud speakers never pause it.
+        assert_eq!(r.hear(3.0, 0.8), []);
+        // The next answer counts anew.
+        r.0.begin();
+        r.hear(4.0, 0.01);
+        assert!(r.0.hears("Headset"));
+    }
+
+    #[test]
+    fn a_voice_pauses_it_and_a_click_does_not() {
+        let mut r = Run::with_headset();
+        assert_eq!(r.hear(0.07, 0.5), []);
+        assert_eq!(r.hear(0.5, 0.01), []);
+        assert_eq!(r.hear(0.2, 0.5), [Do::Pause]);
+        assert!(r.0.paused.is_some());
+    }
+
+    #[test]
+    fn goes_on_after_nothing_and_then_gives_up() {
+        let mut r = Run::with_headset();
+        for _ in 0..2 {
+            assert_eq!(r.hear(0.5, 0.5), [Do::Pause]);
+            assert_eq!(r.hear(3.0, 0.01), [], "words may still come");
+            assert_eq!(r.hear(1.0, 0.01), [Do::GoOn]);
+        }
+        assert!(!r.0.hears("Headset"));
+        assert_eq!(r.hear(5.0, 0.5), [], "a television");
+        r.0.begin();
+        assert_eq!(r.hear(0.5, 0.5), [Do::Pause]);
+    }
+
+    #[test]
+    fn its_own_words_are_not_the_user() {
+        let mut r = Run::with_headset();
+        r.hear(0.5, 0.5);
+        // As the speech model really heard it.
+        assert!(!r.0.is_user("table by reference and the best region was west.", ANSWER));
+        assert!(!r.0.hears("Headset"), "it does hear the speaker");
+        for said in [
+            "Stop.",
+            "stop here",
+            "No, sort it by units.",
+            "Wait, make it a pie chart instead.",
+        ] {
+            assert!(Run::with_headset().0.is_user(said, ANSWER), "{said}");
+        }
+    }
+
+    #[test]
+    fn asks_for_silence() {
+        for said in ["Stop.", "Wait!", "Hold on.", "Stop, stop."] {
+            assert!(only_quiet(said), "{said}");
+        }
+        for said in ["Stop the music", "Wait, make a chart", "No"] {
+            assert!(!only_quiet(said), "{said}");
+        }
+    }
+}
