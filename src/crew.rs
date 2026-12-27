@@ -56,6 +56,11 @@ pub enum Stand {
 }
 
 impl Stand {
+    /// A session at its usage limit looks like this.
+    fn may_be_cut_off(self) -> bool {
+        matches!(self, Stand::Done | Stand::Idle | Stand::Failed)
+    }
+
     const ALL: [(Stand, &str); 6] = [
         (Stand::NeedsYou, "needs you"),
         (Stand::Working, "working"),
@@ -424,6 +429,27 @@ fn do_due(now: SystemTime) -> Option<String> {
     Some(said)
 }
 
+#[derive(Debug, PartialEq)]
+enum Next {
+    Wait,
+    Do,
+    /// It did not finish.
+    Leave,
+}
+
+/// What to do with what waits for a session that stands like this. `limit`: its
+/// usage limit cut it off, and until when. `listed`: all sessions of its kind are.
+fn next(stand: Option<Stand>, limit: Option<Option<u64>>, now: u64, listed: bool) -> Next {
+    match (stand, limit) {
+        (None, _) if !listed => Next::Wait,
+        (Some(s), _) if s.goes_on() => Next::Wait,
+        // Claude Code can go on by itself a moment after the limit. Longer than a week is no limit.
+        (_, Some(Some(until))) if until < now + 8 * 86400 && now < until + 600 => Next::Wait,
+        (Some(Stand::Done | Stand::Idle), None) => Next::Do,
+        _ => Next::Leave,
+    }
+}
+
 /// Do what waited for sessions that are over now. `workers`: all there are,
 /// or without those of Claude Code when it did not answer (`all` is false).
 fn do_later(workers: &[Worker], all: bool) -> Vec<String> {
@@ -431,17 +457,10 @@ fn do_later(workers: &[Worker], all: bool) -> Vec<String> {
     if let Ok(mut later) = LATER.lock() {
         for (w, order, deed) in std::mem::take(&mut *later) {
             let stand = stands(&w, workers);
-            // One that its limit cut off looks as if it were done. Claude Code can go on by itself after it.
-            let limit = stand.filter(|s| !s.goes_on()).and_then(|_| limit(&w));
-            let comes_back = limit
-                .as_ref()
-                .and_then(|(until, _)| *until)
-                .is_some_and(|t| now() < t + 600);
-            if stand.is_some_and(Stand::goes_on) || comes_back || stand.is_none() && !all && w.kept != Kept::Ours {
-                later.push((w, order, deed));
-            } else {
-                let well = matches!(stand, Some(Stand::Done | Stand::Idle)) && limit.is_none();
-                due.push((w, order, deed, well));
+            let limit = stand.filter(|s| s.may_be_cut_off()).and_then(|_| limit(&w));
+            match next(stand, limit.map(|(until, _)| until), now(), all || w.kept == Kept::Ours) {
+                Next::Wait => later.push((w, order, deed)),
+                n => due.push((w, order, deed, n == Next::Do)),
             }
         }
     }
@@ -1016,11 +1035,11 @@ fn limit(w: &Worker) -> Option<(Option<u64>, String)> {
     }
 }
 
-/// The limit, when the talk ends with it.
+/// The limit, when it is the last thing the AI said. What the user typed after it changes nothing.
 fn last_limit(talk: &str) -> Option<(Option<u64>, String)> {
     let v = talk.lines().rev().find_map(|l| {
         let v: Value = serde_json::from_str(l).ok()?;
-        (matches!(v["type"].as_str(), Some("assistant" | "user")) && v["isSidechain"] != true).then_some(v)
+        (v["type"] == "assistant" && v["isSidechain"] != true).then_some(v)
     })?;
     let said = v["message"]["content"][0]["text"].as_str()?;
     (v["isApiErrorMessage"] == true && v["error"] == "rate_limit")
@@ -1545,11 +1564,10 @@ impl Watch {
                 .map_or_else(Instant::now, |(_, t)| t);
             seen.insert(w.session_or_id(), (w.stand, since));
             let worked = before.filter(|(s, _)| *s == Stand::Working).map(|(_, t)| t.elapsed());
+            let cut_off = worked.filter(|_| w.stand.may_be_cut_off()).and_then(|_| limit(w));
             let word = match (w.stand, worked) {
                 _ if !self.looked || before.is_some_and(|(s, _)| s == w.stand) => continue,
-                (Stand::Done | Stand::Failed | Stand::Idle, Some(_)) if let Some((_, said)) = limit(w) => {
-                    format!("stopped: {said}")
-                }
+                _ if cut_off.is_some() => format!("stopped: {}", cut_off.unwrap_or_default().1),
                 (Stand::NeedsYou, _) if w.note.is_empty() => "needs you".into(),
                 (Stand::NeedsYou, _) => format!("needs you: {}", w.note),
                 (Stand::Failed, _) => format!("failed: {}", cut(&w.note, 160)),
@@ -1807,8 +1825,27 @@ mod tests {
         let other = r#"{"type":"queue-operation"}"#;
         let is = Some((Some(1798160400), "You've hit your 5-hour limit".to_string()));
         assert_eq!(last_limit(&format!("{user}\n{stop}\n{other}")), is);
-        assert_eq!(last_limit(&format!("{stop}\n{user}")), None, "it went on");
+        assert_eq!(last_limit(&format!("{stop}\n{user}")), is, "/usage does not lift it");
+        let answer = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Published."}]}}"#;
+        assert_eq!(last_limit(&format!("{stop}\n{user}\n{answer}")), None, "it went on");
         assert_eq!(last_limit(&stop.replace("rate_limit", "authentication_failed")), None);
+    }
+
+    #[test]
+    fn what_waits_for_a_session_waits_out_its_limit() {
+        let (done, now, reset) = (Some(Stand::Done), 1_000_000, 1_000_900);
+        let at = |stand, limit, now| next(stand, limit, now, true);
+        assert_eq!(at(done, None, now), Next::Do);
+        assert_eq!(at(done, Some(Some(reset)), now), Next::Wait);
+        assert_eq!(at(done, Some(Some(reset)), reset + 599), Next::Wait);
+        assert_eq!(at(done, Some(Some(reset)), reset + 600), Next::Leave);
+        assert_eq!(at(done, Some(None), now), Next::Leave, "nobody knows until when");
+        assert_eq!(at(done, Some(Some(reset * 1000)), now), Next::Leave, "no such limit");
+        assert_eq!(at(Some(Stand::Working), None, now), Next::Wait);
+        assert_eq!(at(Some(Stand::Failed), None, now), Next::Leave);
+        assert_eq!(at(None, None, now), Next::Leave);
+        assert_eq!(next(None, None, now, false), Next::Wait, "Claude Code did not answer");
+        assert!(!Stand::Stopped.may_be_cut_off() && Stand::Idle.may_be_cut_off());
     }
 
     #[test]
