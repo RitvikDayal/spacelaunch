@@ -171,23 +171,33 @@ fn working(now: &[Sign], before: &[Sign], last: bool) -> Option<Pick> {
         _ if !s.works() => None,
         Kind::Bar(_) if moves(s) => Some(0),
         Kind::Bar(None) => Some(1),
-        Kind::Button if !s.name.trim().to_lowercase().starts_with("cancel") => Some(1),
+        Kind::Button if s.name.trim().to_lowercase().starts_with("stop") => Some(1),
         // It can also be new words in an answer that is being written.
         Kind::Text if moves(s) => Some(2),
-        Kind::Button => Some(3),
+        // "Pause" can belong to a video.
+        Kind::Button if !s.name.trim().to_lowercase().starts_with("cancel") => Some(3),
+        Kind::Button => Some(4),
         // It may only be slow.
-        Kind::Bar(_) => Some(4),
+        Kind::Bar(_) => Some(5),
         Kind::Text => None,
     };
     let best = now.iter().filter_map(|s| Some((rank(&s)?, s))).min_by_key(|(r, _)| *r);
     // One look cannot tell what stands still.
     let is_clear = !before.is_empty() || !now.iter().any(|s| s.works() && part(s).is_some());
-    let (_, sign) = best.filter(|(r, _)| *r < 3 && is_clear || last)?;
+    let (_, sign) = best.filter(|(r, _)| *r < 4 && is_clear || last)?;
     let is_still = |s: &&Sign| part(s).is_some() && before.contains(s);
     Some(Pick {
         sign: sign.clone(),
         still: now.iter().filter(is_still).cloned().collect(),
     })
+}
+
+/// A browser can show its page only once somebody asked for it, so what a later
+/// look finds first is compared from then on.
+fn learn(before: &mut Vec<Sign>, now: Vec<Sign>) {
+    let new = |s: &Sign| part(s).is_some() && !before.iter().any(|o| same(o, s));
+    let new: Vec<_> = now.into_iter().filter(new).collect();
+    before.extend(new);
 }
 
 /// Whether this sign still shows that something goes on.
@@ -205,6 +215,7 @@ fn goes_on(pick: &Pick, now: &[Sign]) -> bool {
 
 /// A browser by the name at the end of its title, as "msedge" says little.
 fn called(app: &str, title: &str) -> String {
+    let title = title.replace('\u{2014}', "-");
     let name = title.rsplit(" - ").next().filter(|n| *n != title && n.len() < 40);
     // Edge writes an invisible sign into its own name.
     name.map_or(app.into(), |n| n.replace('\u{200b}', ""))
@@ -310,10 +321,7 @@ fn find(
                 std::thread::sleep(PAUSE);
                 let now = look()?.ok_or_else(closed)?;
                 pick = working(&now.signs, &before, n + 1 == TRIES);
-                // A browser can show its page only once somebody asked for it.
-                if before.is_empty() {
-                    before = now.signs;
-                }
+                learn(&mut before, now.signs);
             }
             let Some(pick) = pick else {
                 if *named {
@@ -435,6 +443,7 @@ mod tests {
         let edge = "Trip to the lake - [InPrivate] - Microsoft\u{200b} Edge";
         assert_eq!(called("msedge", edge), "Microsoft Edge");
         assert_eq!(called("chrome", "ChatGPT"), "chrome");
+        assert_eq!(called("zen", "Invoice - Acme \u{2014} Zen Browser"), "Zen Browser");
     }
 
     fn sign(kind: Kind, name: &str) -> Sign {
@@ -515,6 +524,10 @@ mod tests {
         ];
         assert_eq!(pick(&grown, &table, false), Some(button("Stop generating")));
         assert_eq!(pick(&grown[1..2], &table[..1], false), Some(sign(Kind::Text, "25%")));
+        let video = [button("Pause"), sign(Kind::Text, "Uploading 46%")];
+        let mut before = vec![button("Reload")];
+        learn(&mut before, vec![button("Pause"), sign(Kind::Text, "Uploading 45%")]);
+        assert_eq!(pick(&video, &before, false), Some(sign(Kind::Text, "Uploading 46%")));
         assert_eq!(pick(&all[..2], &all[..2], true), Some(button("Cancel")));
         assert_eq!(
             pick(&all[1..2], &all[1..2], true),

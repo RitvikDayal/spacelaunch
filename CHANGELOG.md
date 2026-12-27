@@ -6,7 +6,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## 0.10.0 (2026-12-27)
 
-It tells you when something is done, and tasks you taught it no longer wait for an AI that cannot be reached.
+It tells you when something is done, and can mark several places on your screen at once.
 
 **New**
 - "Tell me when this is done": SpaceLaunch watches a download, an export, a build or an AI that writes, and tells you when it looks finished. "Tell me when it says ..." waits for words. No AI and no picture are used. Not in a terminal, and Windows only so far.
@@ -16,7 +16,7 @@ It tells you when something is done, and tasks you taught it no longer wait for 
 - Filling a form takes a fraction of the time: it looks at the app once per step instead of three times.
 
 **Fixed**
-- When a request waited for an AI that could not be reached, the next ones waited with it, also those that need no AI. Those are done at once now.
+- When your AI could not be reached, a task you taught it could wait behind the failed request. It now runs when you ask for it after the orb said so, and scrolling or "open ..." always goes first. Anything that may build on the earlier request still waits.
 - The orb says at which step a taught task stopped.
 - "When the web session is done, ..." ran also when that session was only cut off by its usage limit. It now waits until the limit is over, in case the session goes on. If it does not, or nobody knows how long the limit lasts, the work is left out. The orb says when a limit stopped a session.
 - Windows: SpaceLaunch could stop in the middle of a task and never go on, in any app, when the screen capture of Windows did not answer. It now waits a few seconds and then lets the window draw its own picture.
