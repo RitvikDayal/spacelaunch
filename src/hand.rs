@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{Value, json};
 use spacelaunch_client_core::backend::Capture;
 use spacelaunch_client_core::lines::{self, Line};
 use spacelaunch_client_core::media;
@@ -453,6 +453,82 @@ fn read(raw: &str, shown: Shown, after_name: bool, size: Option<(u32, u32)>) -> 
         ));
     }
     Ok(Step::Line(line, cmd))
+}
+
+/// Finds what the AI means by a name, `#N` or a place, on the screen as it is now.
+struct Places<'a> {
+    old: &'a View,
+    view: &'a View,
+    shown: Shown,
+    thousandths: bool,
+}
+
+impl Places<'_> {
+    /// Left, top, width and height, in the screenshot.
+    fn find(&self, at: &str) -> Result<[i64; 4], String> {
+        let (old, view, shown) = (self.old, self.view, self.shown);
+        let at = at.trim();
+        let numbers: Vec<i64> = at.split_whitespace().map_while(|v| v.parse().ok()).collect();
+        let place = match (at.strip_prefix('#').and_then(|n| n.parse::<u32>().ok()), &numbers[..]) {
+            (None, &[x, y]) if at.split_whitespace().count() == 2 => {
+                let mut line = Line::Move { x, y };
+                if self.thousandths {
+                    to_pixels(&mut line, (view.meta.width, view.meta.height))?;
+                }
+                let Line::Move { x, y } = line else { unreachable!() };
+                if shown != Shown::Picture || !old.same_place(view) {
+                    return Err("you have not seen the app as it is now; look, then point again".into());
+                }
+                if !(0..view.meta.width as i64).contains(&x) || !(0..view.meta.height as i64).contains(&y) {
+                    return Err("that is outside the screenshot".into());
+                }
+                [x, y, 0, 0]
+            }
+            (Some(n), _) => {
+                let same = |e: &&AxElement| e.n == Some(n) && shown != Shown::Nothing;
+                let was = old.elements.iter().find(same).ok_or("no such control; look again")?;
+                let is = |e: &&AxElement| {
+                    (e.x, e.y, e.w, e.h) == (was.x, was.y, was.w, was.h) && risk::describe(e) == risk::describe(was)
+                };
+                let e = view
+                    .elements
+                    .iter()
+                    .find(is)
+                    .ok_or("it is not there any more; look again")?;
+                [e.x, e.y, e.w, e.h]
+            }
+            _ => {
+                let n = view.named(at, true).or_else(|_| view.named(at, false))?;
+                let e = view.elements.iter().find(|e| e.n == Some(n)).ok_or("no such control")?;
+                [e.x, e.y, e.w, e.h]
+            }
+        };
+        Ok(place)
+    }
+
+    /// Left, top, right and bottom, on the screen.
+    fn on_screen(&self, at: &str) -> Result<[f32; 4], String> {
+        let [x, y, w, h] = self.find(at)?;
+        let spot = |x, y| {
+            let place = self.view.on_screen(&Line::Move { x, y });
+            place.ok_or("the app has no place on the screen")
+        };
+        let ([left, top], [right, bottom]) = (spot(x, y)?, spot(x + w, y + h)?);
+        Ok([left, top, right, bottom])
+    }
+
+    fn mark(&self, m: &Value) -> Result<link::Mark, String> {
+        let shape = serde_json::from_value(m["shape"].clone())
+            .map_err(|_| "a mark's shape is circle, box, underline or arrow")?;
+        let at = m["at"].as_str().ok_or("a mark needs `at`, as text")?;
+        let from = m["from"].as_str().map(|f| self.on_screen(f)).transpose()?;
+        Ok(link::Mark {
+            shape,
+            on: self.on_screen(at)?,
+            from,
+            text: m["text"].as_str().unwrap_or_default().trim().chars().take(60).collect(),
+        })
+    }
 }
 
 /// Whether this opens a menu that takes letters; None when it changes nothing.
@@ -985,56 +1061,29 @@ impl Hand {
         Ok((line, cmd))
     }
 
-    /// A double-click on the middle of a control.
-    /// Show the user where something is. Nothing is sent to the app.
-    pub fn point(&mut self, at: &str, text: &str, shown: Shown) -> Result<([f32; 2], f32), String> {
+    /// Show the user where something is, with more marks around it. Nothing is sent to the app.
+    pub fn point(&mut self, at: &str, text: &str, more: &[Value], shown: Shown) -> Result<([f32; 2], f32), String> {
+        // Their window would be opaque there, and cover what it marks.
+        if !more.is_empty() && !cfg!(any(windows, target_os = "macos")) {
+            return Err("this system shows no marks; point at one place at a time, without them".into());
+        }
+        if more.len() > link::MOST_MARKS {
+            return Err(format!("at most {} marks", link::MOST_MARKS));
+        }
         let now = self.view()?;
         let old = self.seen.take().ok_or("look first")?;
         let view = self.seen.insert(now);
-        let at = at.trim();
-        let numbers: Vec<i64> = at.split_whitespace().map_while(|v| v.parse().ok()).collect();
-        let place = match (at.strip_prefix('#').and_then(|n| n.parse::<u32>().ok()), &numbers[..]) {
-            (None, &[x, y]) if at.split_whitespace().count() == 2 => {
-                let mut line = Line::Move { x, y };
-                if self.thousandths {
-                    to_pixels(&mut line, (view.meta.width, view.meta.height))?;
-                }
-                let Line::Move { x, y } = line else { unreachable!() };
-                if shown != Shown::Picture || !old.same_place(view) {
-                    return Err("you have not seen the app as it is now; look, then point again".into());
-                }
-                if !(0..view.meta.width as i64).contains(&x) || !(0..view.meta.height as i64).contains(&y) {
-                    return Err("that is outside the screenshot".into());
-                }
-                [x, y, 0, 0]
-            }
-            (Some(n), _) => {
-                let same = |e: &&AxElement| e.n == Some(n) && shown != Shown::Nothing;
-                let was = old.elements.iter().find(same).ok_or("no such control; look again")?;
-                let is = |e: &&AxElement| {
-                    (e.x, e.y, e.w, e.h) == (was.x, was.y, was.w, was.h) && risk::describe(e) == risk::describe(was)
-                };
-                let e = view
-                    .elements
-                    .iter()
-                    .find(is)
-                    .ok_or("it is not there any more; look again")?;
-                [e.x, e.y, e.w, e.h]
-            }
-            _ => {
-                let n = view.named(at, true).or_else(|_| view.named(at, false))?;
-                let e = view.elements.iter().find(|e| e.n == Some(n)).ok_or("no such control")?;
-                [e.x, e.y, e.w, e.h]
-            }
+        let of = Places {
+            old: &old,
+            view,
+            shown,
+            thousandths: self.thousandths,
         };
-        let [x, y, w, h] = place;
-        let spot = |x, y| {
-            view.on_screen(&Line::Move { x, y })
-                .ok_or("the app has no place on the screen")
-        };
-        let (middle, edge) = (spot(x + w / 2, y + h / 2)?, spot(x + w, y + h)?);
-        let ring = (edge[0] - middle[0]).max(edge[1] - middle[1]);
-        link::point(&shorten(text), middle, ring);
+        let [left, top, right, bottom] = of.on_screen(at)?;
+        let middle = [(left + right) / 2.0, (top + bottom) / 2.0];
+        let ring = (right - middle[0]).max(bottom - middle[1]);
+        let marks = more.iter().map(|m| of.mark(m)).collect::<Result<Vec<_>, _>>()?;
+        link::point(&shorten(text), middle, ring, &marks);
         Ok((middle, ring))
     }
 

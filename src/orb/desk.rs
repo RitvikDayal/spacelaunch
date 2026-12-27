@@ -2,7 +2,7 @@
 
 #[cfg(windows)]
 mod os {
-    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, POINT};
+    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, POINT, RECT};
     use windows::Win32::Graphics::Dwm::{DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND, DwmEnableBlurBehindWindow};
     use windows::Win32::Graphics::Gdi::{
         CreateRectRgn, DeleteObject, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -66,7 +66,20 @@ mod os {
     }
 
     /// The usable part of the screen at a point: left, top, right, bottom.
-    pub fn screen_at([x, y]: [f32; 2]) -> Option<[f32; 4]> {
+    pub fn screen_at(at: [f32; 2]) -> Option<[f32; 4]> {
+        monitor(at).map(|m| edges(m.rcWork))
+    }
+
+    /// The same with the taskbar.
+    pub fn whole_screen_at(at: [f32; 2]) -> Option<[f32; 4]> {
+        monitor(at).map(|m| edges(m.rcMonitor))
+    }
+
+    fn edges(r: RECT) -> [f32; 4] {
+        [r.left, r.top, r.right, r.bottom].map(|v| v as f32)
+    }
+
+    fn monitor([x, y]: [f32; 2]) -> Option<MONITORINFO> {
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -77,19 +90,19 @@ mod os {
         };
         // SAFETY: `info` has its size set and outlives the call.
         let ok = unsafe { GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut info) };
-        let r = info.rcWork;
-        ok.as_bool()
-            .then_some([r.left, r.top, r.right, r.bottom].map(|v| v as f32))
+        ok.as_bool().then_some(info)
     }
 
-    /// Move one of our windows to a pixel. Points would be off between
-    /// monitors with different scaling.
-    pub fn place(title: &str, [x, y]: [f32; 2]) -> bool {
-        let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+    /// Move one of our windows to a pixel, and give it a size in pixels. Points
+    /// would be off between monitors with different scaling.
+    pub fn place(title: &str, [x, y]: [f32; 2], size: Option<[f32; 2]>) -> bool {
+        let keep = if size.is_none() { SWP_NOSIZE } else { Default::default() };
+        let flags = keep | SWP_NOZORDER | SWP_NOACTIVATE;
+        let [w, h] = size.unwrap_or_default();
         // SAFETY: a stale or missing handle makes the call fail, nothing more.
         unsafe {
             FindWindowW(None, &HSTRING::from(title))
-                .is_ok_and(|h| SetWindowPos(h, None, x as i32, y as i32, 0, 0, flags).is_ok())
+                .is_ok_and(|window| SetWindowPos(window, None, x as i32, y as i32, w as i32, h as i32, flags).is_ok())
         }
     }
 
@@ -266,7 +279,10 @@ mod os {
     pub fn screen_at(_: [f32; 2]) -> Option<[f32; 4]> {
         None
     }
-    pub fn place(_: &str, _: [f32; 2]) -> bool {
+    pub fn whole_screen_at(_: [f32; 2]) -> Option<[f32; 4]> {
+        None
+    }
+    pub fn place(_: &str, _: [f32; 2], _: Option<[f32; 2]>) -> bool {
         false
     }
     pub fn front() -> Option<isize> {

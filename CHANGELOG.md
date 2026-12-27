@@ -6,6 +6,9 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 A security fix for Linux, and the orb says "saved" only when it is.
 
+**New**
+- "Show me how" can mark several places at once: circles, boxes, underlines and arrows, with a few words beside each. Your clicks go through them, and the next one takes them away. Windows and macOS.
+
 **Fixed**
 - After "and remember how to do this", the orb could say for a moment that the steps are saved when they were not. It now waits until they are.
 - Linux: another program could cut SpaceLaunch off from the desktop with one odd message (RUSTSEC-2026-0724 in the zbus package). It uses the repaired version now.

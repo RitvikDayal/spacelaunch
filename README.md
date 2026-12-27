@@ -68,7 +68,7 @@ Hold the orb or **Ctrl+Space**, say what you want, and let go. A short click ope
 | "open YouTube", "search Amazon for a desk lamp", "google how to tie a tie", "go to example.com", "open the downloads folder" | At once: it opens the address, in the browser you are in |
 | "next tab", "mute", "new slide", "go to cell C7", "open file notes.txt" | At once, by a skill that came with it |
 | Something it learned before, such as "search for tides" | At once, when the saved steps are only lines to send |
-| "where do I save this?", "how do I turn on captions?" | By your AI, which points: a ring around the place and a few words, until you click. It presses nothing |
+| "where do I save this?", "how do I turn on captions?" | By your AI, which points: a ring around the place and a few words, with more circles, boxes and arrows when several places matter, until you click. It presses nothing |
 | Anything else | By your AI: `claude` unless the settings name another |
 
 **Your other AI sessions.** One place for the Claude Code, Codex and OpenCode sessions on your computer, by voice, by typing or with `spacelaunch sessions`. It is off until you name the folders they may work in, on the page Sessions of the settings.
