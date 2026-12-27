@@ -144,6 +144,10 @@ fn pattern(said: &str, steps: &[String], taught: bool) -> Option<(String, String
             if steps.iter().any(|l| l.to_lowercase().contains(&words.to_lowercase())) {
                 return None;
             }
+            // Said twice, it would stay in the name of the task.
+            if bare(&said[..start]).contains(&bare(&words)) || bare(&said[end..]).contains(&bare(&words)) {
+                return None;
+            }
             let is_search = instant::SEARCH.is_match(said);
             if !taught && !is_search && !said[end..].trim().is_empty() {
                 return None;
@@ -166,15 +170,16 @@ fn saved(said: &str, learned: &str) -> Option<Plan> {
     instant::plan(said, learned).filter(|p| matches!(p, Plan::Lines(_)))
 }
 
+/// Only the words: an AI adds a full stop or a capital.
+fn bare(s: &str) -> String {
+    let words = s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
+    format!(" {} ", words.collect::<Vec<_>>().join(" ").to_lowercase())
+}
+
 /// Whether an AI saved it in general words: not one thing the user pointed at, and
 /// nothing they said in the name of the task and typed as it was.
 fn is_fit(task: &str, said: &str, plan: Option<Plan>) -> bool {
     let Some(Plan::Lines(lines)) = plan else { return false };
-    // Only words count: an AI adds a full stop or a capital.
-    let bare = |s: &str| {
-        let words = s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
-        format!(" {} ", words.collect::<Vec<_>>().join(" ").to_lowercase())
-    };
     let texts: Vec<String> = lines.iter().filter_map(|l| typed(l)).map(|t| bare(&t)).collect();
     let any_in = |s: &str| texts.iter().any(|t| !t.trim().is_empty() && bare(s).contains(t));
     !any_in(&BLANKS.replace_all(task, " ")) && (!DEPENDS.is_match(said) || any_in(said))
@@ -315,6 +320,13 @@ impl Practice {
         let Some(app) = name(memory, &doing.app, &doing.title) else {
             return false;
         };
+        // Other steps under a name that does not fit them would never run.
+        if known
+            .as_ref()
+            .is_some_and(|k| instant::lines_for(&doing.said, k, &steps).is_none())
+        {
+            return false;
+        }
         let once = Once {
             app,
             task: known.unwrap_or(task),
@@ -567,6 +579,20 @@ mod tests {
         assert!(runs(name));
         assert!(runs("sort the table by units, highest to lowest"));
         assert!(!memory.recall("Mail", "").to_lowercase().contains("revenue"));
+
+        assert!(runs("sort the table by unit price, highest to lowest"));
+
+        // Private words said twice, and one task that is there already.
+        let did = steps(&["fill \"Find\" \"1234\"", "press \"Replace\""]);
+        assert_eq!(pattern("replace 1234 with 1234 in the note", &did, true), None);
+        assert_eq!(pattern("replace 1234 with 1234", &did, true), None);
+        let literal = "press \"Ann\"\ntype \"Message\" \"5678\"";
+        memory.learn("Mail", "text 5678 to Ann", literal).unwrap();
+        let mut d = Doing::new("text 5678 to Ann and remember how to do this", "Mail", "");
+        p.hint(&memory, &mut d);
+        d.did("Mail", literal.lines().map(String::from).collect());
+        p.done(&memory, d);
+        assert!(runs("text 5678 to Ann"), "teaching it again must not break it");
 
         // "This" in a title is only a word to type.
         let mut d = Doing::new("search for This Is Us and remember how to do this", "Mail", "");

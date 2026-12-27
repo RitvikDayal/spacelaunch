@@ -92,7 +92,7 @@ static BLANK: LazyLock<Regex> = LazyLock::new(|| re("<[^<>]+>"));
 static MORE_THAN_A_NAME: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
         r"[,;:?\n]|\b(?:and|then|but|or|after|before|until|it|this|that|these|those|ones?|same|my|our|his|her|their|",
-        r"first|second|third|last|next|previous|others?|another|something|anything|on|in|using|with|from|if|not)\b"
+        r"first|second|third|last|next|previous|others?|another|something|anything|everything|nothing|everyone|everybody|all|both|none|him|them|on|in|using|with|from|if|not)\b"
     ))
 });
 
@@ -354,8 +354,11 @@ pub fn lines_for(said: &str, heading: &str, steps: &str) -> Option<Vec<String>> 
         let words = lower
             .strip_prefix(start.as_str())
             .and_then(|l| l.strip_suffix(end.as_str()));
-        // Around more than one word, "text ... to Sam" can be read in more than one way.
-        let is_clear = |w: &str| end.is_empty() || start.starts_with("search for ") || !w.trim().contains(' ');
+        // Around more than one word, "text ... to Sam" can be read in more than one way,
+        // but not "sort by ..., highest first".
+        let is_clear = |w: &str| {
+            end.is_empty() || start.starts_with("search for ") || end.starts_with(',') || !w.trim().contains(' ')
+        };
         words.is_some_and(is_clear)
     })?;
     let words = said.get(start.len()..said.len().checked_sub(end.len())?)?.trim();
@@ -770,6 +773,11 @@ mod tests {
             typed("Thanks, please open it.")
         );
         assert_eq!(plan("dictate", ""), None);
+        let remove = |s: &str| lines_for(s, "delete <name> from the list", "press \"<name>\"\npress \"Delete\"");
+        assert!(remove("delete Milk from the list").is_some());
+        for more in ["everything", "all", "them", "Milk Bread"] {
+            assert_eq!(remove(&format!("delete {more} from the list")), None, "{more}");
+        }
         assert!(!is_clear("Dictate. Scroll down."));
         let same = format!("{LEARNED}{LEARNED}");
         assert!(plan("search for Panchayat", &same).is_some(), "both say the same");
