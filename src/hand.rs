@@ -806,6 +806,10 @@ impl Hand {
                 self.app
             ));
         }
+        self.last_view()
+    }
+
+    fn last_view(&self) -> Result<View, String> {
         let inbox = self.wire.0.borrow();
         Ok(View {
             meta: inbox.meta.clone().ok_or("no frame")?,
@@ -965,10 +969,10 @@ impl Hand {
             }
             // Escape must not close a search that Enter only just started. Only now, as
             // an AI may still be writing the next line when this one runs.
-            if let Some(before) = before_enter.take()
+            if let Some((before, sent)) = before_enter.take()
                 && !matches!(step, Step::Line(Line::Wait { .. }, _))
             {
-                self.let_work(&before);
+                self.let_work(&before, sent);
             }
             let step = match step {
                 Step::Draw(strokes) => match self.draw(&strokes) {
@@ -1003,13 +1007,20 @@ impl Hand {
             };
             let before = self.showing(&line);
             let by_name = self.in_names(&line).unwrap_or_else(|| r.clone());
+            let seq = |hand: &Self| hand.wire.0.borrow().meta.as_ref().map(|m| m.seq);
+            let last = seq(self);
             let allowed = self.permit(&line, &cmd);
             let may = allowed.is_ok();
             let enter = |k: &String| normalize_key(k, cfg!(windows)).as_deref() == Some("return");
-            if may && matches!(&line, Line::Press { keys } if keys.last().is_some_and(enter)) {
-                before_enter = self.now().ok();
-            }
+            let is_enter = matches!(&line, Line::Press { keys } if keys.last().is_some_and(enter));
+            let look = match is_enter && may {
+                // Another look here would leave time for a dialog that nobody checked.
+                true if seq(self) != last => self.last_view().ok(),
+                true => self.now().ok(),
+                false => None,
+            };
             let ran = allowed.and_then(|()| self.run(&sent, &line, &cmd));
+            before_enter = look.zip(Some(Instant::now()));
             // Only a line that ran opens or closes a menu.
             if ran.is_ok()
                 && let Ok(Some(opens)) = alt_menu(Some(&line), false)
@@ -1051,8 +1062,8 @@ impl Hand {
 
     /// Wait until Enter did something and the app is quiet again. An app takes
     /// keys in later than a look, so one look says nothing.
-    fn let_work(&mut self, before: &View) {
-        let until = Instant::now() + ENTER_WORKS;
+    fn let_work(&mut self, before: &View, sent: Instant) {
+        let until = sent + ENTER_WORKS;
         let mut last = before.clone();
         while Instant::now() < until {
             std::thread::sleep(SOON);
