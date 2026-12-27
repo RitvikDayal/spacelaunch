@@ -178,8 +178,8 @@ fn tries_again(line: &str) -> Option<(u64, u64)> {
 
 /// What the AI said right before it saved what it learned: nothing else is left
 /// to do then. Only once that worked, as it may say that it is saved. `before`
-/// keeps its words from one line to the next, with the call that saves.
-fn early(line: &str, before: &mut (String, Option<String>)) -> Option<String> {
+/// keeps its words from one line to the next, with the calls that save.
+fn early(line: &str, before: &mut (String, Vec<String>)) -> Option<String> {
     if !line.starts_with(r#"{"type":"assistant""#) && !line.starts_with(r#"{"type":"user""#) {
         return None;
     }
@@ -187,14 +187,19 @@ fn early(line: &str, before: &mut (String, Option<String>)) -> Option<String> {
     let mut answer = None;
     for part in m["message"]["content"].as_array()? {
         match part["type"].as_str()? {
-            "text" if m["type"] == "assistant" => *before = (part["text"].as_str()?.trim().into(), None),
+            "text" if m["type"] == "assistant" => *before = (part["text"].as_str()?.trim().into(), vec![]),
             "tool_use" => match part["name"].as_str()?.ends_with("learn") {
-                true => before.1 = part["id"].as_str().map(str::to_string),
+                true => before.1.push(part["id"].as_str()?.into()),
                 false => *before = Default::default(),
             },
-            "tool_result" if before.1.is_some() && before.1.as_deref() == part["tool_use_id"].as_str() => {
-                let (said, _) = std::mem::take(before);
-                answer = (part["is_error"] != true && !said.is_empty()).then_some(said);
+            "tool_result" if before.1.iter().any(|id| part["tool_use_id"] == id.as_str()) => {
+                before.1.retain(|id| part["tool_use_id"] != id.as_str());
+                if part["is_error"] == true {
+                    before.0.clear();
+                }
+                if before.1.is_empty() && !before.0.is_empty() {
+                    answer = Some(std::mem::take(&mut before.0));
+                }
             }
             _ => {}
         }
@@ -268,6 +273,12 @@ mod tests {
             run(&[say, learn, refused, learn, saved]).is_empty(),
             "it may have said that it is saved"
         );
+        let (two, saved_two) = (&*learn.replace("t1", "t2"), &*done("t2", false));
+        assert!(
+            run(&[say, learn, two, refused, saved_two]).is_empty(),
+            "not all is saved"
+        );
+        assert_eq!(run(&[say, learn, two, saved, saved_two]).len(), 1);
         assert!(run(&[say, act, saved, learn, saved]).is_empty(), "it went on working");
     }
 
