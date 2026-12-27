@@ -2,15 +2,19 @@
 
 What changed for users, newest first. A pull request that users notice adds a line under "Unreleased".
 
-## 0.9.1 (2026-12-27)
-
-A security fix for Linux, and the orb says "saved" only when it is.
+## Unreleased
 
 **New**
 - "Show me how" can mark several places at once: circles, boxes, underlines and arrows, with a few words beside each. Your clicks go through them, and the next one takes them away. Windows and macOS.
 
 **Fixed**
 - "When the web session is done, ..." ran also when that session was only cut off by its usage limit. It now waits until the limit is over, in case the session goes on, and is left out if it does not. The orb says when a limit stopped a session.
+
+## 0.9.1 (2026-12-27)
+
+A security fix for Linux, and the orb says "saved" only when it is.
+
+**Fixed**
 - After "and remember how to do this", the orb could say for a moment that the steps are saved when they were not. It now waits until they are.
 - Linux: another program could cut SpaceLaunch off from the desktop with one odd message (RUSTSEC-2026-0724 in the zbus package). It uses the repaired version now.
 
