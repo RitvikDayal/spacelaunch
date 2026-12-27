@@ -64,6 +64,8 @@ const SETTLE: Duration = Duration::from_millis(150);
 const SOON: Duration = Duration::from_millis(40);
 /// A look this young, with nothing sent since, counts as now.
 const YOUNG: Duration = Duration::from_millis(100);
+/// How long a key may take to do something, such as a search that Enter starts.
+const KEY_WORKS: Duration = Duration::from_millis(500);
 /// How long to wait for the user to let go of Ctrl and the like.
 const LET_GO: Duration = Duration::from_secs(5);
 /// How long an app may take to show that a change is undone.
@@ -162,6 +164,17 @@ struct View {
 }
 
 impl View {
+    /// Whether both show the same controls. Their numbers are new each time.
+    fn same_as(&self, other: &View) -> bool {
+        let plain = |v: &View| {
+            v.elements
+                .iter()
+                .map(|e| AxElement { n: None, ..e.clone() })
+                .collect::<Vec<_>>()
+        };
+        self.elements.len() == other.elements.len() && plain(self) == plain(other)
+    }
+
     fn values(&self) -> Vec<String> {
         self.elements.iter().filter_map(|e| e.value.clone()).collect()
     }
@@ -905,6 +918,12 @@ impl Hand {
                 other => in_pixels(other).unwrap_or_else(|| r.clone()),
             };
             let before = self.showing(&line);
+            // The next line must not overtake what this key does.
+            let next_waits = matches!(steps.peek(), Some(Ok((_, Step::Line(Line::Wait { .. }, _)))) | None);
+            let before_key = match line {
+                Line::Press { .. } if !next_waits => self.now().ok(),
+                _ => None,
+            };
             let by_name = self.in_names(&line).unwrap_or_else(|| r.clone());
             let allowed = self.permit(&line, &cmd);
             let may = allowed.is_ok();
@@ -914,6 +933,9 @@ impl Hand {
                 && let Ok(Some(opens)) = alt_menu(Some(&line), false)
             {
                 self.menu = opens;
+            }
+            if let (Ok(()), Some(before)) = (&ran, before_key) {
+                self.let_work(&before);
             }
             match ran {
                 Ok(()) if self.arrived(&line, before) => {
@@ -946,6 +968,21 @@ impl Hand {
         }
         std::thread::sleep(SETTLE);
         Ok(out)
+    }
+
+    /// Wait until a key did something and the app is quiet again. An app takes
+    /// keys in later than a look, so one look says nothing.
+    fn let_work(&mut self, before: &View) {
+        let until = Instant::now() + KEY_WORKS;
+        let mut last = before.clone();
+        while Instant::now() < until {
+            std::thread::sleep(SOON);
+            let Ok(now) = self.view() else { continue };
+            if !now.same_as(before) && now.same_as(&last) {
+                return;
+            }
+            last = now;
+        }
     }
 
     /// The line for a step. A name is looked up on the screen as it is now,

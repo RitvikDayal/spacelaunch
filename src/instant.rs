@@ -498,9 +498,18 @@ impl Runner {
     }
 }
 
+/// The line where it stopped, when it got that far.
+pub fn stopped_at(tried: &str) -> Option<&str> {
+    let line = tried
+        .lines()
+        .find_map(|l| l.strip_prefix("FAILED: ").or(l.strip_prefix("UNCONFIRMED: ")))?;
+    line.split_once(": ").map(|(l, _)| l)
+}
+
 /// `spacelaunch instant`: does what `plan` finds, for the orb. It speaks the
 /// same lines as the AI does; an error means the AI has to do it.
 pub fn serve(input: impl BufRead, mut output: impl Write, session: Session) -> Result<(), String> {
+    link::NO_AI.store(true, std::sync::atomic::Ordering::Relaxed);
     // Listing the installed apps takes a second, so it starts right away.
     std::thread::spawn(platform::installed_once);
     let mut runner = Runner {

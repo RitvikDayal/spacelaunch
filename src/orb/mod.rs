@@ -1530,7 +1530,7 @@ impl Orb {
             Ok(mut a) => {
                 self.dock();
                 self.practice.is_over();
-                if let Some(said) = self.given_up.take() {
+                if let Some(said) = self.given_up.take().filter(|s| *s != request.said) {
                     a += &format!(" Your AI could not be reached, so this was not done: \u{201c}{said}\u{201d}.");
                 }
                 self.unheard.push(format!("The user said: {}. {a}", request.said));
@@ -1561,7 +1561,11 @@ impl Orb {
                     self.unheard
                         .push(format!("Tried for this request, by the steps you learned:\n{tried}"));
                 }
-                self.show(State::Thinking, request.said.as_str());
+                let what = match instant::stopped_at(&tried) {
+                    Some(line) => format!("The steps I know stopped at: {line}. Now your AI does it."),
+                    None => request.said.clone(),
+                };
+                self.show(State::Thinking, what);
                 match self.start_ai(request) {
                     Ok(()) => self.ask_first(),
                     Err(e) => self.fail(&e),
@@ -1576,7 +1580,10 @@ impl Orb {
     /// What a session says.
     fn hear(&mut self, n: News) {
         if !n.did.is_empty() {
-            self.untouched = None;
+            // What was done without the AI can be heard after it was asked.
+            if !n.no_ai {
+                self.untouched = None;
+            }
             for line in &n.did {
                 let (verb, rest) = line.split_once(' ').unwrap_or((line, ""));
                 let text = match verb {
@@ -1589,7 +1596,7 @@ impl Orb {
                 };
                 self.changed = text.map(|t| (n.text.clone(), t));
             }
-            if let Some(d) = &mut self.doing {
+            if let Some(d) = self.doing.as_mut().filter(|_| !n.no_ai) {
                 d.did(&n.text, n.did);
             }
             return;
@@ -1605,7 +1612,9 @@ impl Orb {
         }
         match n.state {
             State::Acting => {
-                self.untouched = None;
+                if !n.no_ai {
+                    self.untouched = None;
+                }
                 self.tap = 1.0;
                 self.goal = n.at.map(|[x, y]| vec2(x, y)).or(self.goal);
                 self.ring = n.ring.map(|r| (r, Instant::now()));

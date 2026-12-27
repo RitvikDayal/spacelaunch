@@ -2,6 +2,16 @@
 
 What changed for users, newest first. A pull request that users notice adds a line under "Unreleased".
 
+## Unreleased
+
+**Faster**
+- Filling a form takes a fraction of the time: it looks at the app once per step instead of three times.
+
+**Fixed**
+- A taught task could go wrong because a key overtook the one before it, for example Escape before a search had finished. Each key now waits for the one before.
+- After a taught task failed while your AI was unreachable, the orb did nothing more until you stopped it.
+- The orb says at which step a taught task stopped.
+
 ## 0.9.0 (2026-12-27)
 
 Natural voices, and tasks you taught it keep working without a connection.
