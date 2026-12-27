@@ -275,6 +275,17 @@ enum Crew {
     News(String),
 }
 
+/// A request that waits for the one before it.
+#[derive(Clone)]
+struct Next {
+    said: String,
+    /// The window it was said in.
+    front: Option<isize>,
+    /// It does not build on what comes before it: it only scrolls or opens
+    /// something, or the user knew that the AI does not answer.
+    alone: bool,
+}
+
 struct Orb {
     liquid: Liquid,
     mood: Mood,
@@ -359,8 +370,8 @@ struct Orb {
     below: bool,
     through: bool,
     last: Instant,
-    /// Requests for after this one, each with the window it was said in.
-    next: VecDeque<(String, Option<isize>)>,
+    /// Requests for after this one.
+    next: VecDeque<Next>,
     /// The first run, until it is done.
     guide: Option<Guide>,
     /// Of the window; the first run needs a larger one.
@@ -906,7 +917,11 @@ impl Orb {
             self.show(State::Thinking, "Five requests are waiting already.");
             return false;
         }
-        self.next.push_back((request.into(), self.front));
+        self.next.push_back(Next {
+            said: request.into(),
+            front: self.front,
+            alone: instant::is_clear(request) || self.was_away(),
+        });
         self.show(State::Thinking, format!("After this: {request}"));
         true
     }
@@ -956,7 +971,11 @@ impl Orb {
                 }
                 // Not over what the user says now.
                 Crew::Not(_, request, front) if self.talk.on || self.talk.reading => {
-                    self.next.push_back((request, front));
+                    self.next.push_back(Next {
+                        alone: instant::is_clear(&request),
+                        said: request,
+                        front,
+                    });
                 }
                 // About the window the user was in then.
                 Crew::Not(_, request, front) => {
@@ -1015,7 +1034,12 @@ impl Orb {
             // It would be taken for the answer.
             return self.show(State::Done, shorten(&self.answer) + " I wait for your answer.");
         }
-        let Some((request, asked_in)) = self.next.pop_front() else {
+        let Some(Next {
+            said: request,
+            front: asked_in,
+            ..
+        }) = self.next.pop_front()
+        else {
             return;
         };
         // It is about the window the user was in then, not another one of that app.
@@ -1032,13 +1056,24 @@ impl Orb {
         self.untouched.is_some() && self.orders.open == 0 && self.brain.as_ref().is_some_and(Brain::is_away)
     }
 
+    /// The AI does not answer, or did not a moment ago, and the user could see that.
+    fn was_away(&self) -> bool {
+        let lately = |(_, t): &(String, Instant)| t.elapsed() < STILL_AWAY;
+        self.is_away() || self.left.as_ref().is_some_and(lately)
+    }
+
     /// The next request that waits goes first when it needs no AI and the AI is away.
     fn run_past(&mut self) {
         let talks = self.talk.on || self.talk.reading || self.typing.is_some() || !self.questions.is_empty();
         if talks || !self.is_away() || self.quick.as_ref().is_some_and(|q| q.busy) {
             return;
         }
-        let Some((request, asked_in)) = self.next.front().cloned() else {
+        let Some(Next {
+            said: request,
+            front: asked_in,
+            alone: true,
+        }) = self.next.front().cloned()
+        else {
             return;
         };
         let front = std::mem::replace(&mut self.front, asked_in);
@@ -1079,6 +1114,7 @@ impl Orb {
         let now = config::changed();
         if now != self.settled && !self.working() {
             (self.brain, self.quick, self.peeking) = (None, None, None);
+            self.left = None;
             self.settled = now;
         }
     }
@@ -1223,10 +1259,10 @@ impl Orb {
         let alone = !self.working();
         let before = self.untouched.take();
         self.hand_over(request, "")?;
-        self.untouched = match before {
-            _ if alone => Some((said, self.front)),
-            Some((first, asked_in)) if first.ends_with(&said) => Some((first, asked_in)),
-            before => before.map(|(first, asked_in)| (format!("{first}. {said}"), asked_in)),
+        self.untouched = if alone {
+            Some((said, self.front))
+        } else {
+            before.and_then(|before| joined(before, &said, self.front))
         };
         Ok(())
     }
@@ -1477,8 +1513,13 @@ impl Orb {
             b.answered(taken);
             match answer {
                 // Not the last word: more was said meanwhile, or is being said.
-                Ok(a) if b.busy || self.early.live => (self.answer, self.crew_said) = (a, String::new()),
+                Ok(a) if b.busy || self.early.live => {
+                    (self.answer, self.crew_said) = (a, String::new());
+                    // One of them is done, and nobody knows which: neither is given to another AI.
+                    (self.untouched, self.left) = (None, None);
+                }
                 Ok(a) => {
+                    self.left = None;
                     self.dock();
                     self.show(State::Done, shorten(&a));
                     if let Some(g) = &mut self.guide {
@@ -2172,6 +2213,18 @@ impl Orb {
     }
 }
 
+/// Two requests as one. None: they were said in different windows, and one AI
+/// call has only one.
+fn joined(first: (String, Option<isize>), said: &str, front: Option<isize>) -> Option<(String, Option<isize>)> {
+    let (first, asked_in) = first;
+    let both = if first == said || first.ends_with(&format!(". {said}")) {
+        first
+    } else {
+        format!("{first}. {said}")
+    };
+    (asked_in == front).then_some((both, front))
+}
+
 /// Whether a request has to wait: `busy` with one before it, `more` wait already.
 fn waits(busy: bool, more: bool, is_answer: bool) -> bool {
     busy || more && !is_answer
@@ -2347,6 +2400,19 @@ mod tests {
         assert!(waits(true, false, false));
         assert!(waits(false, true, false), "in the order they were said");
         assert!(!waits(false, true, true), "the AI asked something");
+    }
+
+    #[test]
+    fn requests_from_two_windows_are_not_joined() {
+        let first = || ("select the total and copy it".to_string(), Some(1));
+        let both = Some(("select the total and copy it. copy it".to_string(), Some(1)));
+        assert_eq!(joined(first(), "copy it", Some(1)), both);
+        assert_eq!(
+            joined(both.clone().unwrap(), "copy it", Some(1)),
+            both,
+            "it is in there"
+        );
+        assert_eq!(joined(first(), "copy it", Some(2)), None);
     }
 
     #[test]
