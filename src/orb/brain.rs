@@ -90,7 +90,8 @@ impl Brain {
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 taken += u32::from(is_taken(&line));
                 if let Some((n, of)) = tries_again(&line) {
-                    is_away.store(true, Relaxed);
+                    // The first time is often only a moment.
+                    is_away.store(n > 1, Relaxed);
                     let _ = answers.send((id, Said::Away(n, of)));
                     wake();
                 } else if line.starts_with(r#"{"type":"assistant""#) {
