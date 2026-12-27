@@ -57,6 +57,8 @@ const POINTS: Duration = Duration::from_secs(20);
 const HOLD: Duration = Duration::from_millis(180);
 /// A click that was already on its way when a question appeared must not answer it.
 const TOO_SOON: Duration = Duration::from_millis(500);
+/// An AI that does nothing for so long gets a word about how to stop it.
+const LONG_WAIT: Duration = Duration::from_secs(20);
 /// An AI in its own window does not say when it is done.
 const QUIET: Duration = Duration::from_secs(25);
 const LONGEST_ANSWER: usize = 400;
@@ -1597,6 +1599,9 @@ impl Orb {
             State::Acting if quiet > Duration::from_millis(1500) => {
                 self.dock();
                 self.show(State::Thinking, "");
+            }
+            State::Thinking if self.working() && quiet > LONG_WAIT && self.text != STILL_WORKING => {
+                self.show(State::Thinking, STILL_WORKING);
             }
             State::Thinking if !self.working() && quiet > QUIET => self.show(State::Idle, ""),
             State::Stopped | State::Done | State::Idle
