@@ -90,6 +90,8 @@ None of this needs an AI of its own. Your AI can do the same for you, but only i
 
 **Your voice** is turned into text on this computer by NVIDIA's [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) model (CC BY 4.0). It knows English; `"languages": "european"` in the settings picks the version for 25 European languages, such as French, German, Italian, Polish, Portuguese and Spanish, which hears by itself which one you speak. Commands that need no AI, such as "scroll down", are English only. The first time, it downloads about 660 MB and checks it. It takes about 800 MB of memory while you talk, and lets go of it after five minutes. The microphone is open only while you hold, on the first run's page that tries it, and while hands-free is on. With `speech` in the settings, the audio goes to the service you name instead.
 
+**The voice that answers** is one of your system's, if you switch reading aloud on. On Windows and macOS you can also pick a natural one, [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (Apache 2.0). It runs on your computer and sounds much more like a person, but it downloads 360 MB, starts one to four seconds later, takes about 550 MB of memory while it reads, and knows English only. The Voice page of the settings says so before it downloads anything, and can delete it again.
+
 **What Claude costs.** The orb starts your own Claude Code, signed in as you left it. If `ANTHROPIC_API_KEY` is set, Claude Code bills that key and not your plan. Check that your plan's terms allow this use.
 
 ## Use it inside your AI app
@@ -202,7 +204,7 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
 - `front`: bring an app to the front when starting to use it. Windows and macOS.
 - `live`: with Claude, start on clear parts of a request at a short pause, before you let go. It is told to leave sending, buying and deleting until you are done.
 - `backup`: the AI that takes over a request when the default one is down or its quota is used up. It then gets your request and, like any AI, asks before it sees an app. It does not take over once something was done in an app, when you named an AI, or when the request was started while you were still speaking. It does not know the talk so far.
-- `speak`: read the AI's answers aloud with the voice of the system. It stops when you speak to the orb, type to it, or press Esc twice. Windows and macOS. `voice`: part of the name of the voice; without it, the system's default. `voice_speed`: `slow`, `normal` or `fast`. The Voice page of the settings lists the voices on your computer and plays a sample.
+- `speak`: read the AI's answers aloud with the voice of the system. It stops when you speak to the orb, type to it, or press Esc twice. Windows and macOS. `voice`: part of the name of a system voice, or the whole name of a natural one, such as `Kokoro Heart`; without it, the system's default. `voice_speed`: `slow`, `normal` or `fast`. The Voice page of the settings lists the voices on your computer and plays a sample.
 - `mode`: how much it asks. `--no-ask` and `--dry-run` on the command line set it for one run.
 
 | Mode | What it does |

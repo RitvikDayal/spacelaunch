@@ -7,7 +7,9 @@ pub use desk::escape_down;
 
 /// Set for the AI behind the orb: Esc twice ends that one as a whole.
 pub const BY_ORB: &str = "SPACELAUNCH_BY_ORB";
+mod english;
 mod guide;
+pub mod kokoro;
 pub mod paint;
 pub mod speaker;
 pub mod voice;

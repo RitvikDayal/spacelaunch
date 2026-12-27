@@ -56,10 +56,10 @@ const SILENCE: f32 = 0.004;
 
 /// NVIDIA's Parakeet TDT 0.6B (CC BY 4.0), made smaller by the sherpa-onnx project.
 pub struct Speech {
-    from: &'static str,
-    folder: &'static str,
+    pub from: &'static str,
+    pub folder: &'static str,
     /// Encoder, decoder, joiner and words: name, size and SHA-256.
-    files: [(&'static str, u64, &'static str); 4],
+    pub files: [(&'static str, u64, &'static str); 4],
 }
 /// v2: English only, and better at it.
 pub static ENGLISH: Speech = Speech {
@@ -209,6 +209,12 @@ impl Voice {
             level,
             deaf,
         }
+    }
+
+    /// What the model on this computer hears in a recording.
+    #[cfg(test)]
+    pub fn text_of(local: &Speech, samples: &[f32], rate: usize) -> Result<String, String> {
+        read(local, &mut None, samples, rate)
     }
 
     pub fn start_take(&self, take: u64) {
@@ -534,7 +540,7 @@ impl Input<'_> {
     }
 }
 
-fn model_dir(speech: &Speech) -> Result<PathBuf, String> {
+pub fn model_dir(speech: &Speech) -> Result<PathBuf, String> {
     let base = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
     } else {
@@ -549,7 +555,7 @@ fn model_dir(speech: &Speech) -> Result<PathBuf, String> {
 }
 
 /// Files get their name only once their content is checked, so the size is enough here.
-fn have_model(speech: &Speech) -> Result<bool, String> {
+pub fn have_model(speech: &Speech) -> Result<bool, String> {
     let dir = model_dir(speech)?;
     let whole = |(name, size, _): &(&str, u64, &str)| dir.join(name).metadata().is_ok_and(|m| m.len() == *size);
     Ok(speech.files.iter().all(whole))

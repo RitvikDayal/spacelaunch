@@ -2,6 +2,11 @@
 
 What changed for users, newest first. A pull request that users notice adds a line under "Unreleased".
 
+## Unreleased
+
+**New**
+- Natural voices for reading answers aloud: five Kokoro voices that run on your computer. The Voice page tells you what they gain and cost you before it downloads anything (360 MB), and can delete them again. English only. Windows and macOS.
+
 ## 0.8.0 (2026-12-27)
 
 Choose the voice that reads answers aloud.
