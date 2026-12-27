@@ -874,6 +874,8 @@ impl Hand {
         let mut out = String::new();
         let started = Instant::now();
         let mut steps = steps.peekable();
+        // Keys in a row whose work this app does not show in its controls.
+        let mut unseen = 0;
         while let Some(next) = steps.next() {
             let (r, step) = match next {
                 Ok(s) => s,
@@ -918,12 +920,18 @@ impl Hand {
                 other => in_pixels(other).unwrap_or_else(|| r.clone()),
             };
             let before = self.showing(&line);
-            // The next line must not overtake what this key does.
-            let next_waits = matches!(steps.peek(), Some(Ok((_, Step::Line(Line::Wait { .. }, _)))) | None);
-            let before_key = match line {
-                Line::Press { .. } if !next_waits => self.now().ok(),
-                _ => None,
+            // The next line must not overtake what this one does. A name is waited for
+            // anyway, and the same key again only goes on.
+            let overtakes = match (&line, steps.peek()) {
+                (Line::Press { .. }, Some(Ok((next, step)))) => {
+                    *next != r && !matches!(step, Step::Line(Line::Wait { .. }, _))
+                }
+                (Line::PressElement { .. }, Some(Ok((_, Step::Line(next, _))))) => {
+                    matches!(next, Line::Press { .. } | Line::Type { .. })
+                }
+                _ => false,
             };
+            let before_key = if overtakes && unseen < 3 { self.now().ok() } else { None };
             let by_name = self.in_names(&line).unwrap_or_else(|| r.clone());
             let allowed = self.permit(&line, &cmd);
             let may = allowed.is_ok();
@@ -935,7 +943,7 @@ impl Hand {
                 self.menu = opens;
             }
             if let (Ok(()), Some(before)) = (&ran, before_key) {
-                self.let_work(&before);
+                unseen = if self.let_work(&before) { 0 } else { unseen + 1 };
             }
             match ran {
                 Ok(()) if self.arrived(&line, before) => {
@@ -971,18 +979,19 @@ impl Hand {
     }
 
     /// Wait until a key did something and the app is quiet again. An app takes
-    /// keys in later than a look, so one look says nothing.
-    fn let_work(&mut self, before: &View) {
+    /// keys in later than a look, so one look says nothing. False: nothing was seen.
+    fn let_work(&mut self, before: &View) -> bool {
         let until = Instant::now() + KEY_WORKS;
         let mut last = before.clone();
         while Instant::now() < until {
             std::thread::sleep(SOON);
             let Ok(now) = self.view() else { continue };
             if !now.same_as(before) && now.same_as(&last) {
-                return;
+                return true;
             }
             last = now;
         }
+        !last.same_as(before)
     }
 
     /// The line for a step. A name is looked up on the screen as it is now,

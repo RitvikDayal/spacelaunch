@@ -212,7 +212,8 @@ mod tests {
             (n.state, n.text.as_str(), n.at),
             (State::Acting, "hi", Some([5.0, -7.5]))
         );
-        assert_eq!((answer.as_str(), n.ring), ("", None));
+        assert_eq!((answer.as_str(), n.ring, n.no_ai), ("", None, false));
+        assert!(talk(r#"key {"state":"acting","no_ai":true}"#, true).0.unwrap().no_ai);
         let (n, _) = talk(r#"key {"state":"acting","text":"here","at":[5,7],"ring":30}"#, true);
         assert_eq!(n.unwrap().ring, Some(30.0));
         for bad in [

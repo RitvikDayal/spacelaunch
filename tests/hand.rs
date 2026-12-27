@@ -384,6 +384,15 @@ fn the_next_key_waits_until_the_one_before_did_something() {
 }
 
 #[test]
+fn many_keys_in_an_app_that_shows_nothing_all_run() {
+    let mut r = rig_mode(true, |_| (), Consent::NoAsk);
+    let same = vec!["press down"; 20];
+    assert_eq!(act(&mut r, &same).unwrap().matches("ok:").count(), 20);
+    let other: Vec<_> = ["press down", "press up"].into_iter().cycle().take(20).collect();
+    assert_eq!(act(&mut r, &other).unwrap().matches("ok:").count(), 20);
+}
+
+#[test]
 fn typing_that_does_not_show_up_is_not_called_ok() {
     let mut r = rig(true);
     let out = act(&mut r, &["click 150 110", r#"type "lost""#, "click 110 210"]).unwrap();

@@ -1018,6 +1018,29 @@ impl Orb {
         self.front = front;
     }
 
+    /// The AI cannot be reached and has done nothing yet, nor may it for minutes.
+    fn is_away(&self) -> bool {
+        self.untouched.is_some() && self.orders.open == 0 && self.brain.as_ref().is_some_and(Brain::is_away)
+    }
+
+    /// The next request that waits goes first when it needs no AI and the AI is away.
+    fn run_past(&mut self) {
+        let talks = self.talk.on || self.talk.reading || self.typing.is_some() || !self.questions.is_empty();
+        if talks || !self.is_away() || self.quick.as_ref().is_some_and(|q| q.busy) {
+            return;
+        }
+        let Some((request, asked_in)) = self.next.front().cloned() else {
+            return;
+        };
+        let front = std::mem::replace(&mut self.front, asked_in);
+        let looked = self.look_at(&request);
+        if looked.app.is_some() && self.needs_no_ai(&looked) && asked_in.is_none_or(desk::raise) {
+            self.next.pop_front();
+            self.run(&request);
+        }
+        self.front = front;
+    }
+
     /// Say why it failed. What waits can build on it, so that is not done either.
     fn fail(&mut self, why: &str) {
         let more = if self.next.is_empty() {
@@ -1106,11 +1129,12 @@ impl Orb {
         let memory = config::load().map(|c| c.memory()).unwrap_or_default();
         self.practice.is_wrong(&memory, &request.said);
         // An AI that cannot be reached has done nothing yet, and may not for minutes.
-        let is_away = self.untouched.is_some() && self.brain.as_ref().is_some_and(Brain::is_away);
-        let is_free = !self.working() || is_away && self.orders.open == 0;
+        let is_away = self.is_away();
+        let is_free = !self.working() || is_away;
         if request.app.is_some() && is_free && self.needs_no_ai(&request) {
             if is_away {
-                self.given_up = self.untouched.take().map(|(said, _)| said);
+                let first = self.untouched.take().map(|(said, _)| said);
+                self.given_up = first.filter(|s| *s != request.said);
                 (self.brain, self.doing) = (None, None);
             }
             let message = self.for_quick(&request);
@@ -1145,8 +1169,9 @@ impl Orb {
     }
 
     fn needs_no_ai(&self, request: &Request) -> bool {
-        // What comes after a question of the AI's is the answer to it.
-        if self.brain.is_some() && self.answer.contains('?') {
+        // What comes after a question of the AI's is the answer to it. When it is
+        // busy, it has that already.
+        if self.brain.as_ref().is_some_and(|b| !b.busy) && self.answer.contains('?') {
             return false;
         }
         match instant::plan(&request.said, &request.learned) {
@@ -1179,8 +1204,13 @@ impl Orb {
         let said = request.said.clone();
         // One more request while it works: the first may have been acted on.
         let alone = !self.working();
+        let before = self.untouched.take();
         self.hand_over(request, "")?;
-        self.untouched = alone.then_some((said, self.front));
+        self.untouched = match before {
+            _ if alone => Some((said, self.front)),
+            Some((first, asked_in)) if first.ends_with(&said) => Some((first, asked_in)),
+            before => before.map(|(first, asked_in)| (format!("{first}. {said}"), asked_in)),
+        };
         Ok(())
     }
 
@@ -1407,6 +1437,7 @@ impl Orb {
                         let what = format!("{NO_ANSWER} Trying again, {n} of {of}. Esc twice stops it.");
                         self.show(State::Thinking, what);
                     }
+                    self.run_past();
                     continue;
                 }
                 Said::Early(a) => {
@@ -1530,7 +1561,7 @@ impl Orb {
             Ok(mut a) => {
                 self.dock();
                 self.practice.is_over();
-                if let Some(said) = self.given_up.take().filter(|s| *s != request.said) {
+                if let Some(said) = self.given_up.take() {
                     a += &format!(" Your AI could not be reached, so this was not done: \u{201c}{said}\u{201d}.");
                 }
                 self.unheard.push(format!("The user said: {}. {a}", request.said));
