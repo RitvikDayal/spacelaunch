@@ -969,8 +969,8 @@ impl Hand {
             }
             // Escape must not close a search that Enter only just started. Only now, as
             // an AI may still be writing the next line when this one runs.
-            if let Some((before, sent)) = before_enter.take()
-                && !matches!(step, Step::Line(Line::Wait { .. }, _))
+            if !matches!(step, Step::Line(Line::Wait { .. }, _))
+                && let Some((before, sent)) = before_enter.take()
             {
                 self.let_work(&before, sent);
             }
@@ -1012,7 +1012,7 @@ impl Hand {
             let allowed = self.permit(&line, &cmd);
             let may = allowed.is_ok();
             let enter = |k: &String| normalize_key(k, cfg!(windows)).as_deref() == Some("return");
-            let is_enter = matches!(&line, Line::Press { keys } if keys.last().is_some_and(enter));
+            let is_enter = matches!(&line, Line::Press { keys } if keys.iter().any(enter));
             let look = match is_enter && may {
                 // Another look here would leave time for a dialog that nobody checked.
                 true if seq(self) != last => self.last_view().ok(),
@@ -1020,7 +1020,10 @@ impl Hand {
                 false => None,
             };
             let ran = allowed.and_then(|()| self.run(&sent, &line, &cmd));
-            before_enter = look.zip(Some(Instant::now()));
+            // A short wait in between does not replace it.
+            if let Some(look) = look {
+                before_enter = Some((look, Instant::now()));
+            }
             // Only a line that ran opens or closes a menu.
             if ran.is_ok()
                 && let Ok(Some(opens)) = alt_menu(Some(&line), false)

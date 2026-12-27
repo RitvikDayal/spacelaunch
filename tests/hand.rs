@@ -372,15 +372,20 @@ fn what_a_step_changed_is_not_taken_for_what_the_next_one_typed() {
 
 #[test]
 fn the_next_key_waits_until_the_one_before_did_something() {
-    let mut r = rig(true);
-    r.late.set(4);
-    act(&mut r, &["press enter", "press escape"]).unwrap();
-    let all = r.fake.posted.borrow().len();
-    assert_eq!(
-        (r.by_then.get() * 2, all > 0),
-        (all, true),
-        "Escape comes once Enter did its work"
-    );
+    for lines in [
+        &["press enter", "press escape"][..],
+        &["press enter", "wait 1", "press escape"],
+    ] {
+        let mut r = rig(true);
+        r.late.set(4);
+        act(&mut r, lines).unwrap();
+        let all = r.fake.posted.borrow().len();
+        assert_eq!(
+            (r.by_then.get() * 2, all > 0),
+            (all, true),
+            "Escape comes once Enter did its work"
+        );
+    }
 }
 
 #[test]

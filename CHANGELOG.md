@@ -5,7 +5,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 ## Unreleased
 
 **Fixed**
-- A taught task could go on before a search that Enter had started was finished, and then work in the wrong column. In our Excel test that was 1 repeat in 20. After Enter it now waits for a change in the app, for about half a second at most.
+- A taught task could go on before a search that Enter had started was finished, and then work in the wrong column. In our Excel test that happened in 2 of 27 repeats. After Enter it now waits for a change in the app, for about half a second at most.
 
 ## 0.10.0 (2026-12-27)
 
