@@ -281,9 +281,9 @@ struct Next {
     said: String,
     /// The window it was said in.
     front: Option<isize>,
-    /// It does not build on what comes before it: it only scrolls or opens
-    /// something, or the user knew that the AI does not answer.
-    alone: bool,
+    /// It was said when the AI did not answer, with nothing else waiting: it
+    /// is not about what the AI was asked before it.
+    knew: bool,
 }
 
 struct Orb {
@@ -920,7 +920,7 @@ impl Orb {
         self.next.push_back(Next {
             said: request.into(),
             front: self.front,
-            alone: instant::is_clear(request) || self.was_away(),
+            knew: self.is_away() && self.next.is_empty(),
         });
         self.show(State::Thinking, format!("After this: {request}"));
         true
@@ -972,9 +972,9 @@ impl Orb {
                 // Not over what the user says now.
                 Crew::Not(_, request, front) if self.talk.on || self.talk.reading => {
                     self.next.push_back(Next {
-                        alone: instant::is_clear(&request),
                         said: request,
                         front,
+                        knew: false,
                     });
                 }
                 // About the window the user was in then.
@@ -1056,12 +1056,6 @@ impl Orb {
         self.untouched.is_some() && self.orders.open == 0 && self.brain.as_ref().is_some_and(Brain::is_away)
     }
 
-    /// The AI does not answer, or did not a moment ago, and the user could see that.
-    fn was_away(&self) -> bool {
-        let lately = |(_, t): &(String, Instant)| t.elapsed() < STILL_AWAY;
-        self.is_away() || self.left.as_ref().is_some_and(lately)
-    }
-
     /// The next request that waits goes first when it needs no AI and the AI is away.
     fn run_past(&mut self) {
         let talks = self.talk.on || self.talk.reading || self.typing.is_some() || !self.questions.is_empty();
@@ -1071,14 +1065,19 @@ impl Orb {
         let Some(Next {
             said: request,
             front: asked_in,
-            alone: true,
+            knew,
         }) = self.next.front().cloned()
         else {
             return;
         };
         let front = std::mem::replace(&mut self.front, asked_in);
         let looked = self.look_at(&request);
-        if looked.app.is_some() && self.needs_no_ai(&looked) && asked_in.is_none_or(desk::raise) {
+        let plan = instant::plan(&looked.said, &looked.learned);
+        if looked.app.is_some()
+            && goes_past(knew, plan.as_ref())
+            && self.needs_no_ai(&looked)
+            && asked_in.is_none_or(desk::raise)
+        {
             self.next.pop_front();
             self.run(&request);
         }
@@ -2213,6 +2212,12 @@ impl Orb {
     }
 }
 
+/// Whether a request may go before the one that an AI does not answer. "Press
+/// Approve" after "open the March invoice" would press it in another one.
+fn goes_past(knew: bool, plan: Option<&Plan>) -> bool {
+    knew || matches!(plan, Some(Plan::Scroll(_) | Plan::Open(_)))
+}
+
 /// Two requests as one. None: they were said in different windows, and one AI
 /// call has only one.
 fn joined(first: (String, Option<isize>), said: &str, front: Option<isize>) -> Option<(String, Option<isize>)> {
@@ -2400,6 +2405,22 @@ mod tests {
         assert!(waits(true, false, false));
         assert!(waits(false, true, false), "in the order they were said");
         assert!(!waits(false, true, true), "the AI asked something");
+    }
+
+    #[test]
+    fn only_what_builds_on_nothing_goes_before_an_ai_that_does_not_answer() {
+        let past = |said: &str, learned: &str, knew| goes_past(knew, instant::plan(said, learned).as_ref());
+        assert!(past("scroll down", "", false) && past("open notepad", "", false));
+        assert!(
+            !past("press Approve", "", false),
+            "the invoice before it is not open yet"
+        );
+        assert!(past("press Approve", "", true));
+        let learned = "\n## open approvals\n\npress \"Approvals\"\npress \"All\"\n";
+        assert!(
+            !past("open approvals", learned, false),
+            "it was learned, and does more than open"
+        );
     }
 
     #[test]
