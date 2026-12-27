@@ -2,13 +2,17 @@
 
 What changed for users, newest first. A pull request that users notice adds a line under "Unreleased".
 
+## Unreleased
+
+**New**
+- "Show me how" can mark several places at once: circles, boxes, underlines and arrows, with a few words beside each. Your clicks go through them, and the next one takes them away.
+
 ## 0.9.0 (2026-12-27)
 
 Natural voices, and tasks you taught it keep working without a connection.
 
 **New**
 - Natural voices for reading answers aloud: five Kokoro voices that run on your computer. The Voice page tells you what they gain and cost you before it downloads anything (360 MB), and can delete them again. English only. Windows and macOS.
-- "Show me how" can mark several places at once: circles, boxes, underlines and arrows, with a few words beside each. Your clicks go through them, and the next one takes them away.
 
 **Fixed**
 - "Remember how to do this" lost the task when your request named something the AI then typed, such as a column: "sort the table by revenue, highest to lowest". It is saved now, with a blank for that word, so it also runs for "by units". One word in the middle of a request, or any number at its end.
