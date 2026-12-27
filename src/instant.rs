@@ -81,7 +81,7 @@ static BUTTONS: LazyLock<[(Regex, &[&str]); 4]> = LazyLock::new(|| {
         (re("^(?:open )?(?:a )?new tab$"), &["New Tab", "Open a new tab"]),
     ]
 });
-static SEARCH: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:search(?: for)?|look (?:for|up)|find)\b"));
+pub static SEARCH: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:search(?: for)?|look (?:for|up)|find)\b"));
 /// "find out who", "search again": not words to search for.
 static NOT_WORDS: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:at|out|again|me|who|what|where|when|why|how|whether)\b"));
 /// "search for a title": what comes before the last words stays the same.
@@ -350,12 +350,14 @@ pub fn lines_for(said: &str, heading: &str, steps: &str) -> Option<Vec<String>> 
     if lower.len() != said.len() {
         return None;
     }
-    let (start, end) = heading
-        .split(" / ")
-        .filter_map(around)
-        // After "text ... to Sam" there is more than one way to read a request.
-        .filter(|(start, end)| end.is_empty() || start.starts_with("search for "))
-        .find(|(start, end)| lower.starts_with(start) && lower[start.len()..].ends_with(end))?;
+    let (start, end) = heading.split(" / ").filter_map(around).find(|(start, end)| {
+        let words = lower
+            .strip_prefix(start.as_str())
+            .and_then(|l| l.strip_suffix(end.as_str()));
+        // Around more than one word, "text ... to Sam" can be read in more than one way.
+        let is_clear = |w: &str| end.is_empty() || start.starts_with("search for ") || !w.trim().contains(' ');
+        words.is_some_and(is_clear)
+    })?;
     let words = said.get(start.len()..said.len().checked_sub(end.len())?)?.trim();
     if !is_only_words(words) {
         return None;

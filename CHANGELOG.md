@@ -2,6 +2,11 @@
 
 What changed for users, newest first. A pull request that users notice adds a line under "Unreleased".
 
+## Unreleased
+
+**Fixed**
+- "Remember how to do this" lost the task when your request named something the AI then typed, such as a column: "sort the table by revenue, highest to lowest". It is saved now, with a blank for that word, so it also runs for "by units". One word in the middle of a request, or any number at its end.
+
 ## 0.8.0 (2026-12-27)
 
 Choose the voice that reads answers aloud.

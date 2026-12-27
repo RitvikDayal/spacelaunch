@@ -96,7 +96,8 @@ impl Doing {
 
 /// The task and its steps in general words: what was typed becomes a blank.
 /// None when doing the same again would not do what the user asks for.
-fn pattern(said: &str, steps: &[String]) -> Option<(String, String)> {
+/// `taught`: the user asked to remember it, so the blank may be in the middle.
+fn pattern(said: &str, steps: &[String], taught: bool) -> Option<(String, String)> {
     let mut lines: Vec<&String> = vec![];
     for l in steps {
         // Only the last try at a field counts.
@@ -141,6 +142,10 @@ fn pattern(said: &str, steps: &[String]) -> Option<(String, String)> {
             let steps: Vec<String> = lines.iter().map(blank).collect();
             // A result with more to its name is not there next time.
             if steps.iter().any(|l| l.to_lowercase().contains(&words.to_lowercase())) {
+                return None;
+            }
+            let is_search = instant::SEARCH.is_match(said);
+            if !taught && !is_search && !said[end..].trim().is_empty() {
                 return None;
             }
             (format!("{}{BLANK}{}", &said[..start], &said[end..]), steps)
@@ -278,9 +283,18 @@ impl Practice {
         let now = || saved(&doing.said, &learned());
         // The AI can have saved it already, with the steps it did not need left out.
         let mut is_new = now().is_some() && now() != doing.had;
+        let now_before = now();
         if is_new && let Some((task, steps)) = task().filter(|t| !is_fit(&t.0, &doing.said, now())) {
             memory.forget(&doing.app, &doing.title, &task, &steps);
-            is_new = false;
+            // With a blank for what the user said, it is.
+            let general = match now_before {
+                Some(Plan::Lines(l)) if doing.taught => pattern(&doing.said, &l, true),
+                _ => None,
+            };
+            let app = name(memory, &doing.app, &doing.title);
+            is_new = general
+                .zip(app)
+                .is_some_and(|((task, steps), app)| memory.learn(&app, &task, &steps).is_ok());
         }
         let kept = !is_new && !doing.mixed && self.keep(memory, &doing, task().map(|t| t.0));
         // A file can be too long for a new task to be read back.
@@ -295,7 +309,7 @@ impl Practice {
 
     /// True: it is a task now.
     fn keep(&mut self, memory: &Memory, doing: &Doing, known: Option<String>) -> bool {
-        let Some((task, steps)) = pattern(&doing.said, &doing.steps) else {
+        let Some((task, steps)) = pattern(&doing.said, &doing.steps, doing.taught) else {
             return false;
         };
         let Some(app) = name(memory, &doing.app, &doing.title) else {
@@ -347,11 +361,11 @@ mod tests {
             "press Return",
             "wait 900",
         ]);
-        let (task, lines) = pattern("search for tides", &did).unwrap();
+        let (task, lines) = pattern("search for tides", &did, false).unwrap();
         assert_eq!(task, "search for <words>");
         assert_eq!(lines, "press \"Search\"\nfill \"Find\" \"<words>\"\npress Return");
         assert_eq!(
-            pattern("mute the call", &steps(&["press \"Mute\""])).unwrap().0,
+            pattern("mute the call", &steps(&["press \"Mute\""]), false).unwrap().0,
             "mute the call"
         );
     }
@@ -369,7 +383,7 @@ mod tests {
             ),
             ("wait a bit", vec!["wait 500"]),
         ] {
-            assert_eq!(pattern(said, &steps(&did)), None, "{said}");
+            assert_eq!(pattern(said, &steps(&did), false), None, "{said}");
         }
     }
 
@@ -434,15 +448,19 @@ mod tests {
     #[test]
     fn the_words_can_be_anywhere_and_be_the_result() {
         let did = ["fill \"Map\" \"Pune\"", "press Return"];
-        let (task, lines) = pattern("look up Pune on the map", &steps(&did)).unwrap();
+        let (task, lines) = pattern("look up Pune on the map", &steps(&did), false).unwrap();
         assert_eq!(task, "look up <words> on the map");
         assert_eq!(lines, "fill \"Map\" \"<words>\"\npress Return");
         let did = ["press \"Sam\"", "type \"Message\" \"hello\""];
-        assert_eq!(pattern("text hello to Sam", &steps(&did)), None, "to whom next time?");
+        assert_eq!(
+            pattern("text hello to Sam", &steps(&did), false),
+            None,
+            "to whom next time?"
+        );
         let did = ["fill \"Find\" \"dark waters\"", "press \"Dark Waters\""];
-        let (_, lines) = pattern("play Dark Waters", &steps(&did)).unwrap();
+        let (_, lines) = pattern("play Dark Waters", &steps(&did), false).unwrap();
         assert!(lines.ends_with("press \"<words>\""), "{lines}");
-        assert_eq!(pattern("scat the cat", &steps(&["type \"T\" \"scat\""])), None);
+        assert_eq!(pattern("scat the cat", &steps(&["type \"T\" \"scat\""]), false), None);
     }
 
     #[test]
@@ -522,15 +540,33 @@ mod tests {
         assert_eq!(p.done(&memory, d), could_not);
         assert!(!runs("delete the row"));
 
-        // What the user typed, in the name of the task.
+        // What the user typed, in the name of the task: it is kept as a blank.
         let mut d = Doing::new("text 1234 to Bob and remember how to do this", "Mail", "");
         p.hint(&memory, &mut d);
         memory
             .learn("Mail", "text 1234 to Bob", "press \"Bob\"\ntype \"Message\" \"1234\"")
             .unwrap();
         d.did("Mail", steps(&["press \"Bob\"", "type \"Message\" \"1234\""]));
-        assert_eq!(p.done(&memory, d), could_not);
+        assert_eq!(p.done(&memory, d), Some("Next time this needs no AI."));
         assert!(!memory.recall("Mail", "").contains("1234"));
+
+        // A column the user named, and the AI typed as it was: another one works too.
+        let mut d = Doing::new(
+            "sort the table by revenue, highest to lowest and remember how to do this",
+            "Mail",
+            "",
+        );
+        p.hint(&memory, &mut d);
+        let used = "press ctrl+f\ntype \"Revenue\"\npress enter\npress \"Sort Z to A\"";
+        let name = "sort the table by revenue, highest to lowest";
+        memory.learn("Mail", name, used).unwrap();
+        // On the way there it looked around.
+        d.did("Mail", steps(&["click 4 5"]));
+        d.did("Mail", used.lines().map(String::from).collect());
+        assert_eq!(p.done(&memory, d), Some("Next time this needs no AI."));
+        assert!(runs(name));
+        assert!(runs("sort the table by units, highest to lowest"));
+        assert!(!memory.recall("Mail", "").to_lowercase().contains("revenue"));
 
         // "This" in a title is only a word to type.
         let mut d = Doing::new("search for This Is Us and remember how to do this", "Mail", "");
