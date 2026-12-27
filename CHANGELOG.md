@@ -2,6 +2,11 @@
 
 What changed for users, newest first. A pull request that users notice adds a line under "Unreleased".
 
+## Unreleased
+
+**Fixed**
+- After "and remember how to do this", the orb could say for a moment that the steps are saved when they were not. It now waits until they are.
+
 ## 0.9.0 (2026-12-27)
 
 Natural voices, and tasks you taught it keep working without a connection.
