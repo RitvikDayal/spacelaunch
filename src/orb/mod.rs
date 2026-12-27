@@ -85,6 +85,7 @@ fn scale(ctx: &Context) -> f32 {
 const STRONG: &str = "strong";
 /// How many requests can wait.
 const MOST_WAITING: usize = 5;
+const NO_ANSWER: &str = "Your AI does not answer.";
 const STILL_WORKING: &str = "Still working. Press Esc twice to stop it.";
 const CONTROLS: &str =
     "Controls in the app in front right now, for `act` by name; no `attach` or `look` is needed for these:";
@@ -1122,8 +1123,22 @@ impl Orb {
                 return Ok(());
             }
             self.quick = None;
+            if let Some(said) = &self.given_up {
+                self.unheard
+                    .push(format!("The user asked this first, and it was not done: {said}"));
+            }
         }
-        self.start_ai(request)
+        self.start_ai(request)?;
+        self.ask_first();
+        Ok(())
+    }
+
+    /// What was given up for a request that then needed the AI after all goes before it.
+    fn ask_first(&mut self) {
+        let Some(first) = self.given_up.take() else { return };
+        if let Some((said, _)) = &mut self.untouched {
+            *said = format!("{first}. {said}");
+        }
     }
 
     /// The request for the part that needs no AI.
@@ -1257,7 +1272,7 @@ impl Orb {
         {
             return false;
         }
-        if !self.brain.as_ref().is_some_and(|b| b.steers) {
+        if !self.brain.as_ref().is_some_and(|b| b.steers && !b.is_away()) {
             return false;
         }
         self.early.live = self.hand_over(request, brain::STILL_SPEAKING).is_ok();
@@ -1389,10 +1404,11 @@ impl Orb {
         while let Ok((id, said)) = self.answers.1.try_recv() {
             let (answer, taken) = match said {
                 Said::Last(answer, taken) => (answer, taken),
-                // The first time is often only a moment.
                 Said::Away(n, of) => {
-                    if n > 1 && !self.talk.on && self.brain.as_ref().is_some_and(|b| b.id == id && b.is_away()) {
-                        let what = format!("Your AI does not answer. Trying again, {n} of {of}. Esc twice stops it.");
+                    // The answer can be there already, while it saves what it learned.
+                    let is_quiet = !self.talk.on && self.state != State::Done;
+                    if is_quiet && self.brain.as_ref().is_some_and(|b| b.id == id && b.is_away()) {
+                        let what = format!("{NO_ANSWER} Trying again, {n} of {of}. Esc twice stops it.");
                         self.show(State::Thinking, what);
                     }
                     continue;
@@ -1541,7 +1557,7 @@ impl Orb {
                 }
             }
             Err(tried) => {
-                if let Some(said) = self.given_up.take() {
+                if let Some(said) = &self.given_up {
                     self.unheard
                         .push(format!("The user asked this first, and it was not done: {said}"));
                 }
@@ -1550,8 +1566,9 @@ impl Orb {
                         .push(format!("Tried for this request, by the steps you learned:\n{tried}"));
                 }
                 self.show(State::Thinking, request.said.as_str());
-                if let Err(e) = self.start_ai(request) {
-                    self.fail(&e);
+                match self.start_ai(request) {
+                    Ok(()) => self.ask_first(),
+                    Err(e) => self.fail(&e),
                 }
             }
         }
@@ -1634,6 +1651,9 @@ impl Orb {
         match self.state {
             State::Acting if quiet > Duration::from_millis(1500) => {
                 self.dock();
+                self.show(State::Thinking, "");
+            }
+            State::Thinking if self.text.starts_with(NO_ANSWER) && !self.brain.as_ref().is_some_and(Brain::is_away) => {
                 self.show(State::Thinking, "");
             }
             State::Thinking

@@ -652,6 +652,7 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
             let question = format!("Start {who} in its own window with this?\n\n{request}");
             ask(s, &format!("start {who}"), &question)?;
             config::open_window(request)?;
+            link::did(&who, &["delegate".into()]);
             Ok(vec![text(format!("started {who}; it works on its own from here"))])
         }
         "sessions" => sessions(s, args).map(|t| vec![text(t)]),
@@ -692,7 +693,13 @@ fn sessions(s: &mut Session, args: &Value) -> Result<String, String> {
             ask(s, &about, &question)?;
         }
     }
-    deed.act(&settings, s.consent, &|| true)
+    let changes = deed.question().is_some() && s.consent != Consent::DryRun;
+    let answer = deed.act(&settings, s.consent, &|| true)?;
+    // The orb must not take this AI for one that has done nothing yet.
+    if changes {
+        link::did("sessions", &["sessions".into()]);
+    }
+    Ok(answer)
 }
 
 fn answer(session: &mut Session, images: bool, method: &str, params: &Value) -> Result<Value, (i32, String)> {
