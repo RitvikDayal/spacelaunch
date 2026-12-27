@@ -21,10 +21,11 @@ footer{padding-block:2rem 3rem;color:var(--soft);font-size:.95rem}
 h2{margin:3.5rem 0 1rem;font-size:1.65rem;line-height:1.3;letter-spacing:-.02em;font-weight:600}h3{margin:1.8rem 0 .3rem;font-size:1.15rem;font-weight:620}p{margin:.5rem 0;max-width:38rem}
 .lead{margin-bottom:1.6rem;font-size:1.2rem}ul{list-style:disc;padding-left:1.2rem}
 .main{display:inline-block;margin:.4rem 1.2rem .4rem 0;padding:.8rem 1.4rem;border-radius:.9rem;background:#fff;color:#0b1736;font-weight:600;text-decoration:none}.main:hover{color:#0b1736;background:#dfe8ff}
-.cmd code{display:block;font-size:.95rem;user-select:all}.cmd button{font:inherit;font-weight:600;color:inherit;background:none;border:0;border-bottom:2px solid var(--line);padding:.2rem 0;cursor:pointer}.cmd button:hover{border-color:var(--ink)}table{table-layout:fixed;width:100%;border-collapse:collapse;font-size:1rem;line-height:1.5}th,td{text-align:left;vertical-align:top;padding:.8rem 1rem .8rem 0;border-top:1px solid var(--line)}thead td{width:22%}thead th,thead td{border:0}th{font-weight:620}tbody th{width:22%}td{width:39%}
+.cmd code{display:block;font-size:.95rem;user-select:all}.cmd button{font:inherit;font-weight:600;color:inherit;background:none;border:0;border-bottom:2px solid var(--line);padding:.2rem 0;cursor:pointer}.cmd button:hover{border-color:var(--ink)}#versus{display:block;width:100%;height:auto;margin:1.4rem 0 1.8rem;border-radius:.9rem}table{table-layout:fixed;width:100%;border-collapse:collapse;font-size:1rem;line-height:1.5}th,td{text-align:left;vertical-align:top;padding:.8rem 1rem .8rem 0;border-top:1px solid var(--line)}thead td{width:22%}thead th,thead td{border:0}th{font-weight:620}tbody th{width:22%}td{width:39%}
 @media(max-width:40rem){.cmd{display:none}thead{position:absolute;clip-path:inset(50%)}tr{display:block;padding:.9rem 0;border-top:1px solid var(--line)}tbody th,td{display:block;width:auto;border:0;padding:.15rem 0}td::before{content:attr(data-of) ": ";font-weight:620}}
 </style>
-  <script type="module" crossorigin src="/spacelaunch/assets/modulepreload-polyfill-BnyTyFZV.js"></script>
+  <script type="module" crossorigin src="/spacelaunch/assets/index-B64CndCz.js"></script>
+  <link rel="modulepreload" crossorigin href="/spacelaunch/assets/modulepreload-polyfill-BnyTyFZV.js">
   <link rel="stylesheet" crossorigin href="/spacelaunch/assets/wdth-CKw4Jm5H.css">
 </head>
 <body>
@@ -37,6 +38,7 @@ h2{margin:3.5rem 0 1rem;font-size:1.65rem;line-height:1.3;letter-spacing:-.02em;
 <p>The downloads are not signed, so Windows may warn you and macOS asks you to allow it in System Settings. We make SpaceLaunch, so read this with that in mind. Checked on <time datetime="2026-12-27">27 December 2026</time>.</p>
 
 <h2>SpaceLaunch and Skydive side by side</h2>
+<video id="versus" src="/spacelaunch/versus.mp4" poster="/spacelaunch/versus.jpg" width="1280" height="720" controls muted loop playsinline preload="none" aria-label="Animation without sound: Skydive sees the whole desktop, SpaceLaunch the app you pick. Skydive uses OpenAI’s AI, SpaceLaunch the one you choose. Skydive pauses briefly for review before it sends something, SpaceLaunch waits for your yes. SpaceLaunch can repeat a task without AI. The table below has the details."></video>
 <table><thead><tr><td></td><th scope="col">SpaceLaunch</th><th scope="col">OpenAI Skydive</th></tr></thead><tbody>
 <tr><th scope="row">Price</th><td data-of="SpaceLaunch">Free, MIT licence. You pay only for the AI you choose, and nothing for a model on your own computer.</td><td data-of="Skydive">Part of ChatGPT Pro (from $100 a month) and Business Premium. Plus and Business Standard can try it free, up to 60 minutes a week, until 2 January 2027. <a href="#s2">[2]</a> <a href="#s3">[3]</a></td></tr>
 <tr><th scope="row">Time limit</th><td data-of="SpaceLaunch">None of its own. The limits of your AI still count.</td><td data-of="Skydive">About 5 hours a week on Pro 100, 10 on Pro 200 and 25 on Pro 500. <a href="#s1">[1]</a></td></tr>
@@ -45,7 +47,7 @@ h2{margin:3.5rem 0 1rem;font-size:1.65rem;line-height:1.3;letter-spacing:-.02em;
 <tr><th scope="row">Windows</th><td data-of="SpaceLaunch">Windows 11.</td><td data-of="Skydive">Yes, since 18 December 2026.</td></tr>
 <tr><th scope="row">Mac</th><td data-of="SpaceLaunch">New: macOS 14 or newer, Apple silicon. Tried on macOS 27 with few apps so far.</td><td data-of="Skydive">Yes, macOS 26 or newer. <a href="#s2">[2]</a></td></tr>
 <tr><th scope="row">Linux</th><td data-of="SpaceLaunch">Experimental, X11 only.</td><td data-of="Skydive">We found no version.</td></tr>
-<tr><th scope="row">Before a risky step</th><td data-of="SpaceLaunch">Waits for your yes, by default.</td><td data-of="Skydive">Pauses for a few seconds before some actions, such as sending a message. <a href="#s1">[1]</a></td></tr>
+<tr><th scope="row">Before a risky step</th><td data-of="SpaceLaunch">Waits for your yes, by default.</td><td data-of="Skydive">Asks for your review and pauses for a few seconds before some actions, such as sending a message. <a href="#s1">[1]</a></td></tr>
 <tr><th scope="row">Microphone</th><td data-of="SpaceLaunch">Open while you hold a key. Hands-free is a setting, off by default.</td><td data-of="Skydive">Listens in the background, and that counts towards your time. <a href="#s2">[2]</a></td></tr>
 <tr><th scope="row">Learning a task</th><td data-of="SpaceLaunch">Say “and remember how to do this”. The steps go into a text file you can edit.</td><td data-of="Skydive">Custom instructions. We found no saved tasks. <a href="#s2">[2]</a></td></tr>
 <tr><th scope="row">Repeating it without AI</th><td data-of="SpaceLaunch">Yes, for tasks in one app that use its buttons, menus, fields and keys.</td><td data-of="Skydive">We found no way to.</td></tr>
