@@ -1251,7 +1251,9 @@ impl Hand {
             return true;
         }
         let filled = matches!(line, Line::TypeElement { replace: true, .. });
-        // At first only all of the text counts: its start can be there while the rest still comes.
+        // At first only all of the text counts, as its start can be there while the
+        // rest still comes, and only twice in a row, as the app can clear it again.
+        let mut twice = false;
         [10, 20, 40, 80, 150, 150, 150, 150]
             .into_iter()
             .enumerate()
@@ -1260,12 +1262,15 @@ impl Hand {
                 let (Some(b), Some(now)) = (&before, self.showing(line)) else {
                     return false;
                 };
-                filled && now.iter().any(|v| v.trim() == text.trim())
+                let all = filled && now.iter().any(|v| v.trim() == text.trim());
+                let is_there = all
                     || if i < 4 {
                         has_more(text.trim(), b, &now)
                     } else {
                         landed(text, b, &now)
-                    }
+                    };
+                let before = std::mem::replace(&mut twice, is_there);
+                is_there && (before || i >= 4)
             })
     }
 
