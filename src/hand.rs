@@ -950,6 +950,7 @@ impl Hand {
         let mut out = String::new();
         let started = Instant::now();
         let mut steps = steps.peekable();
+        let mut before_enter = None;
         while let Some(next) = steps.next() {
             let (r, step) = match next {
                 Ok(s) => s,
@@ -961,6 +962,13 @@ impl Hand {
             if started.elapsed() > limit {
                 out += &format!("NOT RUN: {r}: this call took long enough. Send the rest again.\n");
                 break;
+            }
+            // Escape must not close a search that Enter only just started. Only now, as
+            // an AI may still be writing the next line when this one runs.
+            if let Some(before) = before_enter.take()
+                && !matches!(step, Step::Line(Line::Wait { .. }, _))
+            {
+                self.let_work(&before);
             }
             let step = match step {
                 Step::Draw(strokes) => match self.draw(&strokes) {
@@ -994,23 +1002,19 @@ impl Hand {
                 other => in_pixels(other).unwrap_or_else(|| r.clone()),
             };
             let before = self.showing(&line);
-            // Escape must not close a search that Enter only just started.
-            let enter = |k: &String| normalize_key(k, cfg!(windows)).as_deref() == Some("return");
-            let is_enter = matches!(&line, Line::Press { keys } if keys.len() == 1 && enter(&keys[0]));
-            let is_last = matches!(steps.peek(), Some(Ok((_, Step::Line(Line::Wait { .. }, _)))) | None);
-            let before_enter = if is_enter && !is_last { self.now().ok() } else { None };
             let by_name = self.in_names(&line).unwrap_or_else(|| r.clone());
             let allowed = self.permit(&line, &cmd);
             let may = allowed.is_ok();
+            let enter = |k: &String| normalize_key(k, cfg!(windows)).as_deref() == Some("return");
+            if may && matches!(&line, Line::Press { keys } if keys.last().is_some_and(enter)) {
+                before_enter = self.now().ok();
+            }
             let ran = allowed.and_then(|()| self.run(&sent, &line, &cmd));
             // Only a line that ran opens or closes a menu.
             if ran.is_ok()
                 && let Ok(Some(opens)) = alt_menu(Some(&line), false)
             {
                 self.menu = opens;
-            }
-            if let (Ok(()), Some(before)) = (&ran, before_enter) {
-                self.let_work(&before);
             }
             match ran {
                 Ok(()) if self.arrived(&line, before) => {
@@ -1052,7 +1056,11 @@ impl Hand {
         let mut last = before.clone();
         while Instant::now() < until {
             std::thread::sleep(SOON);
-            let Ok(now) = self.view() else { continue };
+            let now = match self.view() {
+                Ok(now) => now,
+                Err(_) if self.client.stopped() => return,
+                Err(_) => continue,
+            };
             if !now.same_as(before) && now.same_as(&last) {
                 return;
             }

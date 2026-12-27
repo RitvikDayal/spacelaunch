@@ -795,6 +795,20 @@ fn a_bad_line_stops_the_ones_written_after_it() {
 }
 
 #[test]
+fn enter_runs_before_the_next_line_is_written() {
+    let mut r = rig(true);
+    let (posted, by_then) = (r.fake.posted.clone(), Cell::new(0));
+    let mut lines = ["press enter", "press escape"].into_iter().enumerate().map(|(i, l)| {
+        if i == 1 {
+            by_then.set(posted.borrow().len());
+        }
+        l.to_string()
+    });
+    let out = r.hand.act_as_written(&mut lines, Shown::Picture).unwrap();
+    assert!(out.matches("ok:").count() == 2 && by_then.get() > 0, "{out}");
+}
+
+#[test]
 fn scrolling_does_not_depend_on_an_older_screen() {
     let mut r = rig(false);
     r.window.set([100.0, 100.0, 600.0, 400.0]);
