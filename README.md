@@ -176,6 +176,8 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
   "front": true,
   "live": true,
   "speak": false,
+  "voice": "mark",
+  "voice_speed": "normal",
   "hotkey": "Ctrl+Space",
   "mic": "realtek",
   "languages": "english",
@@ -200,7 +202,7 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
 - `front`: bring an app to the front when starting to use it. Windows and macOS.
 - `live`: with Claude, start on clear parts of a request at a short pause, before you let go. It is told to leave sending, buying and deleting until you are done.
 - `backup`: the AI that takes over a request when the default one is down or its quota is used up. It then gets your request and, like any AI, asks before it sees an app. It does not take over once something was done in an app, when you named an AI, or when the request was started while you were still speaking. It does not know the talk so far.
-- `speak`: read the AI's answers aloud with the voice of the system. It stops when you speak to the orb, type to it, or press Esc twice. Windows and macOS.
+- `speak`: read the AI's answers aloud with the voice of the system. It stops when you speak to the orb, type to it, or press Esc twice. Windows and macOS. `voice`: part of the name of the voice; without it, the system's default. `voice_speed`: `slow`, `normal` or `fast`. The Voice page of the settings lists the voices on your computer and plays a sample.
 - `mode`: how much it asks. `--no-ask` and `--dry-run` on the command line set it for one run.
 
 | Mode | What it does |

@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::agent::Model;
 use crate::hand::Consent;
 use crate::keys;
+use crate::orb::speaker::{self, Speed};
 use crate::orb::voice;
 use crate::skills::{Memory, computer_use};
 
@@ -40,6 +41,8 @@ pub struct Config {
     pub live: bool,
     /// Read answers aloud.
     pub speak: bool,
+    /// The voice that reads them.
+    pub voice: speaker::Voice,
     /// One press starts listening, the next one stops it.
     pub hands_free: bool,
     pub look: Look,
@@ -260,6 +263,29 @@ fn words(v: &Value, key: &str) -> Result<Vec<String>, String> {
         .collect()
 }
 
+/// The voice that reads answers aloud, from the whole of the settings.
+pub fn read_voice(v: &Value) -> Result<speaker::Voice, String> {
+    let name = match &v["voice"] {
+        Value::Null => None,
+        n => Some(
+            n.as_str()
+                .filter(|n| !n.trim().is_empty())
+                .ok_or("\"voice\" must be a voice's name")?
+                .into(),
+        ),
+    };
+    let speed = match &v["voice_speed"] {
+        Value::Null => Speed::Normal,
+        s => match s.as_str() {
+            Some("slow") => Speed::Slow,
+            Some("normal") => Speed::Normal,
+            Some("fast") => Speed::Fast,
+            _ => return Err("\"voice_speed\" must be \"slow\", \"normal\" or \"fast\"".into()),
+        },
+    };
+    Ok(speaker::Voice { name, speed })
+}
+
 /// A misspelled setting is an error: a safety word that is silently ignored
 /// would be worse than not starting.
 pub(crate) fn parse(text: &str) -> Result<Config, String> {
@@ -274,6 +300,8 @@ pub(crate) fn parse(text: &str) -> Result<Config, String> {
         "front",
         "live",
         "speak",
+        "voice",
+        "voice_speed",
         "hands_free",
         "size",
         "animation",
@@ -334,6 +362,7 @@ pub(crate) fn parse(text: &str) -> Result<Config, String> {
         f => f.as_bool().ok_or(format!("{key:?} must be true or false")),
     };
     let (front, live, speak) = (on("front")?, on("live")?, on("speak")?);
+    let voice = read_voice(&v)?;
     let look = Look {
         size: match &v["size"] {
             Value::Null => 1.0,
@@ -404,6 +433,7 @@ pub(crate) fn parse(text: &str) -> Result<Config, String> {
         front,
         live,
         speak,
+        voice,
         hands_free: on("hands_free")?,
         look,
         speech,
@@ -934,6 +964,8 @@ mod tests {
             r#"{"front":"no"}"#,
             r#"{"live":1}"#,
             r#"{"speak":1}"#,
+            r#"{"voice":""}"#,
+            r#"{"voice_speed":2}"#,
             r#"{"size":2}"#,
             r#"{"shrink":"yes"}"#,
             r#"{"hands_free":1}"#,

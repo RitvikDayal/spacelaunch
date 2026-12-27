@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 
 use crate::link::State;
 use crate::orb::paint::{Liquid, Mood, Pose};
+#[cfg(any(windows, target_os = "macos"))]
+use crate::orb::speaker::{self, Speaker};
 use crate::{agent, config, keys, orb};
 
 pub const TITLE: &str = "SpaceLaunch settings";
@@ -197,6 +199,11 @@ struct Window {
     /// A project folder that is being typed.
     folder: String,
     mics: Vec<String>,
+    /// Read when they are first shown, because macOS needs a program for it.
+    #[cfg(any(windows, target_os = "macos"))]
+    voices: Option<Vec<String>>,
+    #[cfg(any(windows, target_os = "macos"))]
+    speaker: Speaker,
     tx: Sender<Models>,
     rx: Receiver<Models>,
 }
@@ -391,6 +398,10 @@ impl Window {
             instructions: settings["instructions"].as_str().unwrap_or_default().into(),
             folder: String::new(),
             mics: orb::microphones(),
+            #[cfg(any(windows, target_os = "macos"))]
+            voices: None,
+            #[cfg(any(windows, target_os = "macos"))]
+            speaker: Speaker::default(),
             settings,
             tx,
             rx,
@@ -858,6 +869,9 @@ impl Window {
             if r.changed() {
                 self.set("speak", json!(speak));
             }
+            if speak {
+                self.reader(ui);
+            }
         }
         let is_speech = |m: &&String| m.contains("transcribe") || m.contains("whisper");
         let online: Vec<String> = self.rows[CHATGPT].models.iter().filter(is_speech).cloned().collect();
@@ -886,6 +900,36 @@ impl Window {
         if online.is_empty() {
             let how = "To use OpenAI's, save a ChatGPT key on the AIs page first.";
             line(ui, WIDE_LABEL, "", |ui| soft(ui, how));
+        }
+    }
+
+    /// The voice that reads answers aloud.
+    #[cfg(any(windows, target_os = "macos"))]
+    fn reader(&mut self, ui: &mut Ui) {
+        let voices = self.voices.get_or_insert_with(speaker::voices).clone();
+        let voice = self.settings["voice"].as_str().unwrap_or_default();
+        let now = speaker::pick(&voices, voice).filter(|_| !voice.is_empty());
+        let now = now.map_or(voice, |i| &voices[i]).to_string();
+        let mut all = vec![("", "The system's default")];
+        all.extend(voices.iter().map(|v| (v.as_str(), v.as_str())));
+        if let Some(v) = line(ui, WIDE_LABEL, "Voice", |ui| choose(ui, "voice", &now, &all)) {
+            self.set("voice", if v.is_empty() { Value::Null } else { json!(v) });
+        }
+        let all = [("slow", "Slow"), ("normal", "Normal"), ("fast", "Fast")];
+        let now = self.settings["voice_speed"].as_str().unwrap_or("normal").to_string();
+        if let Some(s) = line(ui, WIDE_LABEL, "Speed", |ui| choose(ui, "voice_speed", &now, &all)) {
+            self.set("voice_speed", json!(s));
+        }
+        // The orb would take the sample for a request.
+        let listens = self.settings["hands_free"].as_bool().unwrap_or(false);
+        let sample = line(ui, WIDE_LABEL, "", |ui| {
+            let button = ui.add_enabled(!listens, Button::new("Play a sample"));
+            button.on_disabled_hover_text("Not while hands-free is on: the orb would hear it.")
+        });
+        if sample.clicked()
+            && let Ok(voice) = config::read_voice(&self.settings)
+        {
+            self.speaker.say("Hello. This is how I read my answers to you.", &voice);
         }
     }
 

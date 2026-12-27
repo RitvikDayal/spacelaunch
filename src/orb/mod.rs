@@ -9,7 +9,7 @@ pub use desk::escape_down;
 pub const BY_ORB: &str = "SPACELAUNCH_BY_ORB";
 mod guide;
 pub mod paint;
-mod speaker;
+pub mod speaker;
 pub mod voice;
 
 use std::collections::VecDeque;
@@ -980,8 +980,11 @@ impl Orb {
     fn say(&mut self, what: &str) {
         self.crew_said = what.into();
         self.show(State::Done, shorten(what));
-        if !self.talk.on && config::load().is_ok_and(|c| c.speak) {
-            self.speaker.say(what);
+        if let Ok(c) = config::load()
+            && c.speak
+            && !self.talk.on
+        {
+            self.speaker.say(what, &c.voice);
         }
     }
 
@@ -1396,8 +1399,11 @@ impl Orb {
                     }
                     let settings = config::load();
                     // Not over the user, who may be answering a question.
-                    if !self.talk.on && settings.as_ref().is_ok_and(|c| c.speak) {
-                        self.speaker.say(&a);
+                    if let Ok(c) = &settings
+                        && c.speak
+                        && !self.talk.on
+                    {
+                        self.speaker.say(&a, &c.voice);
                     }
                     if let Some(doing) = self.doing.take().filter(|_| !a.contains('?')) {
                         let memory = settings.map(|c| c.memory()).unwrap_or_default();
