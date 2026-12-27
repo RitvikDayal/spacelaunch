@@ -914,29 +914,34 @@ impl Orb {
             return false;
         };
         self.typing = None;
+        // Before anything can stop it.
+        let id = match until::begin() {
+            Ok(id) => id,
+            Err(e) => {
+                self.show(State::Stopped, e);
+                return true;
+            }
+        };
         self.show(State::Thinking, request);
-        let (to, ctx) = (self.crew.0.clone(), self.ctx.clone());
-        let (begun, stops) = (self.orders.begin(), self.orders.stops.clone());
+        let (to, ctx, request) = (self.crew.0.clone(), self.ctx.clone(), request.to_string());
+        let (begun, stops, front) = (self.orders.begin(), self.orders.stops.clone(), self.front);
         std::thread::spawn(move || {
             let (later, wake) = (to.clone(), ctx.clone());
-            let never = config::load().map(|c| c.never_apps);
-            let said = never.and_then(|never| {
-                let id = until::begin()?;
-                let said = until::start(id, wait, window, &never, move |n| {
-                    let _ = later.send(Crew::News(n));
-                    wake.request_repaint();
-                });
-                Ok((id, said?))
-            });
-            let is_stopped = stops.load(Ordering::SeqCst) != begun;
-            if let (Ok((id, _)), true) = (&said, is_stopped) {
-                until::leave(*id);
-            }
-            if is_stopped {
+            let news = move |n| {
+                let _ = later.send(Crew::News(n));
+                wake.request_repaint();
+            };
+            let settings = config::load().inspect_err(|_| until::leave(id));
+            let said = settings.and_then(|c| until::start(id, wait, window, &c.never_apps, news));
+            // Esc twice came first and said so.
+            if stops.load(Ordering::SeqCst) != begun && !until::waits(id) {
                 return;
             }
-            let said = said.map(|(_, said)| said);
-            let _ = to.send(Crew::Answer(begun, said));
+            let _ = to.send(match said {
+                Ok(None) => Crew::Not(begun, request, front),
+                Ok(Some(said)) => Crew::Answer(begun, Ok(said)),
+                Err(e) => Crew::Answer(begun, Err(e)),
+            });
             ctx.request_repaint();
         });
         true
@@ -1406,7 +1411,7 @@ impl Orb {
         self.next.clear();
         self.show(
             State::Stopped,
-            match crew::waiting() + until::waiting() {
+            match crew::waiting() + until::stop() {
                 0 => "Nothing else will happen.",
                 // It is about something else, and can have been lined up hours ago.
                 _ => "Stopped. What waits for something stays; say \u{201c}forget what waits\u{201d} to drop it.",

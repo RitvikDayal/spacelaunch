@@ -49,8 +49,9 @@ pub struct Window {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Wait {
-    /// Until what shows that it works is gone.
-    Done,
+    /// Until what shows that it works is gone. `named`: "the pizza" can be
+    /// something that is not in the window at all.
+    Done { named: bool },
     /// Until these words are there.
     Shows(String),
 }
@@ -61,20 +62,21 @@ fn re(s: &str) -> Regex {
 
 static DONE: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
-        r"^(?:tell me|let me know|notify me|ping me|say so) (?:when|once|as soon as) (?:this|that|it|the (?:\S+ ){0,3}?\S+?)",
+        r"^(?:tell me|let me know|notify me|ping me|say so) (?:when|once|as soon as)[,.:\u{2026}]*\s+(?:this|that|it|(the (?:\S+ ){0,3}?\S+?))",
         r"(?:'s|\u{2019}s| is| are| has| have)?(?: been)? (?:done|finished|finishes|ready|complete|completes|completed|through)$"
     ))
 });
 /// "You see" takes quotes: "a reply from Anna" is not what the page says.
 static SHOWS: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
-        r"^(?:tell me|let me know|notify me|ping me) (?:when|once|as soon as) ",
-        r#"(?:(?:it|this|the page|the window) (?:says|shows)(?: that)?|you see (?:["\u{201c}]))\s*(\S.*)$"#
+        r"^(?:tell me|let me know|notify me|ping me) (?:when|once|as soon as)[,.:\u{2026}]*\s+",
+        r#"(?:(?:it|this|the page|the window) (?:says|shows)(?: that)?[\s,:]+|you see[\s,:]+["\u{201c}])(\S.*)$"#
     ))
 });
 /// Its beginning, while the rest is still to be said.
 static BEGINS: LazyLock<Regex> =
     LazyLock::new(|| re(r"^(?:tell me|let me know|notify me|ping me|say so) (?:when|once|as soon as)\b"));
+static UP: LazyLock<Regex> = LazyLock::new(|| re(r"^up\b"));
 /// Those are other AI sessions (crew.rs).
 static SESSION: LazyLock<Regex> = LazyLock::new(|| re(r"\bsessions?\b"));
 static FORGET: LazyLock<Regex> =
@@ -92,11 +94,14 @@ static NUMBERS: LazyLock<Regex> = LazyLock::new(|| re(r"\d+(?:[.,:]\d+)*"));
 pub fn heard(said: &str) -> Option<Wait> {
     let said = plain(said);
     if let Some(c) = SHOWS.captures(&said) {
-        let words = c[1].trim_matches(['"', '\u{201c}', '\u{201d}', '\'']).trim();
+        let words = c[1].trim_matches(['"', '\u{201c}', '\u{201d}', '\'', '.', ',', ':', ' ']);
         // "It shows up in my inbox" says nothing about what to read.
-        return (!words.is_empty() && !words.starts_with("up ")).then(|| Wait::Shows(words.into()));
+        return (!words.is_empty() && !UP.is_match(words)).then(|| Wait::Shows(words.into()));
     }
-    (DONE.is_match(&said) && !SESSION.is_match(&said)).then_some(Wait::Done)
+    let c = DONE.captures(&said).filter(|_| !SESSION.is_match(&said))?;
+    Some(Wait::Done {
+        named: c.get(1).is_some(),
+    })
 }
 
 /// Whether what is being said is, or may become, one of these.
@@ -173,8 +178,10 @@ fn working(now: &[Sign], before: &[Sign], last: bool) -> Option<Pick> {
         Kind::Text => None,
     };
     let best = now.iter().filter_map(|s| Some((rank(&s)?, s))).min_by_key(|(r, _)| *r);
-    let (_, sign) = best.filter(|(r, _)| *r < 2 || last)?;
-    let is_still = |s: &&Sign| *s != sign && part(s).is_some() && before.contains(s);
+    // One look cannot tell what stands still.
+    let is_clear = !before.is_empty() || !now.iter().any(|s| s.works() && part(s).is_some());
+    let (_, sign) = best.filter(|(r, _)| *r < 2 && is_clear || last)?;
+    let is_still = |s: &&Sign| part(s).is_some() && before.contains(s);
     Some(Pick {
         sign: sign.clone(),
         still: now.iter().filter(is_still).cloned().collect(),
@@ -183,8 +190,15 @@ fn working(now: &[Sign], before: &[Sign], last: bool) -> Option<Pick> {
 
 /// Whether this sign still shows that something goes on.
 fn goes_on(pick: &Pick, now: &[Sign]) -> bool {
-    now.iter()
-        .any(|s| same(s, &pick.sign) && s.works() && !pick.still.contains(s))
+    let mut still = pick.still.clone();
+    now.iter().any(|s| {
+        // Each stands for one: the copy can be 60% done beside a disk that is 60% full.
+        if let Some(i) = still.iter().position(|o| o == s) {
+            still.swap_remove(i);
+            return false;
+        }
+        same(s, &pick.sign) && s.works()
+    })
 }
 
 /// Whole words only: "ready" is not in "already".
@@ -195,26 +209,30 @@ fn shows(words: &str, w: &Window) -> bool {
     find.is_match(&w.title) || w.signs.iter().any(|s| find.is_match(&s.name))
 }
 
-static WAITING: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+/// What waits, and whether it knows what for.
+static WAITING: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
 
 /// Drop all that waits, and say how many that were.
 pub fn forget() -> usize {
     WAITING.lock().map_or(0, |mut w| std::mem::take(&mut *w).len())
 }
 
-/// Drop one.
+/// Drop what still finds out what to wait for, and say how many wait on.
+pub fn stop() -> usize {
+    WAITING.lock().map_or(0, |mut w| {
+        w.retain(|(_, knows)| *knows);
+        w.len()
+    })
+}
+
 pub fn leave(id: u64) {
     if let Ok(mut w) = WAITING.lock() {
-        w.retain(|i| *i != id);
+        w.retain(|(i, _)| *i != id);
     }
 }
 
-pub fn waiting() -> usize {
-    WAITING.lock().map_or(0, |w| w.len())
-}
-
-fn waits(id: u64) -> bool {
-    WAITING.lock().is_ok_and(|w| w.contains(&id))
+pub fn waits(id: u64) -> bool {
+    WAITING.lock().is_ok_and(|w| w.iter().any(|(i, _)| *i == id))
 }
 
 /// A place among what waits, for `start`.
@@ -225,21 +243,25 @@ pub fn begin() -> Result<u64, String> {
         return Err("I wait for ten things already. Say \u{201c}forget what waits\u{201d} to drop them.".into());
     }
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    waiting.push(id);
+    waiting.push((id, false));
     Ok(id)
 }
 
 /// Find out what to wait for, and wait for it on a thread of its own. Says what
 /// it waits for; `news` comes later. `window` is the one the user was in.
+/// None: it seems to be about something else.
 pub fn start(
     id: u64,
     wait: Wait,
     window: isize,
     never: &[String],
     news: impl FnOnce(String) + Send + 'static,
-) -> Result<String, String> {
+) -> Result<Option<String>, String> {
     let said = find(id, wait, window, never, news);
-    if said.is_err() {
+    if !waits(id) {
+        return Ok(Some("Forgotten.".into()));
+    }
+    if !matches!(said, Ok(Some(_))) {
         leave(id);
     }
     said
@@ -251,7 +273,7 @@ fn find(
     window: isize,
     never: &[String],
     news: impl FnOnce(String) + Send + 'static,
-) -> Result<String, String> {
+) -> Result<Option<String>, String> {
     let app =
         platform::app_of(window).ok_or("I cannot see which window you mean. Click it once and say that again.")?;
     ruled_out(never, std::slice::from_ref(&app)).map_err(|e| format!("I do not look at {app}: {e}."))?;
@@ -263,7 +285,7 @@ fn find(
             return Err(format!("{app} shows \u{201c}{words}\u{201d} already."));
         }
         Wait::Shows(words) => (None, format!("I tell you when {app} shows \u{201c}{words}\u{201d}.")),
-        Wait::Done => {
+        Wait::Done { named } => {
             let mut pick = working(&first.signs, &[], false);
             for n in 1..TRIES {
                 if pick.is_some() || !waits(id) {
@@ -273,16 +295,35 @@ fn find(
                 let now = look()?.ok_or_else(closed)?;
                 pick = working(&now.signs, &first.signs, n + 1 == TRIES);
             }
-            let pick = pick.ok_or_else(|| {
-                format!(
+            let Some(pick) = pick else {
+                if *named {
+                    return Ok(None);
+                }
+                return Err(format!(
                     "I see nothing in {app} that shows it is working, such as a progress bar or a Stop button. \
                      Say what to wait for instead: \u{201c}tell me when it says ...\u{201d}"
-                )
-            })?;
-            let said = format!("I tell you when {} in {app} is gone.", pick.sign.told());
+                ));
+            };
+            let said = match &pick.sign {
+                s if pick.still.contains(s) => {
+                    format!("The progress bar in {app} has not moved yet. I tell you when it is full or gone.")
+                }
+                s => format!("I tell you when {} in {app} is gone.", s.told()),
+            };
+            let pick = Pick {
+                still: pick.still.into_iter().filter(|s| *s != pick.sign).collect(),
+                ..pick
+            };
             (Some(pick), said)
         }
     };
+    // Dropped in the meantime: `start` says so.
+    let mut waiting = WAITING.lock().map_err(|e| e.to_string())?;
+    match waiting.iter_mut().find(|(i, _)| *i == id) {
+        Some((_, knows)) => *knows = true,
+        None => return Ok(None),
+    }
+    drop(waiting);
     std::thread::spawn(move || {
         let done = match (&wait, &pick) {
             (Wait::Shows(words), _) => format!("{app} shows \u{201c}{words}\u{201d} now."),
@@ -313,7 +354,7 @@ fn find(
             news(word);
         }
     });
-    Ok(said)
+    Ok(Some(said))
 }
 
 #[derive(Debug, PartialEq)]
@@ -384,8 +425,10 @@ mod tests {
             "please let me know when the download is finished",
             "tell me once it's ready",
             "tell me when the video export has finished",
+            "Tell me when. This is done.",
         ] {
-            assert_eq!(heard(said), Some(Wait::Done), "{said}");
+            let named = said.contains(" the ");
+            assert_eq!(heard(said), Some(Wait::Done { named }), "{said}");
         }
         let shows = |w: &str| Some(Wait::Shows(w.into()));
         assert_eq!(
@@ -395,6 +438,14 @@ mod tests {
         assert_eq!(
             heard("tell me when it says that the build is done"),
             shows("the build is done")
+        );
+        assert_eq!(
+            heard("Tell me when it says, Build succeeded."),
+            shows("Build succeeded")
+        );
+        assert_eq!(
+            heard("tell me when it says: \"Build succeeded.\""),
+            shows("Build succeeded")
         );
         assert_eq!(
             heard("let me know when you see \"payment received\""),
@@ -408,6 +459,7 @@ mod tests {
             "tell me when the web and api sessions are done",
             "tell me when the meeting is over",
             "let me know when it shows up in my inbox",
+            "Let me know when it shows up.",
             "tell me when you see a reply from Anna",
             "tell me when the meeting starts",
             "when this is done, mail it to me",
@@ -424,7 +476,9 @@ mod tests {
         let bar = |p| sign(Kind::Bar(p), "");
         let pick = |now: &[Sign], before: &[Sign], last| working(now, before, last).map(|p| p.sign);
         let all = [button("Cancel"), bar(Some(0.6)), button("Stop generating")];
-        assert_eq!(pick(&all, &[], false), Some(button("Stop generating")));
+        assert_eq!(pick(&all[2..], &[], false), Some(button("Stop generating")));
+        assert_eq!(pick(&all, &[], false), None, "the bar may move");
+        assert_eq!(pick(&all, &all, false), Some(button("Stop generating")));
         assert_eq!(pick(&all[..2], &[], false), None, "it looks again first");
         assert_eq!(pick(&all[..2], &all[..2], true), Some(button("Cancel")));
         assert_eq!(
@@ -450,6 +504,11 @@ mod tests {
         let pick = working(&bars(0.6, 0.3), &bars(0.6, 0.2), false).unwrap();
         assert_eq!(pick.sign.kind, Kind::Bar(Some(0.3)));
         assert!(goes_on(&pick, &bars(0.6, 0.9)) && !goes_on(&pick, &bars(0.6, 1.0)));
+        assert!(goes_on(&pick, &bars(0.6, 0.6)), "one of them still works");
+        let spins = [sign(Kind::Bar(None), ""), sign(Kind::Bar(Some(0.6)), "")];
+        assert_eq!(working(&spins, &[], false), None);
+        let pick = working(&spins, &spins, false).unwrap();
+        assert!(goes_on(&pick, &spins) && !goes_on(&pick, &spins[1..]));
     }
 
     /// Needs a window that works for a while: `WINDOW=<handle> cargo test waits_for_a_real -- --ignored --nocapture`.
@@ -459,7 +518,9 @@ mod tests {
         let window = std::env::var("WINDOW").unwrap().parse().unwrap();
         let (to, news) = std::sync::mpsc::channel();
         let begun = Instant::now();
-        let said = start(begin().unwrap(), Wait::Done, window, &[], move |n| to.send(n).unwrap());
+        let said = start(begin().unwrap(), Wait::Done { named: false }, window, &[], move |n| {
+            to.send(n).unwrap()
+        });
         println!("{said:?} after {:?}", begun.elapsed());
         said.unwrap();
         let word = news.recv_timeout(Duration::from_secs(60)).unwrap();
@@ -504,7 +565,7 @@ mod tests {
             sign: bar.clone(),
             still: vec![],
         };
-        WAITING.lock().unwrap().extend([901, 902]);
+        WAITING.lock().unwrap().extend([(901, true), (902, false)]);
         assert_eq!(watch(look, |w| !goes_on(&pick, &w.signs), 901, OWNER), Some(End::Over));
         assert!(seen.lock().unwrap().is_empty(), "one empty look was not enough");
         assert_eq!(watch(look, |_| true, 901, OWNER), Some(End::Closed));
@@ -513,7 +574,7 @@ mod tests {
             watch(|| Ok(Some(window(vec![]))), |_| true, 901, other),
             Some(End::Closed)
         );
-        WAITING.lock().unwrap().retain(|i| *i != 902);
+        assert_eq!((stop(), waits(901), waits(902)), (1, true, false));
         assert_eq!(watch(look, |_| true, 902, OWNER), None);
     }
 }
