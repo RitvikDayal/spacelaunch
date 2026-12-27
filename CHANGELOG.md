@@ -2,6 +2,11 @@
 
 What changed for users, newest first. A pull request that users notice adds a line under "Unreleased".
 
+## Unreleased
+
+**Fixed**
+- Linux: another program could cut SpaceLaunch off from the desktop with one odd message (RUSTSEC-2026-0724 in the zbus package). It uses the repaired version now.
+
 ## 0.9.0 (2026-12-27)
 
 Natural voices, and tasks you taught it keep working without a connection.
