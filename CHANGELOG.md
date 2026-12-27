@@ -4,11 +4,8 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
-**New**
-- "Continue the web session when the limit is back": a Claude Code session in the background that its usage limit stopped goes on by itself a minute after the limit resets. The orb tells you when a session was stopped that way, and until when.
-
 **Fixed**
-- What you queued for after a session no longer runs when that session was cut off by its usage limit.
+- "When the web session is done, ..." ran also when that session was only cut off by its usage limit. It now waits until the limit is over, in case the session goes on, and is left out if it does not. The orb says when a limit stopped a session.
 - After "and remember how to do this", the orb could say for a moment that the steps are saved when they were not. It now waits until they are.
 - Linux: another program could cut SpaceLaunch off from the desktop with one odd message (RUSTSEC-2026-0724 in the zbus package). It uses the repaired version now.
 
