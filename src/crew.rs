@@ -433,7 +433,10 @@ fn do_later(workers: &[Worker], all: bool) -> Vec<String> {
             let stand = stands(&w, workers);
             // One that its limit cut off looks as if it were done. Claude Code can go on by itself after it.
             let limit = stand.filter(|s| !s.goes_on()).and_then(|_| limit(&w));
-            let comes_back = limit.as_ref().and_then(|(until, _)| *until).is_some_and(|t| now() < t + 600);
+            let comes_back = limit
+                .as_ref()
+                .and_then(|(until, _)| *until)
+                .is_some_and(|t| now() < t + 600);
             if stand.is_some_and(Stand::goes_on) || comes_back || stand.is_none() && !all && w.kept != Kept::Ours {
                 later.push((w, order, deed));
             } else {
