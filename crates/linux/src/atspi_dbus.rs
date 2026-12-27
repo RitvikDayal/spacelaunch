@@ -9,10 +9,10 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use zbus::blocking::Connection;
-use zbus::zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Type, Value};
+use zbus::{DynamicType, OwnedObjectPath, OwnedVariant, Type, Variant};
 
 use crate::atspi::{NodeInfo, ObjRef, Source, press_action_index};
+use crate::bus::Connection;
 
 const REGISTRY: &str = "org.a11y.atspi.Registry";
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
@@ -40,7 +40,7 @@ impl DbusSource {
     /// Called only for Private mode (an element table of the bound target);
     /// full-screen sessions never connect, so they never switch it on.
     pub fn connect() -> Result<DbusSource, String> {
-        let session = Connection::session().map_err(e)?;
+        let session = Connection::open(None, CALL_TIMEOUT).map_err(e)?;
         // org.a11y.Status.IsEnabled = true: GTK4 and Qt only expose their
         // trees once an assistive technology is announced. Best effort.
         let _ = session.call_method(
@@ -48,7 +48,7 @@ impl DbusSource {
             "/org/a11y/bus",
             Some("org.freedesktop.DBus.Properties"),
             "Set",
-            &("org.a11y.Status", "IsEnabled", Value::from(true)),
+            &("org.a11y.Status", "IsEnabled", Variant::from(true)),
         );
         let address: String = session
             .call_method(
@@ -62,11 +62,7 @@ impl DbusSource {
             .body()
             .deserialize()
             .map_err(e)?;
-        let conn = zbus::blocking::connection::Builder::address(address.as_str())
-            .map_err(e)?
-            .method_timeout(CALL_TIMEOUT)
-            .build()
-            .map_err(e)?;
+        let conn = Connection::open(Some(&address), CALL_TIMEOUT).map_err(e)?;
         Ok(DbusSource { conn })
     }
 
@@ -85,10 +81,10 @@ impl DbusSource {
 
     fn prop<T>(&self, dest: &str, path: &str, iface: &str, name: &str) -> Result<T, String>
     where
-        T: TryFrom<OwnedValue>,
+        T: TryFrom<OwnedVariant>,
         T::Error: std::fmt::Display,
     {
-        let v: OwnedValue = self.call(dest, path, "org.freedesktop.DBus.Properties", "Get", &(iface, name))?;
+        let v: OwnedVariant = self.call(dest, path, "org.freedesktop.DBus.Properties", "Get", &(iface, name))?;
         T::try_from(v).map_err(e)
     }
 
