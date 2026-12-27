@@ -13,12 +13,11 @@
 //! Windows sometimes never answers a call to its capture service. So one
 //! thread makes all of them, and nobody waits for it without a limit.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use spacelaunch_client_core::backend::{Capture, Frame};
@@ -71,22 +70,6 @@ struct D3d {
 }
 
 impl D3d {
-    /// This thread's device. Making a new one for every session left a system
-    /// handle open each time, so one is kept until Windows says it is lost.
-    fn shared() -> Result<D3d, String> {
-        thread_local!(static DEVICE: RefCell<Option<D3d>> = const { RefCell::new(None) });
-        DEVICE.with_borrow_mut(|kept| {
-            // SAFETY: a plain status read on a live device.
-            if let Some(d) = kept
-                .as_ref()
-                .filter(|d| unsafe { d.device.GetDeviceRemovedReason() }.is_ok())
-            {
-                return Ok(d.clone());
-            }
-            Ok(kept.insert(D3d::new()?).clone())
-        })
-    }
-
     fn new() -> Result<D3d, String> {
         let mut device: Option<ID3D11Device> = None;
         let mut context: Option<ID3D11DeviceContext> = None;
@@ -274,82 +257,150 @@ impl Drop for Stream {
     }
 }
 
-/// Open streams by their owner and what they show: monitors as -(display id),
-/// windows by HWND.
-type Streams = HashMap<(u64, isize), Stream>;
-type Job = Box<dyn FnOnce(&mut Streams) + Send>;
+/// What the capture thread keeps.
+#[derive(Default)]
+struct Kept {
+    /// By their owner and what they show: monitors as -(display id), windows by HWND.
+    streams: HashMap<(u64, isize), Stream>,
+    /// Making a new one for every session left a system handle open each time,
+    /// so one is kept until Windows says it is lost.
+    d3d: Option<D3d>,
+}
 
-static WORKER: Mutex<Option<Sender<Job>>> = Mutex::new(None);
+impl Kept {
+    fn d3d(&mut self) -> Result<D3d, String> {
+        // SAFETY: a plain status read on a live device.
+        let lives = |d: &&D3d| unsafe { d.device.GetDeviceRemovedReason() }.is_ok();
+        if let Some(d) = self.d3d.as_ref().filter(lives) {
+            return Ok(d.clone());
+        }
+        // Pictures of one device cannot be read with another.
+        self.streams.clear();
+        Ok(self.d3d.insert(D3d::new()?).clone())
+    }
+}
+
+type Job = Box<dyn FnOnce(&mut Kept) + Send>;
+
+struct Worker {
+    id: u64,
+    jobs: Sender<Job>,
+    /// Nobody waits for it any more.
+    left: Arc<AtomicBool>,
+}
+
+impl Worker {
+    fn start() -> Worker {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let (jobs, todo) = channel::<Job>();
+        let left = Arc::new(AtomicBool::new(false));
+        let is_left = left.clone();
+        std::thread::spawn(move || {
+            // SAFETY: a plain call on a new thread.
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            let mut kept = Kept::default();
+            for job in todo {
+                if is_left.load(Ordering::Relaxed) {
+                    break;
+                }
+                job(&mut kept);
+            }
+        });
+        Worker {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            jobs,
+            left,
+        }
+    }
+}
+
+static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
 static RESTS_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// Let the capture thread do this, without waiting for it.
-fn post(mut job: Job) {
-    let Ok(mut worker) = WORKER.lock() else { return };
+/// Let the capture thread do this, without waiting for it. Says which one has it.
+fn post(mut job: Job) -> Option<u64> {
+    let mut worker = WORKER.lock().ok()?;
     // The second time when the thread has ended.
     for _ in 0..2 {
-        let to = worker.get_or_insert_with(|| {
-            let (to, jobs) = channel::<Job>();
-            std::thread::spawn(move || {
-                // SAFETY: a plain call on a new thread.
-                let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-                let mut streams = Streams::new();
-                jobs.into_iter().for_each(|job| job(&mut streams));
-            });
-            to
-        });
-        match to.send(job) {
-            Ok(()) => return,
+        let to = worker.get_or_insert_with(Worker::start);
+        match to.jobs.send(job) {
+            Ok(()) => return Some(to.id),
             Err(back) => job = back.0,
         }
         *worker = None;
     }
+    None
 }
 
-/// What the capture thread says to this. None: it did not answer, and the next
-/// one to ask gets a new thread. The old one ends if it ever wakes up.
-fn ask<T: Send + 'static>(patience: Duration, job: impl FnOnce(&mut Streams) -> T + Send + 'static) -> Option<T> {
+/// What the capture thread says to this. When it stays silent, the next one to
+/// ask gets a new thread. The old one ends if it ever wakes up; until then
+/// Windows can go on showing its border around what it captured.
+fn ask<T: Send + 'static>(
+    patience: Duration,
+    job: impl FnOnce(&mut Kept) -> T + Send + 'static,
+) -> Result<T, RecvTimeoutError> {
     let (to, answer) = channel();
-    post(Box::new(move |s| drop(to.send(job(s)))));
-    let answer = answer.recv_timeout(patience).ok();
-    if answer.is_none()
-        && let Ok(mut worker) = WORKER.lock()
+    let asked = post(Box::new(move |k| drop(to.send(job(k)))));
+    let answer = answer.recv_timeout(patience);
+    // Only the one that was asked: another caller may have started a new one.
+    if let (Err(RecvTimeoutError::Timeout), Ok(mut worker)) = (&answer, WORKER.lock())
+        && let Some(w) = worker.take_if(|w| Some(w.id) == asked)
     {
-        *worker = None;
+        w.left.store(true, Ordering::Relaxed);
     }
     answer
 }
 
-/// None: the window closed since it was listed, or it shows nothing.
-fn window_stream(streams: &mut Streams, owner: u64, hwnd: isize, rect: [f64; 4]) -> Result<Option<Bgra>, String> {
-    let d3d = D3d::shared()?;
+fn silence(e: RecvTimeoutError) -> String {
+    match e {
+        RecvTimeoutError::Timeout => SILENT.into(),
+        RecvTimeoutError::Disconnected => "capture: the capture thread failed; look again".into(),
+    }
+}
+
+/// Have a window draw itself. An app can get stuck while it does.
+fn draw_itself(hwnd: isize, rect: [f64; 4]) -> Result<Option<Bgra>, String> {
+    let (to, image) = channel();
+    std::thread::spawn(move || drop(to.send(paint::window(probe::hwnd(hwnd), rect))));
+    let image = image.recv_timeout(PATIENCE);
+    image.unwrap_or_else(|_| Err("the app does not draw its window".into()))
+}
+
+enum Picture {
+    Taken(Bgra),
+    /// Some Windows versions refuse a menu, a drop-down list and a dialog, not
+    /// an app's main window.
+    Refused(String),
+}
+
+fn window_stream(kept: &mut Kept, owner: u64, hwnd: isize) -> Result<Picture, String> {
+    let d3d = kept.d3d()?;
     let key = (owner, hwnd);
-    if let Entry::Vacant(free) = streams.entry(key) {
+    if let Entry::Vacant(free) = kept.streams.entry(key) {
         // SAFETY: a top-level window handle of the bound target, checked by the caller.
         let item: windows::core::Result<GraphicsCaptureItem> = unsafe { interop()?.CreateForWindow(probe::hwnd(hwnd)) };
         let item = match item {
-            // Some Windows versions refuse a menu, a drop-down list and a
-            // dialog this way, not an app's main window.
             Err(e) if e.code() == windows::Win32::Foundation::E_INVALIDARG => {
-                return paint::window(probe::hwnd(hwnd), rect)
-                    .map_err(|why| format!("{}; {why}", err("window item")(e)));
+                return Ok(Picture::Refused(err("window item")(e)));
             }
             item => item.map_err(err("window item"))?,
         };
         free.insert(Stream::open(&d3d, item)?);
     }
-    streams.get_mut(&key).unwrap().latest(&d3d).cloned().map(Some)
+    let image = kept.streams.get_mut(&key).unwrap().latest(&d3d)?;
+    Ok(Picture::Taken(image.clone()))
 }
 
-fn monitor_stream(streams: &mut Streams, owner: u64, key: isize, monitor: isize) -> Result<Bgra, String> {
-    let d3d = D3d::shared()?;
+fn monitor_stream(kept: &mut Kept, owner: u64, key: isize, monitor: isize) -> Result<Bgra, String> {
+    let d3d = kept.d3d()?;
     let key = (owner, key);
-    if let Entry::Vacant(free) = streams.entry(key) {
+    if let Entry::Vacant(free) = kept.streams.entry(key) {
         // SAFETY: a monitor handle from EnumDisplayMonitors.
         let item: GraphicsCaptureItem =
             unsafe { interop()?.CreateForMonitor(HMONITOR(monitor as *mut _)) }.map_err(err("monitor item"))?;
         free.insert(Stream::open(&d3d, item)?);
     }
-    streams.get_mut(&key).unwrap().latest(&d3d).cloned()
+    kept.streams.get_mut(&key).unwrap().latest(&d3d).cloned()
 }
 
 fn interop() -> Result<IGraphicsCaptureItemInterop, String> {
@@ -416,7 +467,7 @@ impl WinCapture {
             ask(PATIENCE, |_| {
                 GraphicsCaptureSession::IsSupported().map_err(|e| format!("{} ({:#010x})", e.message(), e.code().0))
             })
-            .ok_or(SILENT)?
+            .map_err(silence)?
         };
         SUPPORTED.store(supported == Ok(true), Ordering::Relaxed);
         if let Some(why) = frame::capture_unavailable(session, supported) {
@@ -426,7 +477,7 @@ impl WinCapture {
         if monitors.is_empty() {
             return Err("capture: no monitor".into());
         }
-        ask(PATIENCE, |_| D3d::shared().map(|_| ())).ok_or(SILENT)??;
+        ask(PATIENCE, |k| k.d3d().map(|_| ())).map_err(silence)??;
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Ok(WinCapture {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
@@ -439,8 +490,8 @@ impl WinCapture {
     /// Close the streams of this capture that are not to be kept.
     fn close(&self, keep: impl Fn(isize) -> bool + Send + 'static) {
         let id = self.id;
-        post(Box::new(move |s| {
-            s.retain(|(owner, key), _| *owner != id || keep(*key))
+        post(Box::new(move |k| {
+            k.streams.retain(|(owner, key), _| *owner != id || keep(*key))
         }));
     }
 
@@ -470,7 +521,7 @@ impl WinCapture {
             .get(display.wrapping_sub(1) as usize)
             .ok_or("capture: unknown display")?;
         let (id, key, handle) = (self.id, -(display as isize), m.handle.0 as isize);
-        let img = ask(PATIENCE, move |s| monitor_stream(s, id, key, handle)).ok_or(SILENT)??;
+        let img = ask(PATIENCE, move |k| monitor_stream(k, id, key, handle)).map_err(silence)??;
         Ok((img, m.rect))
     }
 
@@ -479,15 +530,19 @@ impl WinCapture {
         let rests = || RESTS_UNTIL.lock().is_ok_and(|t| t.is_some_and(|t| Instant::now() < t));
         if !rests() {
             let id = self.id;
-            if let Some(image) = ask(PATIENCE, move |s| window_stream(s, id, hwnd, rect)) {
-                return image;
+            match ask(PATIENCE, move |k| window_stream(k, id, hwnd)) {
+                Ok(Ok(Picture::Taken(image))) => return Ok(Some(image)),
+                Ok(Ok(Picture::Refused(e))) => return draw_itself(hwnd, rect).map_err(|why| format!("{e}; {why}")),
+                Ok(Err(e)) => return Err(e),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(e) => return Err(silence(e)),
             }
             if let Ok(mut until) = RESTS_UNTIL.lock() {
                 *until = Some(Instant::now() + REST);
             }
         }
         // Still this window only, never the screen.
-        paint::window(probe::hwnd(hwnd), rect).map_err(|why| format!("{SILENT}; {why}"))
+        draw_itself(hwnd, rect).map_err(|why| format!("{SILENT}; {why}"))
     }
 
     fn encode(&self, img: Bgra, owner: Option<TargetBinding>) -> Result<Frame, String> {
@@ -623,7 +678,7 @@ impl Capture for WinCapture {
 
 #[cfg(test)]
 mod tests {
-    use super::{ask, drain_frames};
+    use super::{ask, drain_frames, post};
     use std::time::{Duration, Instant};
     use windows::Win32::Foundation::RO_E_CLOSED;
     use windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED;
@@ -635,8 +690,21 @@ mod tests {
         let short = Duration::from_millis(200);
         let start = Instant::now();
         let silent = ask(short, |_| std::thread::sleep(Duration::from_secs(20)));
-        assert!(silent.is_none() && start.elapsed() < Duration::from_secs(5));
-        assert_eq!(ask(Duration::from_secs(5), |s| s.len()), Some(0), "a new thread");
+        assert!(silent.is_err() && start.elapsed() < Duration::from_secs(5));
+        assert_eq!(ask(Duration::from_secs(5), |k| k.streams.len()), Ok(0), "a new thread");
+
+        // One that waited longer for a silent thread leaves the new one alone.
+        let stuck = || {
+            ask(Duration::from_millis(900), |_| {
+                std::thread::sleep(Duration::from_secs(20))
+            })
+        };
+        let late = std::thread::spawn(stuck);
+        std::thread::sleep(short);
+        assert!(ask(short, |_| ()).is_err());
+        let new = post(Box::new(|_| ()));
+        assert!(late.join().unwrap().is_err());
+        assert_eq!(post(Box::new(|_| ())), new);
     }
 
     /// Needs a desktop with a window: `cargo test -p spacelaunch-windows draws_itself -- --ignored --nocapture`.

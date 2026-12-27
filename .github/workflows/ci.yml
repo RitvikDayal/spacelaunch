@@ -23,6 +23,8 @@ jobs:
       - run: cargo test --locked -p spacelaunch-gate -p spacelaunch-lines -p spacelaunch-protocol -p spacelaunch-pycompat -p spacelaunch-client-core
       - if: runner.os == 'Linux'
         run: cargo test --locked -p spacelaunch-linux
+      - if: runner.os == 'Windows'
+        run: cargo test --locked -p spacelaunch-windows
       - run: cargo build --locked --release
       - if: runner.os == 'macOS'
         run: sh installer/macos.sh target/release/spacelaunch
