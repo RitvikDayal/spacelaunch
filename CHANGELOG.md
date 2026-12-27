@@ -2,12 +2,17 @@
 
 What changed for users, newest first. A pull request that users notice adds a line under "Unreleased".
 
-## 0.9.1 (2026-12-27)
-
-A security fix for Linux, and the orb says "saved" only when it is.
+## Unreleased
 
 **New**
 - "Show me how" can mark several places at once: circles, boxes, underlines and arrows, with a few words beside each. Your clicks go through them, and the next one takes them away. Windows and macOS.
+
+**Fixed**
+- Windows: SpaceLaunch could stop in the middle of a task and never go on, in any app, when the screen capture of Windows did not answer. It now waits four seconds at most and then lets the window draw its own picture.
+
+## 0.9.1 (2026-12-27)
+
+A security fix for Linux, and the orb says "saved" only when it is.
 
 **Fixed**
 - After "and remember how to do this", the orb could say for a moment that the steps are saved when they were not. It now waits until they are.
