@@ -3,6 +3,8 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -23,6 +25,8 @@ pub struct Brain {
     /// It takes in what is said while it works, and says when.
     pub steers: bool,
     asked: u32,
+    /// Its service does not answer at the moment.
+    away: Arc<AtomicBool>,
     child: Child,
     /// It and the program it starts, which does the clicking.
     family: Option<Family>,
@@ -36,6 +40,8 @@ pub type Answer = (u64, Said);
 pub enum Said {
     /// The answer, while it still saves what it learned.
     Early(String),
+    /// Its service did not answer; it tries again: which try, of how many.
+    Away(u64, u64),
     /// The answer or why there is none, and how many messages it had taken in.
     Last(Result<String, String>, u32),
 }
@@ -68,6 +74,8 @@ impl Brain {
         let (Some(input), Some(out), Some(err)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
             return Err("no pipes".into());
         };
+        let away = Arc::new(AtomicBool::new(false));
+        let reads_away = away.clone();
         let errors = std::thread::spawn(move || {
             let mut kept = Vec::new();
             let mut err = err;
@@ -78,8 +86,17 @@ impl Brain {
         });
         std::thread::spawn(move || {
             let (mut taken, mut before) = (0, String::new());
+            let is_away = reads_away;
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 taken += u32::from(is_taken(&line));
+                if let Some((n, of)) = tries_again(&line) {
+                    // The first time is often only a moment.
+                    is_away.store(n > 1, Relaxed);
+                    let _ = answers.send((id, Said::Away(n, of)));
+                    wake();
+                } else if line.starts_with(r#"{"type":"assistant""#) {
+                    is_away.store(false, Relaxed);
+                }
                 if let Some(answer) = result(&line) {
                     let _ = answers.send((id, Said::Last(answer, taken)));
                     wake();
@@ -103,6 +120,7 @@ impl Brain {
             busy: false,
             steers: false,
             asked: 0,
+            away,
             child,
             family,
             input,
@@ -125,6 +143,10 @@ impl Brain {
         (self.busy, self.used) = (self.steers && taken < self.asked, Instant::now());
     }
 
+    pub fn is_away(&self) -> bool {
+        self.busy && self.away.load(Relaxed)
+    }
+
     pub fn is_stale(&self) -> bool {
         !self.busy && self.used.elapsed() > FORGET
     }
@@ -143,6 +165,15 @@ fn is_taken(line: &str) -> bool {
     // Screens come back in lines like these too, and are long.
     line.len() < 100_000
         && serde_json::from_str::<Value>(line).is_ok_and(|m| m["type"] == "user" && m["isReplay"] == true)
+}
+
+/// Claude Code tries for minutes without a word to the user.
+fn tries_again(line: &str) -> Option<(u64, u64)> {
+    if !line.starts_with(r#"{"type":"system","subtype":"api_retry""#) {
+        return None;
+    }
+    let m: Value = serde_json::from_str(line).ok()?;
+    Some((m["attempt"].as_u64()?, m["max_retries"].as_u64()?))
 }
 
 /// What the AI said right before it saves what it learned: nothing else is left
@@ -227,6 +258,13 @@ mod tests {
             "it goes on working"
         );
         assert_eq!(early(&tool("mcp__spacelaunch__learn"), &mut before), None);
+    }
+
+    #[test]
+    fn knows_when_the_service_does_not_answer() {
+        let line = r#"{"type":"system","subtype":"api_retry","attempt":7,"max_retries":10,"retry_delay_ms":32966,"error_status":null,"error":"unknown"}"#;
+        assert_eq!(tries_again(line), Some((7, 10)));
+        assert_eq!(tries_again(r#"{"type":"system","subtype":"init"}"#), None);
     }
 
     #[test]
