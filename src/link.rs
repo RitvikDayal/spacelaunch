@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::config;
@@ -32,6 +33,30 @@ const SENT: [(State, &str); 4] = [
     (State::Stopped, "stopped"),
 ];
 
+/// How something on the screen is marked for the user.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Shape {
+    Circle,
+    Box,
+    Underline,
+    Arrow,
+}
+
+/// A mark on the screen, in pixels.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mark {
+    pub shape: Shape,
+    /// Left, top, right, bottom of what it marks.
+    pub on: [f32; 4],
+    /// Where an arrow starts, when that is another thing.
+    pub from: Option<[f32; 4]>,
+    pub text: String,
+}
+
+/// More of them at once would only confuse.
+pub const MOST_MARKS: usize = 8;
+
 pub struct News {
     pub state: State,
     pub text: String,
@@ -39,6 +64,8 @@ pub struct News {
     pub at: Option<[f32; 2]>,
     /// It points at something there for the user: how far that reaches, in pixels.
     pub ring: Option<f32>,
+    /// More that it marks for the user.
+    pub marks: Vec<Mark>,
     /// Lines that worked, in the app `text` names.
     pub did: Vec<String>,
     /// Set for a question: where the answer goes.
@@ -82,8 +109,8 @@ pub fn tell(state: State, text: &str, at: Option<[f32; 2]>) {
 }
 
 /// Point at something on the screen, and leave the pointer there.
-pub fn point(text: &str, at: [f32; 2], ring: f32) {
-    let _ = send(json!({ "state": "acting", "text": text, "at": at, "ring": ring }));
+pub fn point(text: &str, at: [f32; 2], ring: f32, marks: &[Mark]) {
+    let _ = send(json!({ "state": "acting", "text": text, "at": at, "ring": ring, "marks": marks }));
 }
 
 /// These lines worked in this app; the orb learns from them.
@@ -167,6 +194,10 @@ fn hear(mut s: TcpStream, key: &str, proof: &str, news: impl Fn(News)) -> Option
     }
     let state = SENT.iter().find(|(_, n)| message["state"] == *n)?.0;
     let part = |i: usize| message["at"][i].as_f64().map(|v| v as f32);
+    let mut marks: Vec<Mark> = serde_json::from_value(message["marks"].clone()).unwrap_or_default();
+    // No screen is that large, and a window for it would be.
+    marks.retain(|m| m.on.iter().chain(m.from.iter().flatten()).all(|v| v.abs() < 1e5));
+    marks.truncate(MOST_MARKS);
     let (reply, answer) = channel();
     news(News {
         state,
@@ -174,6 +205,7 @@ fn hear(mut s: TcpStream, key: &str, proof: &str, news: impl Fn(News)) -> Option
         did: serde_json::from_value(message["did"].clone()).unwrap_or_default(),
         at: part(0).zip(part(1)).map(|(x, y)| [x, y]),
         ring: message["ring"].as_f64().map(|r| r as f32),
+        marks,
         reply: (state == State::Asking).then_some(reply),
         no_ai: message["no_ai"] == true,
     });
@@ -216,6 +248,21 @@ mod tests {
         assert!(talk(r#"key {"state":"acting","no_ai":true}"#, true).0.unwrap().no_ai);
         let (n, _) = talk(r#"key {"state":"acting","text":"here","at":[5,7],"ring":30}"#, true);
         assert_eq!(n.unwrap().ring, Some(30.0));
+        let mark = Mark {
+            shape: Shape::Arrow,
+            on: [1.0, 2.0, 3.0, 4.0],
+            from: None,
+            text: "first".into(),
+        };
+        let sent = json!({ "state": "acting", "text": "here", "marks": [mark] });
+        assert_eq!(
+            talk(&format!("key {sent}"), true).0.unwrap().marks,
+            std::slice::from_ref(&mark)
+        );
+        let sent = json!({ "state": "acting", "marks": vec![mark; 20] }).to_string();
+        assert_eq!(talk(&format!("key {sent}"), true).0.unwrap().marks.len(), MOST_MARKS);
+        let sent = sent.replace("4.0", "1e300");
+        assert!(talk(&format!("key {sent}"), true).0.unwrap().marks.is_empty());
         for bad in [
             r#"kex {"state":"acting"}"#,
             r#"key {"state":"done"}"#,

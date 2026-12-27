@@ -56,7 +56,12 @@ pub fn tools(sessions: bool) -> Value {
           "inputSchema": { "type": "object", "properties": {
             "app": { "type": "string", "description": "as in `act`" },
             "at": { "type": "string", "description": "the control's name, or `#N` or `X Y` from the last screenshot" },
-            "text": { "type": "string", "description": "what to say about it, in one short sentence" } }, "required": ["app", "at", "text"] } },
+            "text": { "type": "string", "description": "what to say about it, in one short sentence" },
+            "marks": { "type": "array", "maxItems": 8, "description": "more to mark at the same time, when several places matter: steps in their order, or how things belong together", "items": { "type": "object", "properties": {
+              "shape": { "type": "string", "enum": ["circle", "box", "underline", "arrow"] },
+              "at": { "type": "string", "description": "as above; what an arrow points to" },
+              "from": { "type": "string", "description": "as above; what an arrow starts at, if anything" },
+              "text": { "type": "string", "description": "one to five words beside it, such as `1. Pick a date`" } }, "required": ["shape", "at"] } } }, "required": ["app", "at", "text"] } },
         { "name": "detach", "description": "Stop sharing the app.", "inputSchema": none },
         { "name": "learn", "description": "Remember how a task is done in the attached app, after it worked. You get it back at the next `attach`. Replaces what you knew about the same task. Nothing private.",
           "inputSchema": { "type": "object", "properties": {
@@ -615,8 +620,9 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
         "point" => {
             let word = |k: &str| args[k].as_str().filter(|v| !v.trim().is_empty());
             let (at, words) = word("at").zip(word("text")).ok_or("at and text must be text")?;
+            let marks = args["marks"].as_array().cloned().unwrap_or_default();
             act(s, images, args, |hand, seen| {
-                hand.point(at, words, seen)
+                hand.point(at, words, &marks, seen)
                     .map(|_| "The user sees your pointer there. Nothing was pressed.".into())
             })
         }
@@ -688,12 +694,12 @@ fn sessions(s: &mut Session, args: &Value) -> Result<String, String> {
         }
     }
     let changes = deed.question().is_some() && s.consent != Consent::DryRun;
-    let answer = deed.act(&settings, s.consent, &|| true)?;
-    // The orb must not take this AI for one that has done nothing yet.
+    let answer = deed.act(&settings, s.consent, &|| true);
+    // Also when it failed, for a part of it can be done: this AI is not one that did nothing yet.
     if changes {
         link::did("sessions", &["sessions".into()]);
     }
-    Ok(answer)
+    answer
 }
 
 fn answer(session: &mut Session, images: bool, method: &str, params: &Value) -> Result<Value, (i32, String)> {

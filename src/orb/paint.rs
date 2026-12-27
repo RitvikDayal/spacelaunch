@@ -4,11 +4,14 @@
 use std::f32::consts::TAU;
 use std::sync::Arc;
 
-use eframe::egui::{Color32, PaintCallback, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
+use eframe::egui::{
+    self, Color32, CornerRadius, FontId, PaintCallback, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2,
+    vec2,
+};
 use eframe::egui_glow::CallbackFn;
 use eframe::glow::{self, HasContext};
 
-use crate::link::State;
+use crate::link::{self, Mark, State};
 
 type Rgb = [f32; 3];
 
@@ -63,7 +66,7 @@ fn color(c: Rgb, alpha: f32) -> Color32 {
 #[derive(Clone)]
 pub struct Mood {
     mid: Rgb,
-    light: Rgb,
+    pub light: Rgb,
     deep: Rgb,
     wobble: f32,
     flow: f32,
@@ -358,5 +361,177 @@ pub fn cursor(p: &Painter, m: &Mood, s: Pose, seconds: f32) {
     lead(true);
 }
 
+/// Room around the marks for lines and words, in points.
+const ROOM: f32 = 260.0;
+
+/// Left, top, right and bottom of all marks with their words, in pixels.
+pub fn around(marks: &[Mark], k: f32) -> [f32; 4] {
+    let start = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    let all = marks.iter().flat_map(|m| std::iter::once(m.on).chain(m.from));
+    let [l, t, r, b] = all.fold(start, |a, o| {
+        [a[0].min(o[0]), a[1].min(o[1]), a[2].max(o[2]), a[3].max(o[3])]
+    });
+    let room = ROOM * k;
+    [l - room, t - room / 2.0, r + room, b + room / 2.0]
+}
+
+/// `corner`: where the window drawn into starts on the screen, in pixels.
+pub fn marks(p: &Painter, marks: &[Mark], light: Rgb, corner: [f32; 2], k: f32) {
+    let place = |[l, t, r, b]: [f32; 4]| {
+        let spot = |x: f32, y: f32| pos2((x - corner[0]) / k, (y - corner[1]) / k);
+        Rect::from_min_max(spot(l, t), spot(r, b))
+    };
+    let (dark, light) = (Color32::from_black_alpha(110), color(light, 1.0));
+    // Dark under light, so it shows on any app.
+    let both = [Stroke::new(6.5_f32, dark), Stroke::new(3.0_f32, light)];
+    let mut words = vec![];
+    for m in marks {
+        let on = place(m.on).expand(5.0);
+        let mut beside = Beside::Thing(on);
+        match m.shape {
+            link::Shape::Circle => {
+                let shape = |s| egui::epaint::EllipseShape::stroke(on.center(), on.size() * 0.5 + vec2(7.0, 5.0), s);
+                p.extend(both.map(|s| shape(s).into()));
+                beside = Beside::Thing(on.expand2(vec2(7.0, 5.0)));
+            }
+            link::Shape::Box => {
+                p.extend(both.map(|s| Shape::rect_stroke(on, CornerRadius::same(7), s, StrokeKind::Middle)))
+            }
+            link::Shape::Underline => {
+                p.extend(both.map(|s| Shape::line_segment([on.left_bottom(), on.right_bottom()], s)));
+            }
+            link::Shape::Arrow => {
+                // From another thing, or from the free side.
+                let start = match m.from.map(|f| place(f).expand(5.0)) {
+                    Some(from) => edge(from, on.center()),
+                    None => {
+                        let far = on.size() / 2.0 + vec2(70.0, 50.0);
+                        let starts = [vec2(-1.0, 1.0), vec2(1.0, 1.0), vec2(-1.0, -1.0), vec2(1.0, -1.0)];
+                        let starts = starts.map(|side| on.center() + far * side);
+                        let fits = starts.iter().find(|s| p.clip_rect().contains(**s));
+                        *fits.unwrap_or(&starts[0])
+                    }
+                };
+                let tip = edge(on, start);
+                let along = (tip - start).normalized();
+                let side = vec2(-along.y, along.x);
+                let wing = |s: f32| tip - along * 13.0 + side * 8.0 * s;
+                for s in both {
+                    p.line_segment([start, tip], s);
+                    p.add(Shape::line(vec![wing(1.0), tip, wing(-1.0)], s));
+                }
+                beside = Beside::Line(start, tip);
+            }
+        }
+        words.push((m.text.as_str(), beside));
+    }
+    // Over all lines, and not on what is marked.
+    let mut taken: Vec<Rect> = marks.iter().map(|m| place(m.on)).collect();
+    for (text, beside) in words.into_iter().filter(|(t, _)| !t.is_empty()) {
+        taken.push(label(p, text, beside, &taken));
+    }
+}
+
+/// What words belong to.
+#[derive(Clone, Copy)]
+enum Beside {
+    Thing(Rect),
+    Line(Pos2, Pos2),
+}
+
+/// Where the line from `start` to the middle of `on` meets its side.
+fn edge(on: Rect, start: Pos2) -> Pos2 {
+    let away = start - on.center();
+    let share = (away.x.abs() / (on.width() / 2.0)).max(away.y.abs() / (on.height() / 2.0));
+    on.center() + away / share.max(1.0)
+}
+
+/// Words beside a mark, where nothing else is yet.
+fn label(p: &Painter, text: &str, beside: Beside, taken: &[Rect]) -> Rect {
+    let words = p.layout(text.into(), FontId::proportional(15.0), Color32::WHITE, 220.0);
+    let size = words.size() + vec2(18.0, 10.0);
+    let half = size / 2.0 + Vec2::splat(6.0);
+    let spots = match beside {
+        Beside::Thing(on) => {
+            let c = on.center();
+            [
+                pos2(c.x, on.bottom() + half.y),
+                pos2(c.x, on.top() - half.y),
+                pos2(on.right() + half.x, c.y),
+                pos2(on.left() - half.x, c.y),
+            ]
+        }
+        Beside::Line(start, tip) => {
+            let along = (tip - start).normalized();
+            // As far as the words reach towards the line.
+            let away = vec2(-along.y, along.x) * (half.x * along.y.abs() + half.y * along.x.abs());
+            let (middle, first) = (start + (tip - start) * 0.5, start + (tip - start) * 0.2);
+            [middle + away, middle - away, first + away, first - away]
+        }
+    };
+    let at = spots.map(|s| Rect::from_center_size(s, size));
+    let fits = |r: &&Rect| p.clip_rect().contains_rect(**r);
+    let free = |r: &&Rect| fits(r) && !taken.iter().any(|t| t.intersects(**r));
+    let place = at.iter().find(free).or_else(|| at.iter().find(fits)).copied();
+    // Around something as large as the screen, the words go inside it.
+    let place = place.unwrap_or_else(|| {
+        let screen = p.clip_rect();
+        let last = (screen.max - size).max(screen.min);
+        Rect::from_min_size(at[0].min.clamp(screen.min, last), size)
+    });
+    p.rect_filled(place, CornerRadius::same(8), Color32::from_black_alpha(225));
+    p.galley(place.min + vec2(9.0, 5.0), words, Color32::WHITE);
+    place
+}
+
 /// Far enough away that it does not show.
 pub const NOWHERE: Pos2 = pos2(-9000.0, -9000.0);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marks_fit_their_window_and_words_do_not_cover_each_other() {
+        let mark = |shape, on, text: &str| Mark {
+            shape,
+            on,
+            from: None,
+            text: text.into(),
+        };
+        let all = [
+            mark(link::Shape::Box, [100.0, 100.0, 200.0, 130.0], "1. Pick a date"),
+            mark(link::Shape::Arrow, [100.0, 150.0, 200.0, 180.0], "2. Save"),
+        ];
+        assert_eq!(around(&all, 2.0), [-420.0, -160.0, 720.0, 440.0]);
+        // The tip is on the side, not in the middle or beyond.
+        let on = Rect::from_min_max(pos2(100.0, 100.0), pos2(200.0, 140.0));
+        assert_eq!(edge(on, pos2(0.0, 120.0)), pos2(100.0, 120.0));
+        assert_eq!(edge(on, pos2(150.0, 400.0)), pos2(150.0, 140.0));
+
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |ctx| {
+            let p = ctx.debug_painter();
+            let one = label(&p, "first", Beside::Thing(on), &[]);
+            let two = label(&p, "second", Beside::Thing(on), &[one]);
+            assert!(!one.intersects(two) && !one.intersects(on));
+            // At the bottom of the screen the words go above.
+            let low = p.with_clip_rect(Rect::from_min_max(pos2(0.0, 0.0), pos2(900.0, 150.0)));
+            assert!(label(&low, "first", Beside::Thing(on), &[]).bottom() < on.top());
+            // Around all of the screen they go inside.
+            let all = low.clip_rect();
+            assert!(all.contains_rect(label(&low, "first", Beside::Thing(all), &[])));
+            // Words do not lie on their own arrow, whichever way it goes.
+            for tip in [
+                pos2(400.0, 0.0),
+                pos2(300.0, 290.0),
+                pos2(20.0, 310.0),
+                pos2(310.0, 700.0),
+            ] {
+                let start = pos2(300.0, 300.0);
+                let words = label(&p, "2. Then sort", Beside::Line(start, tip), &[]);
+                assert!((0..=100).all(|i| !words.contains(start + (tip - start) * (i as f32 / 100.0))));
+            }
+        });
+    }
+}

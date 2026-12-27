@@ -4,12 +4,23 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**New**
+- "Show me how" can mark several places at once: circles, boxes, underlines and arrows, with a few words beside each. Your clicks go through them, and the next one takes them away. Windows and macOS.
+
 **Faster**
 - Filling a form takes a fraction of the time: it looks at the app once per step instead of three times.
 
 **Fixed**
 - When a request waited for an AI that could not be reached, the next ones waited with it, also those that need no AI. Those are done at once now.
 - The orb says at which step a taught task stopped.
+- Windows: SpaceLaunch could stop in the middle of a task and never go on, in any app, when the screen capture of Windows did not answer. It now waits four seconds at most and then lets the window draw its own picture.
+
+## 0.9.1 (2026-12-27)
+
+A security fix for Linux, and the orb says "saved" only when it is.
+
+**Fixed**
+- After "and remember how to do this", the orb could say for a moment that the steps are saved when they were not. It now waits until they are.
 - Linux: another program could cut SpaceLaunch off from the desktop with one odd message (RUSTSEC-2026-0724 in the zbus package). It uses the repaired version now.
 
 ## 0.9.0 (2026-12-27)

@@ -9,10 +9,16 @@
 //! Capture sessions stay open between frames, so Windows keeps its yellow
 //! capture border around what is being shared for the whole run: the
 //! system's own live indicator, next to the client's disclosure line.
+//!
+//! Windows sometimes never answers a call to its capture service. So one
+//! thread makes all of them, and nobody waits for it without a limit.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::hash_map::Entry;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
 use spacelaunch_client_core::backend::{Capture, Frame};
@@ -31,6 +37,7 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
@@ -46,6 +53,11 @@ use crate::winlist;
 
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 const FIRST_FRAME_WAIT: Duration = Duration::from_secs(2);
+/// More than a first picture may take.
+const PATIENCE: Duration = Duration::from_secs(4);
+/// After no answer, windows draw themselves for this long.
+const REST: Duration = Duration::from_secs(60);
+const SILENT: &str = "capture: the screen capture of Windows does not answer";
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("capture: {what}: {e}")
@@ -262,6 +274,88 @@ impl Drop for Stream {
     }
 }
 
+/// Open streams by their owner and what they show: monitors as -(display id),
+/// windows by HWND.
+type Streams = HashMap<(u64, isize), Stream>;
+type Job = Box<dyn FnOnce(&mut Streams) + Send>;
+
+static WORKER: Mutex<Option<Sender<Job>>> = Mutex::new(None);
+static RESTS_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Let the capture thread do this, without waiting for it.
+fn post(mut job: Job) {
+    let Ok(mut worker) = WORKER.lock() else { return };
+    // The second time when the thread has ended.
+    for _ in 0..2 {
+        let to = worker.get_or_insert_with(|| {
+            let (to, jobs) = channel::<Job>();
+            std::thread::spawn(move || {
+                // SAFETY: a plain call on a new thread.
+                let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                let mut streams = Streams::new();
+                jobs.into_iter().for_each(|job| job(&mut streams));
+            });
+            to
+        });
+        match to.send(job) {
+            Ok(()) => return,
+            Err(back) => job = back.0,
+        }
+        *worker = None;
+    }
+}
+
+/// What the capture thread says to this. None: it did not answer, and the next
+/// one to ask gets a new thread. The old one ends if it ever wakes up.
+fn ask<T: Send + 'static>(patience: Duration, job: impl FnOnce(&mut Streams) -> T + Send + 'static) -> Option<T> {
+    let (to, answer) = channel();
+    post(Box::new(move |s| drop(to.send(job(s)))));
+    let answer = answer.recv_timeout(patience).ok();
+    if answer.is_none()
+        && let Ok(mut worker) = WORKER.lock()
+    {
+        *worker = None;
+    }
+    answer
+}
+
+/// None: the window closed since it was listed, or it shows nothing.
+fn window_stream(streams: &mut Streams, owner: u64, hwnd: isize, rect: [f64; 4]) -> Result<Option<Bgra>, String> {
+    let d3d = D3d::shared()?;
+    let key = (owner, hwnd);
+    if let Entry::Vacant(free) = streams.entry(key) {
+        // SAFETY: a top-level window handle of the bound target, checked by the caller.
+        let item: windows::core::Result<GraphicsCaptureItem> = unsafe { interop()?.CreateForWindow(probe::hwnd(hwnd)) };
+        let item = match item {
+            // Some Windows versions refuse a menu, a drop-down list and a
+            // dialog this way, not an app's main window.
+            Err(e) if e.code() == windows::Win32::Foundation::E_INVALIDARG => {
+                return paint::window(probe::hwnd(hwnd), rect)
+                    .map_err(|why| format!("{}; {why}", err("window item")(e)));
+            }
+            item => item.map_err(err("window item"))?,
+        };
+        free.insert(Stream::open(&d3d, item)?);
+    }
+    streams.get_mut(&key).unwrap().latest(&d3d).cloned().map(Some)
+}
+
+fn monitor_stream(streams: &mut Streams, owner: u64, key: isize, monitor: isize) -> Result<Bgra, String> {
+    let d3d = D3d::shared()?;
+    let key = (owner, key);
+    if let Entry::Vacant(free) = streams.entry(key) {
+        // SAFETY: a monitor handle from EnumDisplayMonitors.
+        let item: GraphicsCaptureItem =
+            unsafe { interop()?.CreateForMonitor(HMONITOR(monitor as *mut _)) }.map_err(err("monitor item"))?;
+        free.insert(Stream::open(&d3d, item)?);
+    }
+    streams.get_mut(&key).unwrap().latest(&d3d).cloned()
+}
+
+fn interop() -> Result<IGraphicsCaptureItemInterop, String> {
+    windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().map_err(err("interop"))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Monitor {
     handle: HMONITOR,
@@ -299,11 +393,10 @@ fn monitors() -> Vec<Monitor> {
 }
 
 pub struct WinCapture {
-    d3d: D3d,
+    /// Whose streams are whose on the capture thread.
+    id: u64,
     jpeg: Jpeg,
     monitors: Vec<Monitor>,
-    /// Open streams: monitors keyed by -(display id), windows by HWND.
-    streams: HashMap<isize, Stream>,
     /// Private mode: the bound app instance. None: full screen only.
     target: Option<TargetBinding>,
 }
@@ -320,7 +413,10 @@ impl WinCapture {
         let supported = if SUPPORTED.load(Ordering::Relaxed) {
             Ok(true)
         } else {
-            GraphicsCaptureSession::IsSupported().map_err(|e| format!("{} ({:#010x})", e.message(), e.code().0))
+            ask(PATIENCE, |_| {
+                GraphicsCaptureSession::IsSupported().map_err(|e| format!("{} ({:#010x})", e.message(), e.code().0))
+            })
+            .ok_or(SILENT)?
         };
         SUPPORTED.store(supported == Ok(true), Ordering::Relaxed);
         if let Some(why) = frame::capture_unavailable(session, supported) {
@@ -330,17 +426,22 @@ impl WinCapture {
         if monitors.is_empty() {
             return Err("capture: no monitor".into());
         }
+        ask(PATIENCE, |_| D3d::shared().map(|_| ())).ok_or(SILENT)??;
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         Ok(WinCapture {
-            d3d: D3d::shared()?,
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
             jpeg: Jpeg::new()?,
             monitors,
-            streams: HashMap::new(),
             target,
         })
     }
 
-    fn interop() -> Result<IGraphicsCaptureItemInterop, String> {
-        windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().map_err(err("interop"))
+    /// Close the streams of this capture that are not to be kept.
+    fn close(&self, keep: impl Fn(isize) -> bool + Send + 'static) {
+        let id = self.id;
+        post(Box::new(move |s| {
+            s.retain(|(owner, key), _| *owner != id || keep(*key))
+        }));
     }
 
     /// Re-enumerate monitors and drop streams whose layout moved (#748).
@@ -355,49 +456,38 @@ impl WinCapture {
         }
         let old_pairs: Vec<(isize, [i32; 4])> = self.monitors.iter().map(|m| (m.handle.0 as isize, m.rect)).collect();
         let new_pairs: Vec<(isize, [i32; 4])> = fresh.iter().map(|m| (m.handle.0 as isize, m.rect)).collect();
-        for key in winlist::stale_monitor_keys(&old_pairs, &new_pairs) {
-            self.streams.remove(&key);
+        let stale: Vec<isize> = winlist::stale_monitor_keys(&old_pairs, &new_pairs);
+        if !stale.is_empty() {
+            self.close(move |key| !stale.contains(&key));
         }
         self.monitors = fresh;
     }
 
-    fn monitor_stream(&mut self, display: u32) -> Result<(&Bgra, [i32; 4]), String> {
+    fn monitor_image(&mut self, display: u32) -> Result<(Bgra, [i32; 4]), String> {
         self.refresh_layout();
         let m = *self
             .monitors
             .get(display.wrapping_sub(1) as usize)
             .ok_or("capture: unknown display")?;
-        let key = -(display as isize);
-        if !self.streams.contains_key(&key) {
-            // SAFETY: a monitor handle from EnumDisplayMonitors.
-            let item: GraphicsCaptureItem =
-                unsafe { Self::interop()?.CreateForMonitor(m.handle) }.map_err(err("monitor item"))?;
-            self.streams.insert(key, Stream::open(&self.d3d, item)?);
-        }
-        let d3d = &self.d3d;
-        let img = self.streams.get_mut(&key).unwrap().latest(d3d)?;
+        let (id, key, handle) = (self.id, -(display as isize), m.handle.0 as isize);
+        let img = ask(PATIENCE, move |s| monitor_stream(s, id, key, handle)).ok_or(SILENT)??;
         Ok((img, m.rect))
     }
 
     /// None: the window closed since it was listed, or it shows nothing.
-    fn window_image(&mut self, hwnd: isize, rect: [f64; 4]) -> Result<Option<Bgra>, String> {
-        if !self.streams.contains_key(&hwnd) {
-            // SAFETY: a top-level window handle of the bound target, checked by the caller.
-            let item: windows::core::Result<GraphicsCaptureItem> =
-                unsafe { Self::interop()?.CreateForWindow(probe::hwnd(hwnd)) };
-            let item = match item {
-                // Some Windows versions refuse a menu, a drop-down list and a
-                // dialog this way, not an app's main window.
-                Err(e) if e.code() == windows::Win32::Foundation::E_INVALIDARG => {
-                    return paint::window(probe::hwnd(hwnd), rect)
-                        .map_err(|why| format!("{}; {why}", err("window item")(e)));
-                }
-                item => item.map_err(err("window item"))?,
-            };
-            self.streams.insert(hwnd, Stream::open(&self.d3d, item)?);
+    fn window_image(&self, hwnd: isize, rect: [f64; 4]) -> Result<Option<Bgra>, String> {
+        let rests = || RESTS_UNTIL.lock().is_ok_and(|t| t.is_some_and(|t| Instant::now() < t));
+        if !rests() {
+            let id = self.id;
+            if let Some(image) = ask(PATIENCE, move |s| window_stream(s, id, hwnd, rect)) {
+                return image;
+            }
+            if let Ok(mut until) = RESTS_UNTIL.lock() {
+                *until = Some(Instant::now() + REST);
+            }
         }
-        let d3d = &self.d3d;
-        self.streams.get_mut(&hwnd).unwrap().latest(d3d).cloned().map(Some)
+        // Still this window only, never the screen.
+        paint::window(probe::hwnd(hwnd), rect).map_err(|why| format!("{SILENT}; {why}"))
     }
 
     fn encode(&self, img: Bgra, owner: Option<TargetBinding>) -> Result<Frame, String> {
@@ -408,6 +498,12 @@ impl WinCapture {
             height: img.height,
             owner,
         })
+    }
+}
+
+impl Drop for WinCapture {
+    fn drop(&mut self) {
+        self.close(|_| false);
     }
 }
 
@@ -458,8 +554,8 @@ impl Capture for WinCapture {
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         let Some(keep) = &plan.keep else {
             // Full screen: the monitor, cropped to the plan's region.
-            let (img, rect) = self.monitor_stream(display)?;
-            let mut img = frame::crop(img, [rect[0] as f64, rect[1] as f64], plan.region)?;
+            let (img, rect) = self.monitor_image(display)?;
+            let mut img = frame::crop(&img, [rect[0] as f64, rect[1] as f64], plan.region)?;
             let hide = plan.hidden_after_grab(probe::password_manager_windows);
             black_out(&mut img.data, img.width, img.height, 4, plan.region, &hide);
             return self.encode(img, None);
@@ -487,7 +583,7 @@ impl Capture for WinCapture {
         }
         // Close streams of windows that are gone; the monitor streams stay.
         let live: Vec<isize> = wanted.iter().map(|(h, _, _)| *h).collect();
-        self.streams.retain(|k, _| *k < 0 || live.contains(k));
+        self.close(move |k| k < 0 || live.contains(&k));
         let mut images: Vec<(Bgra, [f64; 4], [f64; 4])> = Vec::new();
         for (hwnd, rect, part) in wanted {
             let Some(img) = self.window_image(hwnd, rect)? else {
@@ -498,7 +594,7 @@ impl Capture for WinCapture {
             // are dropped, never composited.
             let (pid, _) = probe::owner_of(probe::hwnd(hwnd));
             if pid != target.pid || probe::start_time(pid) != Some(target.start_time) {
-                self.streams.remove(&hwnd);
+                self.close(move |k| k != hwnd);
                 continue;
             }
             images.push((img, rect, part));
@@ -527,10 +623,57 @@ impl Capture for WinCapture {
 
 #[cfg(test)]
 mod tests {
-    use super::drain_frames;
+    use super::{ask, drain_frames};
+    use std::time::{Duration, Instant};
     use windows::Win32::Foundation::RO_E_CLOSED;
     use windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED;
+    use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
     use windows::core::Error;
+
+    #[test]
+    fn nobody_waits_for_a_capture_that_never_answers() {
+        let short = Duration::from_millis(200);
+        let start = Instant::now();
+        let silent = ask(short, |_| std::thread::sleep(Duration::from_secs(20)));
+        assert!(silent.is_none() && start.elapsed() < Duration::from_secs(5));
+        assert_eq!(ask(Duration::from_secs(5), |s| s.len()), Some(0), "a new thread");
+    }
+
+    /// Needs a desktop with a window: `cargo test -p spacelaunch-windows draws_itself -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn a_window_draws_itself_while_windows_is_silent() {
+        // SAFETY: a plain call; the program does the same when it starts.
+        let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        let capture = super::WinCapture::new(None).unwrap();
+        let mut size = None;
+        let is_big = |w: &[f64; 4]| w[2] > 300.0 && w[3] > 300.0;
+        let all = super::probe::windows();
+        let (hwnd, rect) = all
+            .iter()
+            .filter(|(_, w)| w.on_screen)
+            .map(|(h, w)| (*h, w.rect))
+            .find(|(_, r)| is_big(r))
+            .unwrap();
+        for silent in [false, true, true] {
+            if silent {
+                super::post(Box::new(|_| std::thread::sleep(Duration::from_secs(20))));
+            }
+            let start = Instant::now();
+            let image = capture.window_image(hwnd, rect).unwrap().unwrap();
+            println!(
+                "silent {silent}: {}x{} in {:?}",
+                image.width,
+                image.height,
+                start.elapsed()
+            );
+            assert!(start.elapsed() < Duration::from_secs(6) && !image.is_black());
+            assert_eq!(
+                *size.get_or_insert((image.width, image.height)),
+                (image.width, image.height)
+            );
+        }
+    }
 
     #[test]
     fn empty_pool_keeps_only_the_newest_queued_frame() {
