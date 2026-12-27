@@ -64,6 +64,8 @@ const SETTLE: Duration = Duration::from_millis(150);
 const SOON: Duration = Duration::from_millis(40);
 /// A look this young, with nothing sent since, counts as now.
 const YOUNG: Duration = Duration::from_millis(100);
+/// How long Enter may take to do something, such as a search.
+const ENTER_WORKS: Duration = Duration::from_millis(500);
 /// How long to wait for the user to let go of Ctrl and the like.
 const LET_GO: Duration = Duration::from_secs(5);
 /// How long an app may take to show that a change is undone.
@@ -162,6 +164,17 @@ struct View {
 }
 
 impl View {
+    /// Whether both show the same controls. Their numbers are new each time.
+    fn same_as(&self, other: &View) -> bool {
+        let plain = |v: &View| {
+            v.elements
+                .iter()
+                .map(|e| AxElement { n: None, ..e.clone() })
+                .collect::<Vec<_>>()
+        };
+        self.elements.len() == other.elements.len() && plain(self) == plain(other)
+    }
+
     fn values(&self) -> Vec<String> {
         self.elements.iter().filter_map(|e| e.value.clone()).collect()
     }
@@ -793,6 +806,10 @@ impl Hand {
                 self.app
             ));
         }
+        self.last_view()
+    }
+
+    fn last_view(&self) -> Result<View, String> {
         let inbox = self.wire.0.borrow();
         Ok(View {
             meta: inbox.meta.clone().ok_or("no frame")?,
@@ -937,6 +954,7 @@ impl Hand {
         let mut out = String::new();
         let started = Instant::now();
         let mut steps = steps.peekable();
+        let mut before_enter = None;
         while let Some(next) = steps.next() {
             let (r, step) = match next {
                 Ok(s) => s,
@@ -948,6 +966,13 @@ impl Hand {
             if started.elapsed() > limit {
                 out += &format!("NOT RUN: {r}: this call took long enough. Send the rest again.\n");
                 break;
+            }
+            // Escape must not close a search that Enter only just started. Only now, as
+            // an AI may still be writing the next line when this one runs.
+            if !matches!(step, Step::Line(Line::Wait { .. }, _))
+                && let Some((before, sent)) = before_enter.take()
+            {
+                self.let_work(&before, sent);
             }
             let step = match step {
                 Step::Draw(strokes) => match self.draw(&strokes) {
@@ -982,9 +1007,23 @@ impl Hand {
             };
             let before = self.showing(&line);
             let by_name = self.in_names(&line).unwrap_or_else(|| r.clone());
+            let seq = |hand: &Self| hand.wire.0.borrow().meta.as_ref().map(|m| m.seq);
+            let last = seq(self);
             let allowed = self.permit(&line, &cmd);
             let may = allowed.is_ok();
+            let enter = |k: &String| normalize_key(k, cfg!(windows)).as_deref() == Some("return");
+            let is_enter = matches!(&line, Line::Press { keys } if keys.iter().any(enter));
+            let look = match is_enter && may {
+                // Another look here would leave time for a dialog that nobody checked.
+                true if seq(self) != last => self.last_view().ok(),
+                true => self.now().ok(),
+                false => None,
+            };
             let ran = allowed.and_then(|()| self.run(&sent, &line, &cmd));
+            // A short wait in between does not replace it.
+            if let Some(look) = look {
+                before_enter = Some((look, Instant::now()));
+            }
             // Only a line that ran opens or closes a menu.
             if ran.is_ok()
                 && let Ok(Some(opens)) = alt_menu(Some(&line), false)
@@ -1022,6 +1061,25 @@ impl Hand {
         }
         std::thread::sleep(SETTLE);
         Ok(out)
+    }
+
+    /// Wait until Enter did something and the app is quiet again. An app takes
+    /// keys in later than a look, so one look says nothing.
+    fn let_work(&mut self, before: &View, sent: Instant) {
+        let until = sent + ENTER_WORKS;
+        let mut last = before.clone();
+        while Instant::now() < until {
+            std::thread::sleep(SOON);
+            let now = match self.view() {
+                Ok(now) => now,
+                Err(_) if self.client.stopped() => return,
+                Err(_) => continue,
+            };
+            if !now.same_as(before) && now.same_as(&last) {
+                return;
+            }
+            last = now;
+        }
     }
 
     /// The line for a step. A name is looked up on the screen as it is now,

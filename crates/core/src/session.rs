@@ -133,8 +133,8 @@ fn leaves_field_then_types(line: &Line) -> bool {
     }
 }
 
-const KEEP_FRAMES: usize = 16;
-const KEEP_TABLES: usize = 8;
+const KEEP_FRAMES: usize = 256;
+const KEEP_TABLES: usize = 32;
 
 const POINTER_REFUSAL_HINT: &str =
     "Background pointer input refused. Check that the requested point is inside the target window and unobstructed.";
