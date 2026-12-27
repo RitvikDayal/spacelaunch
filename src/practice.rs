@@ -293,7 +293,7 @@ impl Practice {
             memory.forget(&doing.app, &doing.title, &task, &steps);
             // With a blank for what the user said, it is.
             let general = match now_before {
-                Some(Plan::Lines(l)) if doing.taught => pattern(&doing.said, &l, true),
+                Some(Plan::Lines(l)) if doing.taught && !doing.mixed => pattern(&doing.said, &l, true),
                 _ => None,
             };
             let app = name(memory, &doing.app, &doing.title);
@@ -581,6 +581,17 @@ mod tests {
         assert!(!memory.recall("Mail", "").to_lowercase().contains("revenue"));
 
         assert!(runs("sort the table by unit price, highest to lowest"));
+
+        // Half of a task that went on in another app.
+        let mut d = Doing::new("copy total, then mail it and remember how to do this", "Mail", "");
+        p.hint(&memory, &mut d);
+        memory
+            .learn("Mail", "copy total, then mail it", "type \"total\"")
+            .unwrap();
+        d.did("Mail", steps(&["type \"total\""]));
+        d.did("Excel", steps(&["press \"Copy\""]));
+        assert_eq!(p.done(&memory, d), could_not);
+        assert!(!memory.recall("Mail", "").contains("then mail it"));
 
         // Private words said twice, and one task that is there already.
         let did = steps(&["fill \"Find\" \"1234\"", "press \"Replace\""]);
