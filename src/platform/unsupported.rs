@@ -62,3 +62,8 @@ pub fn let_others_show() {}
 pub fn raise(_: &str) -> bool {
     false
 }
+
+/// shortcut: "tell me when this is done" works on Windows only so far.
+pub fn signs(_: isize) -> Result<Option<crate::until::Window>, String> {
+    Err("waiting for a window works on Windows only so far".into())
+}

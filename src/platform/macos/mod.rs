@@ -363,6 +363,11 @@ pub(crate) fn owner(window: isize) -> Option<u32> {
     sys::window(window as u32).map(|w| w.pid)
 }
 
+/// shortcut: "tell me when this is done" works on Windows only so far.
+pub fn signs(_: isize) -> Result<Option<crate::until::Window>, String> {
+    Err("waiting for a window works on Windows only so far".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

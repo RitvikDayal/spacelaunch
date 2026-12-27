@@ -37,6 +37,7 @@ use crate::keys;
 use crate::link::{self, News, State};
 use crate::platform::{self, ASK_SECONDS};
 use crate::practice::{Doing, Practice};
+use crate::until;
 use brain::{Answer, Brain, Said};
 use guide::{Go, Guide, Step};
 use paint::{Liquid, Mood, NOWHERE, Pose};
@@ -889,7 +890,42 @@ impl Orb {
     fn submit(&mut self, request: &str) -> bool {
         self.speaker.hush();
         // Sessions need no screen, so this never waits for what is on it.
-        self.order(request, false) || self.submit_here(request)
+        self.wait_for(request) || self.order(request, false) || self.submit_here(request)
+    }
+
+    /// Whether this was "tell me when this is done"; it is on its way then.
+    fn wait_for(&mut self, request: &str) -> bool {
+        if until::is_forget(request) {
+            // What waits for a session is dropped as well, by the next that hears it.
+            let had = until::forget() && !config::load().is_ok_and(|c| !c.projects.is_empty());
+            if had {
+                self.typing = None;
+                self.say("Nothing waits any more.");
+            }
+            return had;
+        }
+        let (Some(wait), Some(window)) = (until::heard(request).filter(|_| cfg!(windows)), self.front) else {
+            return false;
+        };
+        self.typing = None;
+        self.show(State::Thinking, request);
+        let (to, ctx) = (self.crew.0.clone(), self.ctx.clone());
+        let (begun, stops) = (self.orders.begin(), self.orders.stops.clone());
+        std::thread::spawn(move || {
+            let (later, wake) = (to.clone(), ctx.clone());
+            let said = until::start(wait, window, move |n| {
+                let _ = later.send(Crew::News(n));
+                wake.request_repaint();
+            });
+            // Esc twice came first.
+            if stops.load(Ordering::SeqCst) != begun {
+                until::forget();
+                return;
+            }
+            let _ = to.send(Crew::Answer(begun, said));
+            ctx.request_repaint();
+        });
+        true
     }
 
     /// The same for what is not about other sessions.

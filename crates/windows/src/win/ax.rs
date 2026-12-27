@@ -23,7 +23,8 @@ use spacelaunch_client_core::plan::PlannedEvent;
 use spacelaunch_client_core::privacy::{AxNode, TargetBinding};
 use spacelaunch_client_core::protocol::AxElement;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, ExpandCollapseState_Expanded, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest,
     IUIAutomationElement, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
@@ -34,8 +35,9 @@ use windows::Win32::UI::Accessibility::{
     UIA_E_TIMEOUT, UIA_ExpandCollapsePatternId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId,
     UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId,
     UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID,
-    UIA_ProcessIdPropertyId, UIA_ScrollPatternId, UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId,
-    UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
+    UIA_ProcessIdPropertyId, UIA_RangeValueMaximumPropertyId, UIA_RangeValueValuePropertyId, UIA_ScrollPatternId,
+    UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+    UIA_WindowIsModalPropertyId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETTEXTLENGTH,
@@ -508,6 +510,59 @@ impl Accessibility for WinAx {
 
 /// The element at a screen point and the ones around it, for a click or a
 /// scroll by position where posted messages do nothing ([`crate::surface`]).
+/// The buttons, texts and progress bars of one window: control type, name, and
+/// the value and maximum of a bar. For a thread of its own: it can take long.
+pub fn signs(window: HWND) -> Result<Vec<(i32, String, f64, f64)>, String> {
+    // SAFETY: plain calls on COM objects made here; a closed window is an error.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let uia: IUIAutomation =
+            CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).map_err(err("CUIAutomation8"))?;
+        let cache = uia.CreateCacheRequest().map_err(err("cache request"))?;
+        for id in [
+            UIA_ControlTypePropertyId,
+            UIA_NamePropertyId,
+            UIA_IsPasswordPropertyId,
+            UIA_RangeValueValuePropertyId,
+            UIA_RangeValueMaximumPropertyId,
+        ] {
+            cache.AddProperty(id).map_err(err("cache property"))?;
+        }
+        let is = |kind: i32| uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(kind));
+        let any = is(uia::control::BUTTON)
+            .and_then(|a| uia.CreateOrCondition(&a, &is(uia::control::TEXT)?))
+            .and_then(|a| uia.CreateOrCondition(&a, &is(uia::control::PROGRESS_BAR)?))
+            .map_err(err("condition"))?;
+        let root = uia.ElementFromHandle(window).map_err(err("window"))?;
+        let found = root
+            .FindAllBuildCache(TreeScope_Subtree, &any, &cache)
+            .map_err(err("controls"))?;
+        let number = |e: &IUIAutomationElement, id| {
+            e.GetCachedPropertyValue(id)
+                .ok()
+                .and_then(|v| f64::try_from(&v).ok())
+                .unwrap_or(0.0)
+        };
+        let mut out = Vec::new();
+        for i in 0..found.Length().map_err(err("controls"))? {
+            let Ok(e) = found.GetElement(i) else { continue };
+            if e.CachedIsPassword().is_ok_and(|p| p.as_bool()) {
+                continue;
+            }
+            let (Ok(kind), Ok(name)) = (e.CachedControlType(), e.CachedName()) else {
+                continue;
+            };
+            out.push((
+                kind.0,
+                name.to_string(),
+                number(&e, UIA_RangeValueValuePropertyId),
+                number(&e, UIA_RangeValueMaximumPropertyId),
+            ));
+        }
+        Ok(out)
+    }
+}
+
 pub struct AtPoint {
     uia: IUIAutomation,
     walker: IUIAutomationTreeWalker,
