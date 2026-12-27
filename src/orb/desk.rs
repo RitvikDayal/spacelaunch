@@ -2,7 +2,7 @@
 
 #[cfg(windows)]
 mod os {
-    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, POINT};
+    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, POINT, RECT};
     use windows::Win32::Graphics::Dwm::{DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND, DwmEnableBlurBehindWindow};
     use windows::Win32::Graphics::Gdi::{
         CreateRectRgn, DeleteObject, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -66,7 +66,20 @@ mod os {
     }
 
     /// The usable part of the screen at a point: left, top, right, bottom.
-    pub fn screen_at([x, y]: [f32; 2]) -> Option<[f32; 4]> {
+    pub fn screen_at(at: [f32; 2]) -> Option<[f32; 4]> {
+        monitor(at).map(|m| edges(m.rcWork))
+    }
+
+    /// The same with the taskbar.
+    pub fn whole_screen_at(at: [f32; 2]) -> Option<[f32; 4]> {
+        monitor(at).map(|m| edges(m.rcMonitor))
+    }
+
+    fn edges(r: RECT) -> [f32; 4] {
+        [r.left, r.top, r.right, r.bottom].map(|v| v as f32)
+    }
+
+    fn monitor([x, y]: [f32; 2]) -> Option<MONITORINFO> {
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -77,9 +90,7 @@ mod os {
         };
         // SAFETY: `info` has its size set and outlives the call.
         let ok = unsafe { GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut info) };
-        let r = info.rcWork;
-        ok.as_bool()
-            .then_some([r.left, r.top, r.right, r.bottom].map(|v| v as f32))
+        ok.as_bool().then_some(info)
     }
 
     /// Move one of our windows to a pixel, and give it a size in pixels. Points
@@ -266,6 +277,9 @@ mod os {
         true // here the shortcut library says when it is let go
     }
     pub fn screen_at(_: [f32; 2]) -> Option<[f32; 4]> {
+        None
+    }
+    pub fn whole_screen_at(_: [f32; 2]) -> Option<[f32; 4]> {
         None
     }
     pub fn place(_: &str, _: [f32; 2], _: Option<[f32; 2]>) -> bool {

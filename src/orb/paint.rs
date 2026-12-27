@@ -472,7 +472,13 @@ fn label(p: &Painter, text: &str, beside: Beside, taken: &[Rect]) -> Rect {
     let at = spots.map(|s| Rect::from_center_size(s, size));
     let fits = |r: &&Rect| p.clip_rect().contains_rect(**r);
     let free = |r: &&Rect| fits(r) && !taken.iter().any(|t| t.intersects(**r));
-    let place = *at.iter().find(free).or_else(|| at.iter().find(fits)).unwrap_or(&at[0]);
+    let place = at.iter().find(free).or_else(|| at.iter().find(fits)).copied();
+    // Around something as large as the screen, the words go inside it.
+    let place = place.unwrap_or_else(|| {
+        let screen = p.clip_rect();
+        let last = (screen.max - size).max(screen.min);
+        Rect::from_min_size(at[0].min.clamp(screen.min, last), size)
+    });
     p.rect_filled(place, CornerRadius::same(8), Color32::from_black_alpha(225));
     p.galley(place.min + vec2(9.0, 5.0), words, Color32::WHITE);
     place
@@ -512,6 +518,9 @@ mod tests {
             // At the bottom of the screen the words go above.
             let low = p.with_clip_rect(Rect::from_min_max(pos2(0.0, 0.0), pos2(900.0, 150.0)));
             assert!(label(&low, "first", Beside::Thing(on), &[]).bottom() < on.top());
+            // Around all of the screen they go inside.
+            let all = low.clip_rect();
+            assert!(all.contains_rect(label(&low, "first", Beside::Thing(all), &[])));
             // Words do not lie on their own arrow, whichever way it goes.
             for tip in [
                 pos2(400.0, 0.0),

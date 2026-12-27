@@ -2085,7 +2085,7 @@ impl Orb {
         let k = scale(ctx);
         let [mut left, mut top, mut right, mut bottom] = paint::around(&self.marks, k);
         // Words find their place inside this window, so it ends where the screen does.
-        if let Some([l, t, r, b]) = desk::screen_at([(left + right) / 2.0, (top + bottom) / 2.0]) {
+        if let Some([l, t, r, b]) = desk::whole_screen_at([(left + right) / 2.0, (top + bottom) / 2.0]) {
             (left, top, right, bottom) = (left.max(l), top.max(t), right.min(r), bottom.min(b));
         }
         let size = vec2(right - left, bottom - top).max(Vec2::splat(1.0));

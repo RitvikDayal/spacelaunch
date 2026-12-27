@@ -10,7 +10,7 @@ use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSScreen, NSWindow, NSWindowCollectionBehavior, NSWorkspace,
 };
 use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGMouseButton};
-use objc2_foundation::{NSPoint, NSRect};
+use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use crate::platform;
 
@@ -60,7 +60,16 @@ fn from_top(r: NSRect, height: f64) -> [f32; 4] {
 }
 
 /// The part of the screen at a point that the menu bar and the Dock leave free.
-pub fn screen_at([x, y]: [f32; 2]) -> Option<[f32; 4]> {
+pub fn screen_at(at: [f32; 2]) -> Option<[f32; 4]> {
+    screen(at, |s| s.visibleFrame())
+}
+
+/// The same with the menu bar and the Dock.
+pub fn whole_screen_at(at: [f32; 2]) -> Option<[f32; 4]> {
+    screen(at, |s| s.frame())
+}
+
+fn screen([x, y]: [f32; 2], part: fn(&NSScreen) -> NSRect) -> Option<[f32; 4]> {
     let screens = NSScreen::screens(MainThreadMarker::new()?).to_vec();
     let height = main_height(&screens);
     let has = |s: &&Retained<NSScreen>| {
@@ -68,7 +77,7 @@ pub fn screen_at([x, y]: [f32; 2]) -> Option<[f32; 4]> {
         x >= l && x < r && y >= t && y < b
     };
     let screen = screens.iter().find(has).or(screens.first())?;
-    Some(from_top(screen.visibleFrame(), height))
+    Some(from_top(part(screen), height))
 }
 
 fn window(title: &str) -> Option<Retained<NSWindow>> {
@@ -76,12 +85,15 @@ fn window(title: &str) -> Option<Retained<NSWindow>> {
     app.windows().iter().find(|w| w.title().to_string() == title)
 }
 
-/// Move one of our windows to a point.
-pub fn place(title: &str, [x, y]: [f32; 2]) -> bool {
+/// Move one of our windows to a point, and give it a size.
+pub fn place(title: &str, [x, y]: [f32; 2], size: Option<[f32; 2]>) -> bool {
     let (Some(w), Some(main)) = (window(title), MainThreadMarker::new()) else {
         return false;
     };
     let height = main_height(&NSScreen::screens(main).to_vec());
+    if let Some([width, height]) = size {
+        w.setContentSize(NSSize::new(width.into(), height.into()));
+    }
     w.setFrameTopLeftPoint(NSPoint::new(x.into(), height - f64::from(y)));
     true
 }
@@ -196,7 +208,6 @@ pub fn start_with_system(on: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use objc2_foundation::NSSize;
 
     #[test]
     fn only_one_is_first() {
