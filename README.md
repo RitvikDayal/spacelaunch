@@ -27,7 +27,7 @@ Or install it from PowerShell, which also checks the download:
 irm https://ritvikdayal.github.io/spacelaunch/install.ps1 | iex
 ```
 
-**On a Mac** (macOS 14 or newer, Apple silicon): the download comes with one of the next releases, and until then you can build it with the command in the table below. With the download, unpack `spacelaunch-macos-arm64.zip`, move SpaceLaunch to Applications and open it. It is not signed by Apple, so macOS stops it the first time: allow it in System Settings, under Privacy & Security. The first run then asks for two things there: **Accessibility**, to press and type for you and to hear Esc, and **Screen & System Audio Recording**, to see the app you use. The microphone is asked for when you first speak. macOS can forget these after an update; turn SpaceLaunch off and on again in both lists then. When an AI app or a terminal starts SpaceLaunch, macOS asks for that app instead.
+**On a Mac** (macOS 14 or newer, Apple silicon): download `spacelaunch-macos-arm64.zip` from the [latest release](https://github.com/RitvikDayal/spacelaunch/releases/latest), unpack it, move SpaceLaunch to Applications and open it. It is not signed by Apple, so macOS stops it the first time: allow it in System Settings, under Privacy & Security. The first run then asks for two things there: **Accessibility**, to press and type for you and to hear Esc, and **Screen & System Audio Recording**, to see the app you use. The microphone is asked for when you first speak. macOS can forget these after an update; turn SpaceLaunch off and on again in both lists then. When an AI app or a terminal starts SpaceLaunch, macOS asks for that app instead.
 
 **On Linux**, or on Windows without installing, download the archive and unpack it. You can check that a download was built here, from this code:
 
@@ -50,7 +50,7 @@ The tools for an AI app start in about 30 ms and take 3 MB of memory before they
 | Windows 11 | Works; see "Tested" |
 | Linux, X11 | Works through controls only, no clicks by coordinates. Needs `zenity`. The orb opens and takes requests, but needs the AI for each of them |
 | Linux, Wayland | Not tested. Build with `--features wayland` |
-| macOS 14 or newer, Apple silicon | New. Tried on macOS 27 with Safari, Zen, Finder, TextEdit, Calculator and System Settings, and few others yet. Build the app with `cargo build --release && sh installer/macos.sh` |
+| macOS 14 or newer, Apple silicon | New. Tried on macOS 27 with Safari, Zen, Finder, TextEdit, Calculator and System Settings, and few others yet. To build the app yourself: `cargo build --release && sh installer/macos.sh` |
 
 ## The orb
 
