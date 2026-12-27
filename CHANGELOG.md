@@ -11,6 +11,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 - "Remember how to do this" lost the task when your request named something the AI then typed, such as a column: "sort the table by revenue, highest to lowest". It is saved now, with a blank for that word, so it also runs for "by units". One word in the middle of a request, or any number at its end.
 - "Remember how to do this" refused the right way to save a task: with a blank where the AI typed your word. Only the version with your own word in it was accepted, and that one was deleted again.
 - An AI could press Alt and then letters to choose from a menu. In Excel those letters could replace what was in the selected cell. It has to press the controls by name now.
+- Without a connection, the orb said "Thinking" for minutes while Claude Code tried again, and tasks it had learned waited for it too. It now tells you, and those tasks run at once.
 - "Thinking" could stay for minutes without a word. After 20 seconds the orb says that it is still working and how to stop it.
 
 ## 0.8.0 (2026-12-27)

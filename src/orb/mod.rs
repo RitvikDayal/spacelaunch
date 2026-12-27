@@ -308,6 +308,8 @@ struct Orb {
     unheard: Vec<String>,
     /// What the AI was asked, until it has done something in an app: another AI could still take over.
     untouched: Option<(String, Option<isize>)>,
+    /// A request the AI could not be reached for, given up for one that needs none.
+    given_up: Option<String>,
     /// What the AI is at, to learn from.
     doing: Option<Doing>,
     practice: Practice,
@@ -531,6 +533,7 @@ impl Orb {
             peeked: None,
             early: Early::default(),
             untouched: None,
+            given_up: None,
             doing: None,
             practice: Practice::open(),
             changed: None,
@@ -1101,7 +1104,14 @@ impl Orb {
         let request = self.look_at(request);
         let memory = config::load().map(|c| c.memory()).unwrap_or_default();
         self.practice.is_wrong(&memory, &request.said);
-        if request.app.is_some() && !self.working() && self.needs_no_ai(&request) {
+        // An AI that cannot be reached has done nothing yet, and may not for minutes.
+        let is_away = self.untouched.is_some() && self.brain.as_ref().is_some_and(Brain::is_away);
+        let is_free = !self.working() || is_away && self.orders.open == 0;
+        if request.app.is_some() && is_free && self.needs_no_ai(&request) {
+            if is_away {
+                self.given_up = self.untouched.take().map(|(said, _)| said);
+                (self.brain, self.doing) = (None, None);
+            }
             let message = self.for_quick(&request);
             if self.wake_quick().and_then(|q| q.ask(&message)).is_ok() {
                 self.given = Some(request);
@@ -1275,6 +1285,7 @@ impl Orb {
         self.orders.stop();
         // Dropping it ends it, and with it the sharing.
         (self.brain, self.doing, self.untouched) = (None, None, None);
+        self.given_up = None;
         self.practice.is_over();
         if self.quick.as_ref().is_some_and(|q| q.busy) {
             self.quick = None;
@@ -1374,6 +1385,14 @@ impl Orb {
         while let Ok((id, said)) = self.answers.1.try_recv() {
             let (answer, taken) = match said {
                 Said::Last(answer, taken) => (answer, taken),
+                // The first time is often only a moment.
+                Said::Away(n, of) => {
+                    if n > 1 && !self.talk.on && self.brain.as_ref().is_some_and(|b| b.id == id && b.is_away()) {
+                        let what = format!("Your AI does not answer. Trying again, {n} of {of}. Esc twice stops it.");
+                        self.show(State::Thinking, what);
+                    }
+                    continue;
+                }
                 Said::Early(a) => {
                     if !self.early.live && self.brain.as_ref().is_some_and(|b| b.id == id) {
                         self.show(State::Done, shorten(&a));
@@ -1492,9 +1511,12 @@ impl Orb {
         let Some(request) = self.given.take() else { return };
         let early = std::mem::take(&mut self.early.running);
         match answer {
-            Ok(a) => {
+            Ok(mut a) => {
                 self.dock();
                 self.practice.is_over();
+                if let Some(said) = self.given_up.take() {
+                    a += &format!(" Your AI could not be reached, so this was not done: \u{201c}{said}\u{201d}.");
+                }
                 self.unheard.push(format!("The user said: {}. {a}", request.said));
                 if self.unheard.len() > KEPT {
                     self.unheard.remove(0);
@@ -1515,6 +1537,10 @@ impl Orb {
                 }
             }
             Err(tried) => {
+                if let Some(said) = self.given_up.take() {
+                    self.unheard
+                        .push(format!("The user asked this first, and it was not done: {said}"));
+                }
                 if !tried.is_empty() {
                     self.unheard
                         .push(format!("Tried for this request, by the steps you learned:\n{tried}"));
@@ -1600,7 +1626,12 @@ impl Orb {
                 self.dock();
                 self.show(State::Thinking, "");
             }
-            State::Thinking if self.working() && quiet > LONG_WAIT && self.text != STILL_WORKING => {
+            State::Thinking
+                if self.working()
+                    && quiet > LONG_WAIT
+                    && self.text != STILL_WORKING
+                    && !self.brain.as_ref().is_some_and(Brain::is_away) =>
+            {
                 self.show(State::Thinking, STILL_WORKING);
             }
             State::Thinking if !self.working() && quiet > QUIET => self.show(State::Idle, ""),
