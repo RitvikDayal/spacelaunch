@@ -13,7 +13,7 @@ It tells you when something is done, and can mark several places on your screen 
 - "Show me how" can mark several places at once: circles, boxes, underlines and arrows, with a few words beside each. Your clicks go through them, and the next one takes them away. Windows and macOS.
 
 **Faster**
-- Filling a form takes a fraction of the time: it looks at the app once per step instead of three times.
+- Filling in and saving a short form took 1.4 seconds instead of 2.0 in our test: it looks at the app once per step instead of three times.
 
 **Fixed**
 - When your AI could not be reached, a task you taught it could wait behind the failed request. It now runs when you ask for it after the orb said so, and scrolling or "open ..." always goes first. Anything that may build on the earlier request still waits.
