@@ -5,7 +5,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 ## Unreleased
 
 **New**
-- "Tell me when this is done": SpaceLaunch watches a download, an export, a build or an AI that writes, in any app, and tells you when it looks finished. "Tell me when it says ..." waits for words. No AI and no picture are used. Windows only so far.
+- "Tell me when this is done": SpaceLaunch watches a download, an export, a build or an AI that writes, and tells you when it looks finished. "Tell me when it says ..." waits for words. No AI and no picture are used. Not in a terminal, and Windows only so far.
 - "Show me how" can mark several places at once: circles, boxes, underlines and arrows, with a few words beside each. Your clicks go through them, and the next one takes them away. Windows and macOS.
 
 **Fixed**

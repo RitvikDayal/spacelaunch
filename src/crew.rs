@@ -584,7 +584,7 @@ impl Deed {
                 Ok(said)
             }
             Deed::Forget => {
-                let n = waiting();
+                let n = waiting() + crate::until::forget();
                 LATER.lock().map_err(|e| e.to_string())?.clear();
                 TIMED.lock().map_err(|e| e.to_string())?.clear();
                 Ok(if n == 0 { "Nothing waits." } else { "Forgotten." }.into())

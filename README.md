@@ -68,7 +68,7 @@ Hold the orb or **Ctrl+Space**, say what you want, and let go. A short click ope
 | "open YouTube", "search Amazon for a desk lamp", "google how to tie a tie", "go to example.com", "open the downloads folder" | At once: it opens the address, in the browser you are in |
 | "next tab", "mute", "new slide", "go to cell C7", "open file notes.txt" | At once, by a skill that came with it |
 | Something it learned before, such as "search for tides" | At once, when the saved steps are only lines to send |
-| "tell me when this is done", "let me know when it says Build succeeded" | It watches that window without an AI and without a picture, for up to 12 hours, and speaks when the progress bar, the percentage, the Stop button or your words say so. It tells you what it waits for, or that it found nothing. In a browser, only while that tab is on show. "Forget what waits" drops it. Windows only so far |
+| "tell me when this is done", "let me know when it says Build succeeded" | It watches that window without an AI and without a picture, for up to 12 hours, and speaks when the progress bar, the percentage, the Stop button or your words say so. It tells you what it waits for, or that it found nothing. In a browser, only while that tab is on show. "Forget what waits" drops it. Not in a terminal. Windows only so far |
 | "where do I save this?", "how do I turn on captions?" | By your AI, which points: a ring around the place and a few words, with more circles, boxes and arrows when several places matter, until you click. It presses nothing |
 | Anything else | By your AI: `claude` unless the settings name another |
 

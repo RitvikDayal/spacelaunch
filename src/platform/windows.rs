@@ -91,10 +91,23 @@ pub fn app_of(window: isize) -> Option<String> {
     (!is_password_manager(&path, "")).then(|| short_name(&path))
 }
 
+/// Their text is not among their controls.
+const TERMINALS: [&str; 3] = ["CASCADIA_HOSTING_WINDOW_CLASS", "ConsoleWindowClass", "mintty"];
+
 /// What this window shows of being at work. None: it is closed.
 pub fn signs(window: isize) -> Result<Option<Window>, String> {
-    if app_of(window).is_none() {
+    let windows = probe::windows();
+    let Some((_, w)) = windows.iter().find(|(h, _)| *h == window) else {
         return Ok(None);
+    };
+    let Some(app) = app_of(window) else {
+        return Ok(None);
+    };
+    if app.eq_ignore_ascii_case("ApplicationFrameHost") {
+        return Err("it is minimized".into());
+    }
+    if TERMINALS.contains(&&*probe::class_name(probe::hwnd(window))) {
+        return Err("I cannot read what a terminal shows".into());
     }
     let found = win::ax::signs(probe::hwnd(window))?;
     let signs = found.into_iter().map(|(kind, name, value, most)| Sign {
@@ -106,6 +119,7 @@ pub fn signs(window: isize) -> Result<Option<Window>, String> {
         name,
     });
     Ok(Some(Window {
+        owner: w.owner,
         title: probe::title(window),
         signs: signs.collect(),
     }))
