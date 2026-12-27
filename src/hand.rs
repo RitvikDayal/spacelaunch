@@ -461,7 +461,7 @@ fn read_all(
     size: Option<(u32, u32)>,
     names: HashMap<u32, String>,
 ) -> impl Iterator<Item = Result<(String, Step), String>> {
-    let mut after_name = false;
+    let (mut after_name, mut after_alt) = (false, false);
     raw.enumerate().map(move |(i, r)| {
         // Models write a new line in a text as it is, not as \\n.
         let mut r = r.trim().replace("\r\n", "\n").replace('\n', "\\n");
@@ -472,6 +472,19 @@ fn read_all(
             return Err(format!("{r:?}: at most {MAX_LINES} lines in one call"));
         }
         let step = read(&r, shown, after_name, size)?;
+        // The menu can miss a letter, and then it replaces what is selected.
+        let keys = match &step {
+            Step::Line(Line::Press { keys }, _) => &keys[..],
+            _ => &[],
+        };
+        let is_letter = |k: &String| k.chars().count() == 1 && k.chars().all(char::is_alphanumeric);
+        let has_alt = keys.iter().any(|k| k.to_lowercase().ends_with("alt")) && !MAC;
+        if has_alt && keys.len() == 1 || after_alt && keys.len() == 1 && is_letter(&keys[0]) {
+            return Err(format!(
+                "{r:?}: letters after Alt can be typed into the page instead of choosing from the menu; press the controls by name"
+            ));
+        }
+        after_alt = has_alt;
         after_name |= matches!(step, Step::Named(..));
         Ok((r, step))
     })
@@ -507,6 +520,9 @@ pub fn typed(raw: &str) -> Option<String> {
     }
 }
 
+/// Told apart from a field's name.
+const TYPED: &str = "type, ";
+
 /// A line without the words it typed, which differ each time.
 fn outcome(raw: &str) -> String {
     match by_name(raw) {
@@ -514,8 +530,28 @@ fn outcome(raw: &str) -> String {
         Some((name, Do::Double)) => format!("double {name:?}"),
         Some((name, Do::Fill(_))) => format!("fill {name:?}"),
         Some((name, Do::Type(_))) => format!("type {name:?}"),
-        None => raw.trim().into(),
+        None => match lines::parse(raw.trim()) {
+            Ok(Line::Type { text }) => format!("{TYPED}{text}"),
+            Ok(Line::Press { keys }) => format!("press {}", keys.join("+")).to_lowercase(),
+            _ => raw.trim().into(),
+        },
     }
+}
+
+/// Whether each of these lines worked; what a line typed can differ.
+fn did(worked: &VecDeque<String>, steps: &str) -> bool {
+    let mut lines = steps.lines().filter(|l| !l.trim().is_empty());
+    lines.all(|l| {
+        let words = match by_name(l) {
+            Some((_, Do::Fill(text) | Do::Type(text))) => text,
+            _ => String::new(),
+        };
+        let what = outcome(l);
+        // Only the user's own words can fill a blank.
+        let is_blank = what.strip_prefix(TYPED).is_some_and(crate::instant::is_blank);
+        words.chars().count() <= 60
+            && (worked.contains(&what) || is_blank && worked.iter().any(|w| w.starts_with(TYPED)))
+    })
 }
 
 pub struct Look {
@@ -599,14 +635,7 @@ impl Hand {
     /// Whether these are only lines that worked here, so saving them teaches
     /// nothing that some text on the screen made up.
     pub fn just_did(&self, steps: &str) -> bool {
-        let mut lines = steps.lines().filter(|l| !l.trim().is_empty());
-        lines.all(|l| {
-            let words = match by_name(l) {
-                Some((_, Do::Fill(text) | Do::Type(text))) => text,
-                _ => String::new(),
-            };
-            words.chars().count() <= 60 && self.worked.contains(&outcome(l))
-        })
+        did(&self.worked, steps)
     }
 
     pub fn app(&self) -> &str {
@@ -1790,6 +1819,56 @@ mod tests {
             "shift+space",
         ] {
             assert!(!leaves(good), "{good}");
+        }
+    }
+
+    #[test]
+    fn saves_what_worked_with_a_blank_for_what_was_typed() {
+        let worked = [
+            "press ctrl+f",
+            "type \"Revenue\"",
+            "press enter",
+            "type \"Message\" \"hi\"",
+        ];
+        let worked = worked.iter().map(|l| outcome(l)).collect();
+        for ok in [
+            "press ctrl+f\ntype \"<words>\"\npress Enter",
+            "type \"Revenue\"",
+            "type \"Message\" \"<text>\"",
+        ] {
+            assert!(did(&worked, ok), "{ok}");
+        }
+        for bad in [
+            "type \"Units\"",
+            "type \"<words> now\"",
+            "type \"Message\"",
+            "press ctrl+g",
+        ] {
+            assert!(!did(&worked, bad), "{bad}");
+        }
+        assert!(!did(
+            &["press enter".to_string()].into_iter().collect(),
+            "type \"<words>\""
+        ));
+    }
+
+    #[test]
+    fn letters_after_alt_are_not_typed_into_the_page() {
+        let all = |l: &[&str]| {
+            let l: Vec<String> = l.iter().map(|l| l.to_string()).collect();
+            read_all(l.into_iter(), Shown::Controls, None, HashMap::new()).all(|l| l.is_ok())
+        };
+        for bad in [
+            &["press alt", "press a", "press s"][..],
+            &["press alt+a", "press s"],
+            &["press alt"],
+        ] {
+            assert!(!all(bad), "{bad:?}");
+        }
+        assert!(all(&["press k"]), "a video player's key");
+        if SHORTCUTS {
+            assert!(all(&["press alt+f1", "press enter"]));
+            assert!(all(&["press alt+=", "press \"OK\"", "press k"]));
         }
     }
 

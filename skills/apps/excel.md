@@ -1,6 +1,7 @@
 # excel
 
 Typing into the selected cell: `type "text"`, then `press Tab` for the cell to the right or `press Enter` for the one below. Formulas start with =.
+To sort a table, select a value in the column, not its heading, then `press "Data"` and `press "Sort Largest to Smallest"` or `press "Sort Smallest to Largest"`; in a column of text they are "Sort Z to A" and "Sort A to Z". The table is sorted at once: do not sort it again.
 
 ## new workbook
 press ctrl+n

@@ -96,6 +96,11 @@ static MORE_THAN_A_NAME: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
+/// Whether it is one blank and nothing else.
+pub fn is_blank(text: &str) -> bool {
+    BLANK.find(text).is_some_and(|m| m.as_str() == text)
+}
+
 /// "..., and remember how to do this": the user teaches it. Only after an "and" or a
 /// pause, because "help Mom remember this" is something else.
 static TEACH: LazyLock<Regex> = LazyLock::new(|| {
