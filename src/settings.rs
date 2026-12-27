@@ -2,6 +2,10 @@
 //! never read back.
 
 use std::path::{Component, Path, PathBuf, Prefix};
+#[cfg(any(windows, target_os = "macos"))]
+use std::sync::Arc;
+#[cfg(any(windows, target_os = "macos"))]
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -12,9 +16,13 @@ use eframe::egui::{
 use serde_json::{Value, json};
 
 use crate::link::State;
+#[cfg(any(windows, target_os = "macos"))]
+use crate::orb::kokoro::{self, KOKORO};
 use crate::orb::paint::{Liquid, Mood, Pose};
 #[cfg(any(windows, target_os = "macos"))]
 use crate::orb::speaker::{self, Speaker};
+#[cfg(any(windows, target_os = "macos"))]
+use crate::orb::voice;
 use crate::{agent, config, keys, orb};
 
 pub const TITLE: &str = "SpaceLaunch settings";
@@ -204,6 +212,12 @@ struct Window {
     voices: Option<Vec<String>>,
     #[cfg(any(windows, target_os = "macos"))]
     speaker: Speaker,
+    /// The natural voice that was picked but is not here yet.
+    #[cfg(any(windows, target_os = "macos"))]
+    wanted: Option<String>,
+    /// How much of it is here, in percent, once its download was asked for.
+    #[cfg(any(windows, target_os = "macos"))]
+    getting: Option<Arc<AtomicU32>>,
     tx: Sender<Models>,
     rx: Receiver<Models>,
 }
@@ -402,6 +416,10 @@ impl Window {
             voices: None,
             #[cfg(any(windows, target_os = "macos"))]
             speaker: Speaker::default(),
+            #[cfg(any(windows, target_os = "macos"))]
+            wanted: None,
+            #[cfg(any(windows, target_os = "macos"))]
+            getting: None,
             settings,
             tx,
             rx,
@@ -910,14 +928,26 @@ impl Window {
         let voice = self.settings["voice"].as_str().unwrap_or_default();
         let now = speaker::pick(&voices, voice).filter(|_| !voice.is_empty());
         let now = now.map_or(voice, |i| &voices[i]).to_string();
+        let now = self.wanted.clone().unwrap_or(now);
+        let has_natural = voice::have_model(&KOKORO) == Ok(true);
+        let natural = kokoro::VOICES.map(|(name, _)| (name, format!("{name}, natural")));
         let mut all = vec![("", "The system's default")];
+        all.extend(natural.iter().map(|(name, text)| (*name, text.as_str())));
         all.extend(voices.iter().map(|v| (v.as_str(), v.as_str())));
         if let Some(v) = line(ui, WIDE_LABEL, "Voice", |ui| choose(ui, "voice", &now, &all)) {
-            self.set("voice", if v.is_empty() { Value::Null } else { json!(v) });
+            let needs_files = kokoro::number(v).is_some() && !has_natural;
+            // A download that runs goes on.
+            self.wanted = needs_files.then(|| v.into());
+            if !needs_files {
+                self.set("voice", if v.is_empty() { Value::Null } else { json!(v) });
+            }
+        }
+        if self.wanted.is_some() {
+            return self.offer(ui);
         }
         let all = [("slow", "Slow"), ("normal", "Normal"), ("fast", "Fast")];
-        let now = self.settings["voice_speed"].as_str().unwrap_or("normal").to_string();
-        if let Some(s) = line(ui, WIDE_LABEL, "Speed", |ui| choose(ui, "voice_speed", &now, &all)) {
+        let speed = self.settings["voice_speed"].as_str().unwrap_or("normal").to_string();
+        if let Some(s) = line(ui, WIDE_LABEL, "Speed", |ui| choose(ui, "voice_speed", &speed, &all)) {
             self.set("voice_speed", json!(s));
         }
         // The orb would take the sample for a request.
@@ -931,6 +961,82 @@ impl Window {
         {
             self.speaker.say("Hello. This is how I read my answers to you.", &voice);
         }
+        if let Some(why) = self.speaker.failure() {
+            line(ui, WIDE_LABEL, "", |ui| ui.label(RichText::new(why).color(WARN)));
+        }
+        // What a stopped download left can go as well, but not while one runs.
+        let is_getting = self.getting.as_ref().is_some_and(|g| g.load(Relaxed) < 100);
+        if has_natural || !is_getting && kokoro::has_files() {
+            let text = match has_natural {
+                true => format!("Delete the natural voices ({} MB)", KOKORO.megabytes()),
+                false => "Delete what was downloaded of the natural voices".into(),
+            };
+            if line(ui, WIDE_LABEL, "", |ui| ui.button(text)).clicked() {
+                self.speaker.drop_natural();
+                self.getting = None;
+                if kokoro::number(&now).is_some() {
+                    self.set("voice", Value::Null);
+                }
+                self.note = match kokoro::remove() {
+                    Ok(()) => (SOFT, "The natural voices are deleted.".into()),
+                    Err(e) => (WARN, format!("Not all could be deleted: {e}")),
+                };
+            }
+        }
+    }
+
+    /// What the natural voice is good and bad at, before anything is downloaded.
+    #[cfg(any(windows, target_os = "macos"))]
+    fn offer(&mut self, ui: &mut Ui) {
+        let Some(name) = self.wanted.clone() else { return };
+        let size = KOKORO.megabytes();
+        let good = [
+            "It sounds much more like a person than the system's voices.",
+            "It runs on this computer: free, and no answer is sent anywhere to be read.",
+        ];
+        let bad = [
+            format!("It downloads {size} MB once, from huggingface.co, and keeps them on your disk."),
+            "It starts later: 4 seconds the first time, then 1 or 2; more on a slow computer.".into(),
+            "It takes about 550 MB of memory while it reads, and for 5 minutes after.".into(),
+            "English only, in an American accent. It can say names and unusual words wrong.".into(),
+        ];
+        ui.horizontal(|ui| {
+            ui.add_space(WIDE_LABEL + ui.spacing().item_spacing.x);
+            ui.vertical(|ui| {
+                ui.label(RichText::new("What you gain").strong());
+                good.iter().for_each(|t| soft(ui, t));
+                ui.add_space(6.0);
+                ui.label(RichText::new("What it costs you").strong());
+                bad.iter().for_each(|t| soft(ui, t));
+                ui.add_space(6.0);
+                soft(
+                    ui,
+                    "It is Kokoro 82M, an open model under the Apache 2.0 licence. You can delete it here again.",
+                );
+            });
+        });
+        let at = self.getting.as_ref().map(|g| g.load(Relaxed));
+        line(ui, WIDE_LABEL, "", |ui| match at {
+            Some(n @ ..100) => {
+                ui.label(format!("Downloading, {n}% of {size} MB. Closing this window stops it."));
+                ui.ctx().request_repaint_after(Duration::from_millis(300));
+            }
+            Some(100) => {
+                (self.wanted, self.getting) = (None, None);
+                self.set("voice", json!(name));
+            }
+            failed => {
+                if failed.is_some() {
+                    ui.label(RichText::new("The download failed.").color(WARN));
+                }
+                if ui.button(format!("Download {size} MB")).clicked() {
+                    self.getting = Some(voice::prepare(&KOKORO));
+                }
+                if ui.button("No, thanks").clicked() {
+                    self.wanted = None;
+                }
+            }
+        });
     }
 
     fn orb(&mut self, ui: &mut Ui) {

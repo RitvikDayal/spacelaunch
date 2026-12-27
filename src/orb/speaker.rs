@@ -1,4 +1,7 @@
-//! Reads answers aloud with the voice of the system.
+//! Reads answers aloud, with a voice of the system or the natural one.
+
+use super::voice::have_model;
+use super::{english, kokoro};
 
 /// Longer than this is for reading, not for listening.
 const LONGEST: usize = 400;
@@ -26,9 +29,59 @@ pub fn pick(all: &[String], part: &str) -> Option<usize> {
     at(&|n| n == part).or_else(|| at(&|n| n.contains(&part)))
 }
 
-/// shortcut: Windows and macOS only; on Linux speech-dispatcher could do it.
+/// The voices of the system, and the natural ones.
 #[derive(Default)]
 pub struct Speaker {
+    system: System,
+    natural: Option<kokoro::Reader>,
+}
+
+impl Speaker {
+    /// Returns at once; a new text replaces the one being read.
+    pub fn say(&mut self, answer: &str, how: &Voice) {
+        self.hush();
+        let voice = how.name.as_deref().and_then(kokoro::number);
+        // After a failure the system's voice reads one answer; then it is tried again.
+        let failed = self.natural.as_ref().and_then(|n| n.failed.lock().ok()?.take());
+        let ready = failed.is_none() && have_model(&kokoro::KOKORO) == Ok(true) && english::can_read(answer);
+        let Some(voice) = voice.filter(|_| ready) else {
+            return self.system.say(answer, how);
+        };
+        let speed = match how.speed {
+            Speed::Slow => 0.8,
+            Speed::Normal => 1.0,
+            Speed::Fast => 1.3,
+        };
+        let reader = self.natural.get_or_insert_with(kokoro::Reader::start);
+        reader.say(spoken(answer), voice, speed);
+    }
+
+    /// Why the natural voice could not read the last text.
+    pub fn failure(&self) -> Option<String> {
+        self.natural.as_ref()?.failed.lock().ok()?.clone()
+    }
+
+    /// Let go of the natural voice and its files.
+    pub fn drop_natural(&mut self) {
+        self.hush();
+        self.natural = None;
+    }
+
+    pub fn hush(&self) {
+        self.system.hush();
+        if let Some(n) = &self.natural {
+            n.hush();
+        }
+    }
+
+    pub fn is_speaking(&self) -> bool {
+        self.system.is_speaking() || self.natural.as_ref().is_some_and(|n| n.is_speaking())
+    }
+}
+
+/// shortcut: Windows and macOS only; on Linux speech-dispatcher could do it.
+#[derive(Default)]
+struct System {
     #[cfg(windows)]
     voice: Option<windows::Win32::Media::Speech::ISpVoice>,
     #[cfg(target_os = "macos")]
@@ -54,7 +107,7 @@ fn name_of(line: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-impl Speaker {
+impl System {
     /// Returns at once; a new text replaces the one being read.
     pub fn say(&mut self, answer: &str, how: &Voice) {
         use std::io::Write;
@@ -102,7 +155,7 @@ impl Speaker {
 }
 
 #[cfg(target_os = "macos")]
-impl Drop for Speaker {
+impl Drop for System {
     fn drop(&mut self) {
         self.hush();
     }
@@ -151,7 +204,7 @@ fn installed() -> Vec<(String, windows::Win32::Media::Speech::ISpObjectToken)> {
 }
 
 #[cfg(windows)]
-impl Speaker {
+impl System {
     /// Returns at once; a new text replaces the one being read.
     pub fn say(&mut self, answer: &str, how: &Voice) {
         use windows::Win32::Media::Speech::SpVoice;
@@ -215,7 +268,7 @@ pub fn voices() -> Vec<String> {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-impl Speaker {
+impl System {
     pub fn say(&mut self, answer: &str, how: &Voice) {
         let _ = (spoken(answer), pick(&[], how.name.as_deref().unwrap_or_default()));
     }
@@ -279,7 +332,7 @@ mod tests {
     #[test]
     #[ignore]
     fn starts_and_stops_reading() {
-        let mut s = Speaker::default();
+        let mut s = System::default();
         let how = Voice {
             name: voices().pop(),
             speed: Speed::Fast,
@@ -304,7 +357,7 @@ mod tests {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
         // SAFETY: this thread has not started COM yet.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.unwrap();
-        let mut s = Speaker::default();
+        let mut s = System::default();
         s.hush();
         s.say("", &Voice::default());
         let voice = s.voice.clone().expect("this system has a voice");

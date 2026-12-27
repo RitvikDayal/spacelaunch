@@ -56,10 +56,10 @@ const SILENCE: f32 = 0.004;
 
 /// NVIDIA's Parakeet TDT 0.6B (CC BY 4.0), made smaller by the sherpa-onnx project.
 pub struct Speech {
-    from: &'static str,
-    folder: &'static str,
+    pub from: &'static str,
+    pub folder: &'static str,
     /// Encoder, decoder, joiner and words: name, size and SHA-256.
-    files: [(&'static str, u64, &'static str); 4],
+    pub files: [(&'static str, u64, &'static str); 4],
 }
 /// v2: English only, and better at it.
 pub static ENGLISH: Speech = Speech {
@@ -209,6 +209,12 @@ impl Voice {
             level,
             deaf,
         }
+    }
+
+    /// What the model on this computer hears in a recording.
+    #[cfg(test)]
+    pub fn text_of(local: &Speech, samples: &[f32], rate: usize) -> Result<String, String> {
+        read(local, &mut None, samples, rate)
     }
 
     pub fn start_take(&self, take: u64) {
@@ -534,7 +540,7 @@ impl Input<'_> {
     }
 }
 
-fn model_dir(speech: &Speech) -> Result<PathBuf, String> {
+pub fn model_dir(speech: &Speech) -> Result<PathBuf, String> {
     let base = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
     } else {
@@ -549,7 +555,7 @@ fn model_dir(speech: &Speech) -> Result<PathBuf, String> {
 }
 
 /// Files get their name only once their content is checked, so the size is enough here.
-fn have_model(speech: &Speech) -> Result<bool, String> {
+pub fn have_model(speech: &Speech) -> Result<bool, String> {
     let dir = model_dir(speech)?;
     let whole = |(name, size, _): &(&str, u64, &str)| dir.join(name).metadata().is_ok_and(|m| m.len() == *size);
     Ok(speech.files.iter().all(whole))
@@ -582,6 +588,7 @@ pub fn prepare(speech: &'static Speech) -> Arc<AtomicU32> {
 fn fetch_model(speech: &Speech, say: &impl Fn(Heard)) -> Result<(), String> {
     let dir = model_dir(speech)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    drop_parts(&dir, Duration::from_secs(3600));
     let total: u64 = speech.files.iter().map(|f| f.1).sum();
     let mut got = 0;
     for (name, size, hash) in speech.files {
@@ -600,6 +607,26 @@ fn fetch_model(speech: &Speech, say: &impl Fn(Heard)) -> Result<(), String> {
     Ok(())
 }
 
+/// A file that is not whole yet. Whatever ends the download, it does not stay.
+struct Part(PathBuf);
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Delete what stopped downloads left, when nothing was added to it for so long.
+pub fn drop_parts(dir: &Path, age: Duration) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).map(|t| t.elapsed());
+        let is_old = old.is_ok_and(|t| t.unwrap_or_default() >= age);
+        if is_old && e.path().extension().is_some_and(|x| x == "part") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 fn fetch(dir: &Path, from: &str, name: &str, size: u64, hash: &str, mut more: impl FnMut(u64)) -> Result<(), String> {
     let mut from = ureq::get(format!("{from}{name}"))
         .config()
@@ -613,8 +640,11 @@ fn fetch(dir: &Path, from: &str, name: &str, size: u64, hash: &str, mut more: im
         .into_body()
         .into_reader()
         .take(size + 1);
-    let part = dir.join(format!("{name}.part"));
-    let mut to = std::fs::File::create(&part).map_err(|e| e.to_string())?;
+    // One of its own: two that wrote the same file would mix up their parts.
+    static NUMBER: AtomicU32 = AtomicU32::new(0);
+    let number = NUMBER.fetch_add(1, Relaxed);
+    let part = Part(dir.join(format!("{name}.{}-{number}.part", std::process::id())));
+    let mut to = std::fs::File::create(&part.0).map_err(|e| e.to_string())?;
     let (mut sum, mut buf) = (Sha256::new(), vec![0; 1 << 16]);
     loop {
         let n = from.read(&mut buf).map_err(|e| e.to_string())?;
@@ -630,7 +660,7 @@ fn fetch(dir: &Path, from: &str, name: &str, size: u64, hash: &str, mut more: im
     if sum != hash {
         return Err(format!("{name} is not the expected file"));
     }
-    std::fs::rename(&part, dir.join(name)).map_err(|e| e.to_string())
+    std::fs::rename(&part.0, dir.join(name)).map_err(|e| e.to_string())
 }
 
 fn read(
