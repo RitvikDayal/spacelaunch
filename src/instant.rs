@@ -81,7 +81,7 @@ static BUTTONS: LazyLock<[(Regex, &[&str]); 4]> = LazyLock::new(|| {
         (re("^(?:open )?(?:a )?new tab$"), &["New Tab", "Open a new tab"]),
     ]
 });
-static SEARCH: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:search(?: for)?|look (?:for|up)|find)\b"));
+pub static SEARCH: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:search(?: for)?|look (?:for|up)|find)\b"));
 /// "find out who", "search again": not words to search for.
 static NOT_WORDS: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:at|out|again|me|who|what|where|when|why|how|whether)\b"));
 /// "search for a title": what comes before the last words stays the same.
@@ -92,7 +92,7 @@ static BLANK: LazyLock<Regex> = LazyLock::new(|| re("<[^<>]+>"));
 static MORE_THAN_A_NAME: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
         r"[,;:?\n]|\b(?:and|then|but|or|after|before|until|it|this|that|these|those|ones?|same|my|our|his|her|their|",
-        r"first|second|third|last|next|previous|others?|another|something|anything|on|in|using|with|from|if|not)\b"
+        r"first|second|third|last|next|previous|others?|another|something|anything|everything|nothing|everyone|everybody|all|both|none|him|them|on|in|using|with|from|if|not)\b"
     ))
 });
 
@@ -350,12 +350,17 @@ pub fn lines_for(said: &str, heading: &str, steps: &str) -> Option<Vec<String>> 
     if lower.len() != said.len() {
         return None;
     }
-    let (start, end) = heading
-        .split(" / ")
-        .filter_map(around)
-        // After "text ... to Sam" there is more than one way to read a request.
-        .filter(|(start, end)| end.is_empty() || start.starts_with("search for "))
-        .find(|(start, end)| lower.starts_with(start) && lower[start.len()..].ends_with(end))?;
+    let (start, end) = heading.split(" / ").filter_map(around).find(|(start, end)| {
+        let words = lower
+            .strip_prefix(start.as_str())
+            .and_then(|l| l.strip_suffix(end.as_str()));
+        // Around more than one word, "text ... to Sam" can be read in more than one way,
+        // but not "sort by ..., highest first".
+        let is_clear = |w: &str| {
+            end.is_empty() || start.starts_with("search for ") || end.starts_with(',') || !w.trim().contains(' ')
+        };
+        words.is_some_and(is_clear)
+    })?;
     let words = said.get(start.len()..said.len().checked_sub(end.len())?)?.trim();
     if !is_only_words(words) {
         return None;
@@ -768,6 +773,11 @@ mod tests {
             typed("Thanks, please open it.")
         );
         assert_eq!(plan("dictate", ""), None);
+        let remove = |s: &str| lines_for(s, "delete <name> from the list", "press \"<name>\"\npress \"Delete\"");
+        assert!(remove("delete Milk from the list").is_some());
+        for more in ["everything", "all", "them", "Milk Bread"] {
+            assert_eq!(remove(&format!("delete {more} from the list")), None, "{more}");
+        }
         assert!(!is_clear("Dictate. Scroll down."));
         let same = format!("{LEARNED}{LEARNED}");
         assert!(plan("search for Panchayat", &same).is_some(), "both say the same");
