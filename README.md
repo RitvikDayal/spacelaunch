@@ -2,7 +2,7 @@
 
 **Your AI sees one app. Not your screen.**
 
-A free, open source [alternative to OpenAI Skydive for Windows](https://ritvikdayal.github.io/spacelaunch/skydive-alternative/).
+A free, open source [alternative to OpenAI Skydive for Windows and Mac](https://ritvikdayal.github.io/spacelaunch/skydive-alternative/). It can also run with [a local AI model](https://ritvikdayal.github.io/spacelaunch/local-skydive/).
 
 Computer use for Windows, macOS and Linux, by voice or from the AI app you already have. You approve each app, and SpaceLaunch asks again before anything risky. One Rust program: no background service, no account, no telemetry.
 
