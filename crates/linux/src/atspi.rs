@@ -450,7 +450,7 @@ pub mod tests {
             let names = ["showContextMenu", verb];
             let untranslated = |i: i32| names.get(i as usize).map(|n| n.to_string());
             assert_eq!(
-                press_action_index(2, &localized, untranslated, &PRESS_ACTIONS),
+                press_action_index(2, &localized, untranslated, &CONTROL_PRESS_ACTIONS),
                 Some(1),
                 "{verb}"
             );
@@ -458,7 +458,10 @@ pub mod tests {
         // GTK's toggle still comes first on an element that lists both.
         let names = ["check", "toggle"];
         let untranslated = |i: i32| names.get(i as usize).map(|n| n.to_string());
-        assert_eq!(press_action_index(2, &localized, untranslated, &PRESS_ACTIONS), Some(1));
+        assert_eq!(
+            press_action_index(2, &localized, untranslated, &CONTROL_PRESS_ACTIONS),
+            Some(1)
+        );
     }
 
     #[test]
@@ -509,9 +512,9 @@ pub mod tests {
     fn a_control_keeps_every_ordinary_press_action() {
         // The control list repeats PRESS_ACTIONS: an action added there
         // must be added here too, or controls stop being pressed by it.
-        let (ordinary, last) = CONTROL_PRESS_ACTIONS.split_at(CONTROL_PRESS_ACTIONS.len() - 1);
+        let (ordinary, last) = CONTROL_PRESS_ACTIONS.split_at(PRESS_ACTIONS.len());
         assert_eq!(ordinary, PRESS_ACTIONS);
-        assert_eq!(last, ["dodefault"]);
+        assert_eq!(last, ["dodefault", "check", "uncheck"]);
     }
 
     #[test]
