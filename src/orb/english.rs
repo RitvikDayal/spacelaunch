@@ -56,13 +56,10 @@ const SIGNS: &[(&str, &str)] = &[
     ("≤", " at most "),
     ("≥", " at least "),
     ("→", " to "),
-    ("<", " less than "),
-    (">", " more than "),
     ("±", " plus or minus "),
     ("×", " times "),
     ("÷", " divided by "),
     ("≈", " about "),
-    ("~", " about "),
     ("½", " one half "),
     ("¼", " one quarter "),
     ("¾", " three quarters "),
@@ -152,7 +149,7 @@ const SPELLINGS: &[(&str, &str)] = &[
 /// Whether all of it is in letters, digits and signs this can read. Another
 /// language needs another voice, and so does a sign that would be left out.
 pub fn can_read(text: &str) -> bool {
-    let is_listed = |c: char| SIGNS.iter().any(|(s, _)| s.starts_with(c));
+    let is_listed = |c: char| "<>~".contains(c) || SIGNS.iter().any(|(s, _)| s.starts_with(c));
     text.chars().all(|c| match c {
         _ if is_listed(c) => true,
         // Mathematics.
@@ -160,6 +157,31 @@ pub fn can_read(text: &str) -> bool {
         c if c.is_numeric() => c.is_ascii_digit(),
         c => !c.is_alphabetic() || plain(c).is_some(),
     })
+}
+
+/// "<", ">" and "~" as words before a number only. They are more often a tag, a
+/// folder, or "Settings > Voice", which gets a pause.
+fn before_sums(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (i, c) in text.char_indices() {
+        let rest = text[i + c.len_utf8()..]
+            .trim_start()
+            .trim_start_matches(['-', '$', '€', '£', '₹', '.']);
+        let is_sum = rest.starts_with(|c: char| c.is_ascii_digit());
+        out += match c {
+            '<' if is_sum => " less than ",
+            '>' if is_sum => " more than ",
+            '~' if is_sum => " about ",
+            '>' if out.ends_with(' ') && text[i + 1..].starts_with(' ') => ", ",
+            '<' | '>' | '~' => " ",
+            _ => {
+                out.push(c);
+                continue;
+            }
+        };
+    }
+    // The pause belongs to the word before it.
+    out.replace(" , ", ", ")
 }
 
 /// The letter without its accent.
@@ -206,6 +228,7 @@ impl English {
         for (sign, words) in SIGNS {
             text = text.replace(sign, words);
         }
+        text = before_sums(&text);
         let (mut all, mut now) = (Vec::new(), Vec::<String>::new());
         for chunk in text.split_whitespace() {
             let start = chunk.trim_start_matches(|c: char| !c.is_alphanumeric() && !"$€£₹-+.".contains(c));
@@ -216,6 +239,8 @@ impl English {
                 "+" => "plus".into(),
                 "=" => "equals".into(),
                 "/" => "slash".into(),
+                "%" | "%." | "%," => "percent".into(),
+                "€" | "€." | "€," => "euros".into(),
                 _ if core.chars().any(char::is_alphanumeric) => expand(core),
                 _ => String::new(),
             };
@@ -223,6 +248,10 @@ impl English {
                 for sounds in self.word(word) {
                     soften(&mut now, &sounds);
                     now.push(sounds);
+                    // A path or a long code has no place to pause.
+                    if now.iter().map(|w| w.chars().count() + 1).sum::<usize>() > TOO_LONG {
+                        all.push(std::mem::take(&mut now).join(" "));
+                    }
                 }
             }
             let is_short = SHORT.iter().any(|(s, _)| core.eq_ignore_ascii_case(s));
@@ -472,7 +501,7 @@ fn signs(text: &str) -> String {
     let c: Vec<char> = text.chars().collect();
     let is_digit = |i: usize| c.get(i).is_some_and(char::is_ascii_digit);
     let point = |i: usize| i > 0 && c[i] == '.' && is_digit(i - 1) && is_digit(i + 1);
-    let dashes = c.iter().filter(|c| "-–".contains(**c)).count();
+    let dashes = c.iter().skip(1).filter(|c| "-–".contains(**c)).count();
     // "5-10", but not a date or a phone number.
     let is_range = |i: usize| {
         let next = if c.get(i + 1).is_some_and(|c| COIN_SIGNS.contains(c)) {
@@ -480,8 +509,9 @@ fn signs(text: &str) -> String {
         } else {
             i + 1
         };
-        let is_phone = i == 3 && c.len() == 8;
-        dashes == 1 && i > 0 && (is_digit(i - 1) || c[i - 1] == '%') && is_digit(next) && !is_phone
+        // "555-1234", "Boeing 737-800"
+        let is_name = i == 3 && (c.len() == 7 || c.len() == 8);
+        dashes == 1 && i > 0 && (is_digit(i - 1) || c[i - 1] == '%') && is_digit(next) && !is_name
     };
     let is_version = (0..c.len()).filter(|i| point(*i)).count() > 1;
     let (mut out, mut i) = (String::new(), 0);
@@ -515,11 +545,12 @@ fn signs(text: &str) -> String {
         } else {
             i += 1;
             out += match c[from] {
-                '.' if point(from) || from == 0 && is_digit(i) => "point",
+                '.' if point(from) || (from == 0 || from == 1 && c[0] == '-') && is_digit(i) => "point",
                 '.' if i < c.len() => "dot",
                 '-' | '–' if is_range(from) => "to",
                 '-' if from == 0 && (is_digit(i) || c.get(i) == Some(&'.')) => "minus",
                 '@' => "at",
+                '*' if from > 0 && is_digit(from - 1) && is_digit(i) => "times",
                 '/' => "slash",
                 '\\' => "back slash",
                 '&' => "and",
@@ -635,6 +666,11 @@ mod tests {
             ("-$5", "minus five dollars"),
             ("5€", "five euros"),
             ("5-10", "five to ten"),
+            ("-5-10", "minus five to ten"),
+            ("737-800", "seven hundred thirty seven eight hundred"),
+            ("-.5", "minus point five"),
+            ("3*4", "three times four"),
+            ("°C", "degrees C"),
             ("$5-$10", "five to ten dollars"),
             ("5%-10%", "five percent to ten percent"),
             (
@@ -688,6 +724,20 @@ mod tests {
             let words = |t: &str| e.sentences(t).join(" ").split(' ').count();
             assert!(words(text) > words(&bare), "{text}");
         }
+        for (text, read) in [
+            ("a > b", "a, b"),
+            ("<b>bold</b>", "b bold /b"),
+            ("in ~/x", "in /x"),
+            ("> 5 and <$5, ~5", "more than 5 and less than $5, about 5"),
+        ] {
+            let got = before_sums(text);
+            assert_eq!(got.split_whitespace().collect::<Vec<_>>().join(" "), read);
+        }
+        let path = e.sentences(&"open/the/box/".repeat(20));
+        assert!(
+            path.len() > 3 && path.iter().all(|s| s.chars().count() < 170),
+            "{path:?}"
+        );
         let long = e.sentences(&"open the box, not b ".repeat(20));
         assert!(
             long.len() > 3 && long.iter().all(|s| s.chars().count() < 170),
