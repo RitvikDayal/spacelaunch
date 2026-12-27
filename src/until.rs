@@ -76,7 +76,7 @@ static SHOWS: LazyLock<Regex> = LazyLock::new(|| {
 /// Its beginning, while the rest is still to be said.
 static BEGINS: LazyLock<Regex> =
     LazyLock::new(|| re(r"^(?:tell me|let me know|notify me|ping me|say so) (?:when|once|as soon as)\b"));
-static UP: LazyLock<Regex> = LazyLock::new(|| re(r"^up\b"));
+static UP: LazyLock<Regex> = LazyLock::new(|| re(r"^up(?: (?:in|on|at|here|there)\b.*)?$"));
 /// Those are other AI sessions (crew.rs).
 static SESSION: LazyLock<Regex> = LazyLock::new(|| re(r"\bsessions?\b"));
 static FORGET: LazyLock<Regex> =
@@ -169,18 +169,20 @@ fn working(now: &[Sign], before: &[Sign], last: bool) -> Option<Pick> {
     };
     let rank = |s: &&Sign| match s.kind {
         _ if !s.works() => None,
-        _ if moves(s) => Some(0),
+        Kind::Bar(_) if moves(s) => Some(0),
         Kind::Bar(None) => Some(1),
         Kind::Button if !s.name.trim().to_lowercase().starts_with("cancel") => Some(1),
-        Kind::Button => Some(2),
+        // It can also be new words in an answer that is being written.
+        Kind::Text if moves(s) => Some(2),
+        Kind::Button => Some(3),
         // It may only be slow.
-        Kind::Bar(_) => Some(3),
+        Kind::Bar(_) => Some(4),
         Kind::Text => None,
     };
     let best = now.iter().filter_map(|s| Some((rank(&s)?, s))).min_by_key(|(r, _)| *r);
     // One look cannot tell what stands still.
     let is_clear = !before.is_empty() || !now.iter().any(|s| s.works() && part(s).is_some());
-    let (_, sign) = best.filter(|(r, _)| *r < 2 && is_clear || last)?;
+    let (_, sign) = best.filter(|(r, _)| *r < 3 && is_clear || last)?;
     let is_still = |s: &&Sign| part(s).is_some() && before.contains(s);
     Some(Pick {
         sign: sign.clone(),
@@ -287,13 +289,18 @@ fn find(
         Wait::Shows(words) => (None, format!("I tell you when {app} shows \u{201c}{words}\u{201d}.")),
         Wait::Done { named } => {
             let mut pick = working(&first.signs, &[], false);
+            let mut before = first.signs.clone();
             for n in 1..TRIES {
                 if pick.is_some() || !waits(id) {
                     break;
                 }
                 std::thread::sleep(PAUSE);
                 let now = look()?.ok_or_else(closed)?;
-                pick = working(&now.signs, &first.signs, n + 1 == TRIES);
+                pick = working(&now.signs, &before, n + 1 == TRIES);
+                // A browser can show its page only once somebody asked for it.
+                if before.is_empty() {
+                    before = now.signs;
+                }
             }
             let Some(pick) = pick else {
                 if *named {
@@ -439,6 +446,7 @@ mod tests {
             heard("tell me when it says that the build is done"),
             shows("the build is done")
         );
+        assert_eq!(heard("tell me when it says up to date"), shows("up to date"));
         assert_eq!(
             heard("Tell me when it says, Build succeeded."),
             shows("Build succeeded")
@@ -480,6 +488,14 @@ mod tests {
         assert_eq!(pick(&all, &[], false), None, "the bar may move");
         assert_eq!(pick(&all, &all, false), Some(button("Stop generating")));
         assert_eq!(pick(&all[..2], &[], false), None, "it looks again first");
+        let table = [sign(Kind::Text, "10%"), button("Stop generating")];
+        let grown = [
+            sign(Kind::Text, "10%"),
+            sign(Kind::Text, "25%"),
+            button("Stop generating"),
+        ];
+        assert_eq!(pick(&grown, &table, false), Some(button("Stop generating")));
+        assert_eq!(pick(&grown[1..2], &table[..1], false), Some(sign(Kind::Text, "25%")));
         assert_eq!(pick(&all[..2], &all[..2], true), Some(button("Cancel")));
         assert_eq!(
             pick(&all[1..2], &all[1..2], true),
