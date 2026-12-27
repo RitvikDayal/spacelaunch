@@ -41,6 +41,8 @@ pub enum Order {
     After(String, Box<Order>),
     /// Once so many minutes are over.
     In(u64, Box<Order>),
+    /// Go on with a session that its usage limit stopped, once that is over. None: "it".
+    Resume(Option<String>),
     /// Drop all that waits for a session or a time.
     Forget,
 }
@@ -111,6 +113,7 @@ const SOON: u64 = 10;
 const LONG_WORK: Duration = Duration::from_secs(60);
 const LISTED: usize = 12;
 
+const GO_ON: &str = "Go on with your task where the usage limit stopped you. If it is finished, say so.";
 const STOPPED: &str = "Stopped.";
 pub const OFF: &str = "Sessions are off. Name the folders they may work in on the page Sessions of the settings.";
 
@@ -166,6 +169,13 @@ static IN: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 static IT: LazyLock<Regex> = LazyLock::new(|| re(r"^(tell|read(?: me)?|open|stop) it\b"));
+static RESUME: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"^(?:continue|resume|(?:go|carry) on)(?: with)?(?: (?:it|(?:the |my )?(\S.*?)(?: session)?))?",
+        r",? (?:when|once|after|as soon as) (?:(?:the|its|my) )?(?:(?:usage|session|weekly|claude) )*limit ",
+        r"(?:is (?:back|over|reset|gone|lifted)|resets|has reset|comes back)$"
+    ))
+});
 static FORGET: LazyLock<Regex> =
     LazyLock::new(|| re(r"^(?:forget|cancel|drop) what(?: waits|(?:'s| is|\u{2019}s) waiting)$"));
 static STOP: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:stop|end|cancel|quit)(?: the| my)? (.+?) session$"));
@@ -186,6 +196,9 @@ pub fn heard(said: &str, settings: &Config) -> Option<Order> {
     }
     if FORGET.is_match(said) {
         return Some(Order::Forget);
+    }
+    if let Some(c) = RESUME.captures(said) {
+        return Some(Order::Resume(c.get(1).map(|n| n.as_str().into())));
     }
     if let Some(c) = IN.captures(said) {
         let order = heard(c.get(2)?.as_str(), settings)?;
@@ -434,7 +447,9 @@ fn do_later(workers: &[Worker], all: bool) -> Vec<String> {
             if stand.is_some_and(Stand::goes_on) || stand.is_none() && !all && w.kept != Kept::Ours {
                 later.push((w, order, deed));
             } else {
-                due.push((w, order, deed, matches!(stand, Some(Stand::Done | Stand::Idle))));
+                // One that its limit cut off can look as if it were done.
+                let well = matches!(stand, Some(Stand::Done | Stand::Idle)) && limit(&w).is_none();
+                due.push((w, order, deed, well));
             }
         }
     }
@@ -659,6 +674,19 @@ pub fn look_up(order: &Order, settings: &Config, by_ai: bool) -> Result<Option<D
             None => None,
         },
         Order::Forget => Some(Deed::Forget),
+        Order::Resume(which) => match which {
+            Some(name) => one(name, false)?.map(|w| resume(w, SystemTime::now())).transpose()?,
+            None => {
+                let stopped = workers
+                    .iter()
+                    .filter(|w| w.kept == Kept::Claude && !w.stand.goes_on() && limit(w).is_some());
+                match stopped.collect::<Vec<_>>()[..] {
+                    [] => return Err("No session in the background was stopped by its limit.".into()),
+                    [w] => Some(resume(w.clone(), SystemTime::now())?),
+                    [a, b, ..] => return Err(format!("Which one: {}, {}?", a.name, b.name)),
+                }
+            }
+        },
         Order::Tell { which, words: said } => match one(which, false)? {
             Some(w) => Some(Deed::Tell(w, words(said)?)),
             None => None,
@@ -666,6 +694,25 @@ pub fn look_up(order: &Order, settings: &Config, by_ai: bool) -> Result<Option<D
         Order::Read(which) => one(which, true)?.map(|w| Deed::Say(last_words(&w))),
         Order::Open(which) => one(which, false)?.map(Deed::Open),
         Order::Stop(which) => one(which, false)?.map(Deed::Stop),
+    })
+}
+
+/// Go on with it once its limit is over, or now when it is by then.
+fn resume(w: Worker, now: SystemTime) -> Result<Deed, String> {
+    let Some((until, said)) = limit(&w) else {
+        return Err(format!("{} was not stopped by its limit.", w.name));
+    };
+    let until = until.ok_or_else(|| format!("{} does not say when it can go on: {said}", w.name))?;
+    let left = (UNIX_EPOCH + Duration::from_secs(until)).duration_since(now);
+    let order = Order::Tell {
+        which: w.session_or_id(),
+        words: GO_ON.into(),
+    };
+    let deed = Deed::Tell(w, GO_ON.into());
+    Ok(match left {
+        // A minute more, as clocks differ.
+        Ok(left) => Deed::In(left.as_secs().div_ceil(60) + 1, order, Box::new(deed)),
+        Err(_) => deed,
     })
 }
 
@@ -998,6 +1045,30 @@ fn claude_home() -> Option<PathBuf> {
 
 /// The last answer in the talk that Claude Code saved.
 fn claude_said(session: &str) -> Option<String> {
+    last_answer(&claude_talk(session)?)
+}
+
+/// The usage limit that stopped this session: until when, if it is known, and in Claude Code's words.
+fn limit(w: &Worker) -> Option<(Option<u64>, String)> {
+    match w.kept {
+        Kept::Ours => None,
+        _ => last_limit(&claude_talk(&w.session)?),
+    }
+}
+
+/// The limit, when the talk ends with it.
+fn last_limit(talk: &str) -> Option<(Option<u64>, String)> {
+    let v = talk.lines().rev().find_map(|l| {
+        let v: Value = serde_json::from_str(l).ok()?;
+        (matches!(v["type"].as_str(), Some("assistant" | "user")) && v["isSidechain"] != true).then_some(v)
+    })?;
+    let said = v["message"]["content"][0]["text"].as_str()?;
+    (v["isApiErrorMessage"] == true && v["error"] == "rate_limit")
+        .then(|| (v["quotaLimits"]["resetsAt"].as_u64(), cut(said, 160)))
+}
+
+/// The end of the talk that Claude Code saved.
+fn claude_talk(session: &str) -> Option<String> {
     // It becomes part of a path.
     if session.is_empty() || !session.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
         return None;
@@ -1012,7 +1083,7 @@ fn claude_said(session: &str) -> Option<String> {
     f.seek(SeekFrom::Start(from)).ok()?;
     let mut end = Vec::new();
     f.read_to_end(&mut end).ok()?;
-    last_answer(&String::from_utf8_lossy(&end))
+    Some(String::from_utf8_lossy(&end).into_owned())
 }
 
 fn last_answer(talk: &str) -> Option<String> {
@@ -1516,6 +1587,15 @@ impl Watch {
             let worked = before.filter(|(s, _)| *s == Stand::Working).map(|(_, t)| t.elapsed());
             let word = match (w.stand, worked) {
                 _ if !self.looked || before.is_some_and(|(s, _)| s == w.stand) => continue,
+                (Stand::Done | Stand::Failed | Stand::Idle, Some(_)) if let Some((until, said)) = limit(w) => {
+                    match until.filter(|_| w.kept == Kept::Claude) {
+                        Some(_) => format!(
+                            "stopped: {said}. To let it go on, say: continue the {} session when the limit is back",
+                            w.name
+                        ),
+                        None => format!("stopped: {said}"),
+                    }
+                }
                 (Stand::NeedsYou, _) if w.note.is_empty() => "needs you".into(),
                 (Stand::NeedsYou, _) => format!("needs you: {}", w.note),
                 (Stand::Failed, _) => format!("failed: {}", cut(&w.note, 160)),
@@ -1763,6 +1843,36 @@ mod tests {
             assert!(begun.elapsed() < Duration::from_secs(300), "too slow");
             !news.to_lowercase().contains("bravo")
         });
+    }
+
+    /// Lines as Claude Code 2.1.351 writes them, without what does not matter here.
+    #[test]
+    fn a_session_goes_on_once_its_limit_is_over() {
+        let stop = r#"{"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","quotaLimits":{"status":"rejected","resetsAt":1798160400},"message":{"content":[{"type":"text","text":"You've hit your 5-hour limit"}]}}"#;
+        let user = r#"{"type":"user","message":{"content":"go on"}}"#;
+        let other = r#"{"type":"queue-operation"}"#;
+        let is = Some((Some(1798160400), "You've hit your 5-hour limit".to_string()));
+        assert_eq!(last_limit(&format!("{user}\n{stop}\n{other}")), is);
+        assert_eq!(last_limit(&format!("{stop}\n{user}")), None, "it went on");
+        assert_eq!(last_limit(&stop.replace("rate_limit", "authentication_failed")), None);
+
+        let (_, settings) = projects("resume");
+        for (said, which) in [
+            ("continue the web session when the limit is back", Some("web")),
+            (
+                "Resume money manager once my usage limit resets.",
+                Some("money manager"),
+            ),
+            ("go on with it when the limit is over", None),
+            ("carry on after the limit resets", None),
+        ] {
+            assert_eq!(
+                heard(said, &settings),
+                Some(Order::Resume(which.map(String::from))),
+                "{said}"
+            );
+        }
+        assert_eq!(heard("continue the web session", &settings), None);
     }
 
     #[test]
