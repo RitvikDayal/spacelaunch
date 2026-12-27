@@ -2,7 +2,9 @@
 
 What changed for users, newest first. A pull request that users notice adds a line under "Unreleased".
 
-## Unreleased
+## 0.8.0 (2026-12-27)
+
+Choose the voice that reads answers aloud.
 
 **New**
 - Choose the voice that reads answers aloud, and how fast it speaks, on the Voice page of the settings. A button plays a sample. Windows and macOS.
