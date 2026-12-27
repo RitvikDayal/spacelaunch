@@ -60,7 +60,8 @@ impl Speaker {
         use std::io::Write;
         use std::process::{Command, Stdio};
         self.hush();
-        if self.found.0 != how.name {
+        // Not found is looked up again: a voice can still be downloading.
+        if self.found.0 != how.name || self.found.1.is_none() && how.name.is_some() {
             let name = how.name.as_ref().and_then(|part| {
                 let mut all = voices();
                 pick(&all, part).map(|i| all.swap_remove(i))
@@ -131,8 +132,9 @@ fn installed() -> Vec<(String, windows::Win32::Media::Speech::ISpObjectToken)> {
                 let mut n = 0;
                 list.GetCount(&mut n)?;
                 for i in 0..n {
-                    let voice = list.Item(i)?;
-                    let raw = voice.GetStringValue(PCWSTR::null())?;
+                    // One that is broken does not hide the others.
+                    let named = list.Item(i).and_then(|v| Ok((v.GetStringValue(PCWSTR::null())?, v)));
+                    let Ok((raw, voice)) = named else { continue };
                     let name = raw.to_string().unwrap_or_default();
                     CoTaskMemFree(Some(raw.0.cast()));
                     // The older kind has most of them once more, as "... Desktop".
@@ -197,7 +199,12 @@ impl Speaker {
         let how = (SPF_ASYNC.0 | SPF_IS_NOT_XML.0 | SPF_PURGEBEFORESPEAK.0) as u32;
         if let Some(v) = &self.voice {
             // SAFETY: the text ends in a zero and is copied before the call returns.
-            let _ = unsafe { v.Speak(&windows::core::HSTRING::from(text), how, None) };
+            unsafe {
+                let text = windows::core::HSTRING::from(text);
+                if v.Speak(&text, how, None).is_err() && v.SetVoice(None).is_ok() {
+                    let _ = v.Speak(&text, how, None);
+                }
+            }
         }
     }
 }
@@ -278,7 +285,10 @@ mod tests {
             speed: Speed::Fast,
         };
         assert!(!s.is_speaking());
-        s.say("This is a long answer, long enough to be still going on when it is looked at.");
+        s.say(
+            "This is a long answer, long enough to be still going on when it is looked at.",
+            &how,
+        );
         std::thread::sleep(std::time::Duration::from_millis(700));
         assert!(s.is_speaking());
         s.hush();

@@ -920,7 +920,13 @@ impl Window {
         if let Some(s) = line(ui, WIDE_LABEL, "Speed", |ui| choose(ui, "voice_speed", &now, &all)) {
             self.set("voice_speed", json!(s));
         }
-        if line(ui, WIDE_LABEL, "", |ui| ui.button("Play a sample")).clicked()
+        // The orb would take the sample for a request.
+        let listens = self.settings["hands_free"].as_bool().unwrap_or(false);
+        let sample = line(ui, WIDE_LABEL, "", |ui| {
+            let button = ui.add_enabled(!listens, Button::new("Play a sample"));
+            button.on_disabled_hover_text("Not while hands-free is on: the orb would hear it.")
+        });
+        if sample.clicked()
             && let Ok(voice) = config::read_voice(&self.settings)
         {
             self.speaker.say("Hello. This is how I read my answers to you.", &voice);
