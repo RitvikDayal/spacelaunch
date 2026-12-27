@@ -1,6 +1,6 @@
 # SpaceLaunch
 
-**Your AI sees one app. Not your screen.**
+**Get the most out of your computer.** Schedule, control, command and teach it, all in one place.
 
 A free, open source [alternative to OpenAI Skydive for Windows and Mac](https://ritvikdayal.github.io/spacelaunch/skydive-alternative/). It can also run with [a local AI model](https://ritvikdayal.github.io/spacelaunch/local-skydive/).
 
