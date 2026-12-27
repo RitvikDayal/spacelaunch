@@ -4,6 +4,9 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**Fixed**
+- "Remember how to do this" could save the place of a column, such as cell C2, instead of its name. Then the task failed for another column, or could work in the wrong one after the columns moved. The AI is now told to find what you named by its name.
+
 ## 0.10.1 (2026-12-28)
 
 Tasks you taught it no longer rush ahead of a search.
