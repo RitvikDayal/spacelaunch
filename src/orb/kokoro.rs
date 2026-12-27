@@ -11,7 +11,7 @@ use cpal::{FromSample, SampleFormat, SizedSample};
 use sherpa_onnx::{GenerationConfig, LinearResampler, OfflineTts, OfflineTtsConfig};
 
 use super::english::English;
-use super::voice::{Speech, model_dir};
+use super::voice::{Speech, drop_parts, model_dir};
 
 /// Kokoro 82M v1.0 (Apache 2.0), made ready by the sherpa-onnx project.
 pub static KOKORO: Speech = Speech {
@@ -62,15 +62,15 @@ pub fn number(name: &str) -> Option<i32> {
 pub fn remove() -> Result<(), String> {
     let dir = model_dir(&KOKORO)?;
     for (name, ..) in KOKORO.files {
-        for file in [dir.join(name), dir.join(format!("{name}.part"))] {
-            match std::fs::remove_file(&file) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                    return Err(format!("{}: {e}", file.display()));
-                }
-                _ => {}
+        let file = dir.join(name);
+        match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("{}: {e}", file.display()));
             }
+            _ => {}
         }
     }
+    drop_parts(&dir, Duration::ZERO);
     let _ = std::fs::remove_dir(dir);
     Ok(())
 }
@@ -110,12 +110,16 @@ impl Reader {
     pub fn say(&self, text: String, voice: i32, speed: f32) {
         let ticket = self.turn.last.fetch_add(1, Relaxed) + 1;
         self.turn.now.store(ticket, Relaxed);
-        let _ = self.orders.send(Order {
+        let order = Order {
             ticket,
             text,
             voice,
             speed,
-        });
+        };
+        // Hands-free hears nothing for as long as this speaks.
+        if self.orders.send(order).is_err() {
+            self.hush();
+        }
     }
 
     pub fn hush(&self) {
@@ -247,8 +251,8 @@ impl Output {
             std::thread::sleep(Duration::from_millis(50));
             let now = self.tape.lock().map_err(|e| e.to_string())?.len();
             if now == 0 {
-                // What the sound card still holds.
-                std::thread::sleep(Duration::from_millis(150));
+                // What the sound card or the headphones still hold.
+                std::thread::sleep(Duration::from_millis(400));
                 break;
             }
             // Headphones that were pulled out take nothing more.
@@ -313,6 +317,7 @@ mod tests {
             "I opened SpaceLaunch 0.8.0 and asked Ritvik about kubectl and PostgreSQL.",
             "The file report-final.pdf is in Downloads. I found three newer copies, but I did not delete them.",
             "I couldn't find Priya's email from John's laptop, 3 of 12 apps are closed, and the battery is at 47%.",
+            "If a != b, wait 5-10 minutes. It is −5°C at 3:00 p.m., IT costs $1,200, and ❌ the backup failed.",
             "The song Shape of You by Ed Sheeran is playing on Spotify, and WhatsApp has 2 unread messages.",
         ] {
             let sentences = english.sentences(text);

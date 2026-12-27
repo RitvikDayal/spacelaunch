@@ -41,7 +41,10 @@ impl Speaker {
     pub fn say(&mut self, answer: &str, how: &Voice) {
         self.hush();
         let voice = how.name.as_deref().and_then(kokoro::number);
-        let Some(voice) = voice.filter(|_| self.is_natural_ready(answer)) else {
+        // After a failure the system's voice reads one answer; then it is tried again.
+        let failed = self.natural.as_ref().and_then(|n| n.failed.lock().ok()?.take());
+        let ready = failed.is_none() && have_model(&kokoro::KOKORO) == Ok(true) && english::can_read(answer);
+        let Some(voice) = voice.filter(|_| ready) else {
             return self.system.say(answer, how);
         };
         let speed = match how.speed {
@@ -51,12 +54,6 @@ impl Speaker {
         };
         let reader = self.natural.get_or_insert_with(kokoro::Reader::start);
         reader.say(spoken(answer), voice, speed);
-    }
-
-    /// Not when it is not downloaded, could not read the last text, or the
-    /// answer is in another alphabet: the system's voice reads those.
-    fn is_natural_ready(&self, answer: &str) -> bool {
-        self.failure().is_none() && have_model(&kokoro::KOKORO) == Ok(true) && english::can_read(answer)
     }
 
     /// Why the natural voice could not read the last text.

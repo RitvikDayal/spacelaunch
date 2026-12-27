@@ -212,10 +212,12 @@ struct Window {
     voices: Option<Vec<String>>,
     #[cfg(any(windows, target_os = "macos"))]
     speaker: Speaker,
-    /// The natural voice that was picked but is not here yet, and how much
-    /// of it is, in percent, once its download was asked for.
+    /// The natural voice that was picked but is not here yet.
     #[cfg(any(windows, target_os = "macos"))]
-    wanted: Option<(String, Option<Arc<AtomicU32>>)>,
+    wanted: Option<String>,
+    /// How much of it is here, in percent, once its download was asked for.
+    #[cfg(any(windows, target_os = "macos"))]
+    getting: Option<Arc<AtomicU32>>,
     tx: Sender<Models>,
     rx: Receiver<Models>,
 }
@@ -416,6 +418,8 @@ impl Window {
             speaker: Speaker::default(),
             #[cfg(any(windows, target_os = "macos"))]
             wanted: None,
+            #[cfg(any(windows, target_os = "macos"))]
+            getting: None,
             settings,
             tx,
             rx,
@@ -924,7 +928,7 @@ impl Window {
         let voice = self.settings["voice"].as_str().unwrap_or_default();
         let now = speaker::pick(&voices, voice).filter(|_| !voice.is_empty());
         let now = now.map_or(voice, |i| &voices[i]).to_string();
-        let now = self.wanted.as_ref().map_or(now, |(name, _)| name.clone());
+        let now = self.wanted.clone().unwrap_or(now);
         let has_natural = voice::have_model(&KOKORO) == Ok(true);
         let natural = kokoro::VOICES.map(|(name, _)| (name, format!("{name}, natural")));
         let mut all = vec![("", "The system's default")];
@@ -932,11 +936,9 @@ impl Window {
         all.extend(voices.iter().map(|v| (v.as_str(), v.as_str())));
         if let Some(v) = line(ui, WIDE_LABEL, "Voice", |ui| choose(ui, "voice", &now, &all)) {
             let needs_files = kokoro::number(v).is_some() && !has_natural;
-            // A download that runs goes on, for the voice picked last.
-            let runs = self.wanted.take().and_then(|(_, got)| got);
-            if needs_files {
-                self.wanted = Some((v.into(), runs));
-            } else {
+            // A download that runs goes on.
+            self.wanted = needs_files.then(|| v.into());
+            if !needs_files {
                 self.set("voice", if v.is_empty() { Value::Null } else { json!(v) });
             }
         }
@@ -944,8 +946,8 @@ impl Window {
             return self.offer(ui);
         }
         let all = [("slow", "Slow"), ("normal", "Normal"), ("fast", "Fast")];
-        let now = self.settings["voice_speed"].as_str().unwrap_or("normal").to_string();
-        if let Some(s) = line(ui, WIDE_LABEL, "Speed", |ui| choose(ui, "voice_speed", &now, &all)) {
+        let speed = self.settings["voice_speed"].as_str().unwrap_or("normal").to_string();
+        if let Some(s) = line(ui, WIDE_LABEL, "Speed", |ui| choose(ui, "voice_speed", &speed, &all)) {
             self.set("voice_speed", json!(s));
         }
         // The orb would take the sample for a request.
@@ -966,6 +968,7 @@ impl Window {
             let text = format!("Delete the natural voices ({} MB)", KOKORO.megabytes());
             if line(ui, WIDE_LABEL, "", |ui| ui.button(text)).clicked() {
                 self.speaker.drop_natural();
+                self.getting = None;
                 if kokoro::number(&now).is_some() {
                     self.set("voice", Value::Null);
                 }
@@ -980,7 +983,7 @@ impl Window {
     /// What the natural voice is good and bad at, before anything is downloaded.
     #[cfg(any(windows, target_os = "macos"))]
     fn offer(&mut self, ui: &mut Ui) {
-        let Some((name, got)) = self.wanted.clone() else { return };
+        let Some(name) = self.wanted.clone() else { return };
         let size = KOKORO.megabytes();
         let good = [
             "It sounds much more like a person than the system's voices.",
@@ -1007,14 +1010,14 @@ impl Window {
                 );
             });
         });
-        let at = got.as_ref().map(|g| g.load(Relaxed));
+        let at = self.getting.as_ref().map(|g| g.load(Relaxed));
         line(ui, WIDE_LABEL, "", |ui| match at {
             Some(n @ ..100) => {
                 ui.label(format!("Downloading, {n}% of {size} MB. Closing this window stops it."));
                 ui.ctx().request_repaint_after(Duration::from_millis(300));
             }
             Some(100) => {
-                self.wanted = None;
+                (self.wanted, self.getting) = (None, None);
                 self.set("voice", json!(name));
             }
             failed => {
@@ -1022,7 +1025,7 @@ impl Window {
                     ui.label(RichText::new("The download failed.").color(WARN));
                 }
                 if ui.button(format!("Download {size} MB")).clicked() {
-                    self.wanted = Some((name, Some(voice::prepare(&KOKORO))));
+                    self.getting = Some(voice::prepare(&KOKORO));
                 }
                 if ui.button("No, thanks").clicked() {
                     self.wanted = None;

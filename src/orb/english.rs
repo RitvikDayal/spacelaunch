@@ -41,7 +41,45 @@ const SHORT: &[(&str, &str)] = &[
     ("mrs", "misses"),
     ("dr", "doctor"),
     ("approx", "about"),
+    ("a.m", "A M"),
+    ("p.m", "P M"),
 ];
+/// Signs that change what is said, the longest first.
+const SIGNS: &[(&str, &str)] = &[
+    ("!=", " not equal to "),
+    ("==", " equals "),
+    ("<=", " at most "),
+    (">=", " at least "),
+    ("->", " to "),
+    ("=>", " to "),
+    ("≠", " not equal to "),
+    ("≤", " at most "),
+    ("≥", " at least "),
+    ("→", " to "),
+    ("<", " less than "),
+    (">", " more than "),
+    ("±", " plus or minus "),
+    ("×", " times "),
+    ("÷", " divided by "),
+    ("≈", " about "),
+    ("~", " about "),
+    ("½", " one half "),
+    ("¼", " one quarter "),
+    ("¾", " three quarters "),
+    ("²", " squared "),
+    ("³", " cubed "),
+    ("✗", " no, "),
+    ("✘", " no, "),
+    ("❌", " no, "),
+    ("✓", " yes, "),
+    ("✔", " yes, "),
+    ("✅", " yes, "),
+    ("−", "-"),
+    ("‑", "-"),
+];
+/// A sentence longer than this many sounds is read in pieces, so it starts soon.
+const LONG: usize = 90;
+const TOO_LONG: usize = 150;
 /// How the letters of a name nobody listed usually sound, the longest first.
 const SPELLINGS: &[(&str, &str)] = &[
     ("tion", "ʃən"),
@@ -111,9 +149,17 @@ const SPELLINGS: &[(&str, &str)] = &[
     ("x", "ks"),
 ];
 
-/// Whether all of it is in letters this can read; another language needs another voice.
+/// Whether all of it is in letters, digits and signs this can read. Another
+/// language needs another voice, and so does a sign that would be left out.
 pub fn can_read(text: &str) -> bool {
-    text.chars().all(|c| !c.is_alphabetic() || plain(c).is_some())
+    let is_listed = |c: char| SIGNS.iter().any(|(s, _)| s.starts_with(c));
+    text.chars().all(|c| match c {
+        _ if is_listed(c) => true,
+        // Mathematics.
+        '\u{2200}'..='\u{22ff}' => false,
+        c if c.is_numeric() => c.is_ascii_digit(),
+        c => !c.is_alphabetic() || plain(c).is_some(),
+    })
 }
 
 /// The letter without its accent.
@@ -156,11 +202,14 @@ impl English {
     /// The sounds of each sentence.
     pub fn sentences(&self, text: &str) -> Vec<String> {
         let clean = |c| if c == '’' { '\'' } else { plain(c).unwrap_or(c) };
-        let text: String = text.chars().map(clean).collect();
+        let mut text: String = text.chars().map(clean).collect();
+        for (sign, words) in SIGNS {
+            text = text.replace(sign, words);
+        }
         let (mut all, mut now) = (Vec::new(), Vec::<String>::new());
         for chunk in text.split_whitespace() {
             let start = chunk.trim_start_matches(|c: char| !c.is_alphanumeric() && !"$€£₹-+.".contains(c));
-            let core = start.trim_end_matches(|c: char| !c.is_alphanumeric() && !"%°+".contains(c));
+            let core = start.trim_end_matches(|c: char| !c.is_alphanumeric() && !"%°+$€£₹".contains(c));
             let end = &start[core.len()..];
             let words = match chunk {
                 "&" => "and".into(),
@@ -185,7 +234,10 @@ impl English {
             {
                 last.push(c);
             }
-            if !is_short && end.contains(['.', '!', '?', '…']) {
+            let length: usize = now.iter().map(|w| w.chars().count() + 1).sum();
+            let pauses = now.last().is_some_and(|w| w.ends_with([',', ';', ':']));
+            let is_long = length > TOO_LONG || length > LONG && pauses;
+            if is_long || !is_short && end.contains(['.', '!', '?', '…']) {
                 all.push(std::mem::take(&mut now).join(" "));
             }
         }
@@ -206,7 +258,7 @@ impl English {
             _ => {}
         }
         let is_capitals = word.chars().all(|c| c.is_ascii_uppercase());
-        if is_capitals && (word.len() == 1 && word != "I" || word == "US") {
+        if is_capitals && (word.len() == 1 && word != "I" || ["US", "IT"].contains(&word)) {
             return self.letters(&low);
         }
         if let Some(sounds) = self.known(&low) {
@@ -365,6 +417,9 @@ fn expand(text: &str) -> String {
     if text == "A" {
         return "a".into();
     }
+    if let Some(sum) = text.strip_prefix('-').filter(|t| t.starts_with(COIN_SIGNS)) {
+        return format!("minus {}", expand(sum));
+    }
     time(text).or_else(|| money(text)).unwrap_or_else(|| signs(text))
 }
 
@@ -385,9 +440,19 @@ fn time(text: &str) -> Option<String> {
     Some(format!("{} {minutes} {tail}", whole(h)))
 }
 
+const COIN_SIGNS: [char; 4] = ['$', '€', '£', '₹'];
+const COINS: [(char, &str); 4] = [('$', "dollar"), ('€', "euro"), ('£', "pound"), ('₹', "rupee")];
+
+/// Also with the sign after the sum.
 fn money(text: &str) -> Option<String> {
-    let coins = [('$', "dollar"), ('€', "euro"), ('£', "pound"), ('₹', "rupee")];
-    let (coin, name) = coins.iter().find(|(c, _)| text.starts_with(*c))?;
+    if let Some(sum) = text
+        .strip_suffix(COIN_SIGNS)
+        .filter(|s| s.starts_with(|c: char| c.is_ascii_digit()))
+    {
+        let sign = text.chars().next_back()?;
+        return money(&format!("{sign}{sum}"));
+    }
+    let (coin, name) = COINS.iter().find(|(c, _)| text.starts_with(*c))?;
     let sum = &text[coin.len_utf8()..];
     let (big, small) = sum.split_once('.').unwrap_or((sum, ""));
     let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit() || b == b',');
@@ -407,6 +472,17 @@ fn signs(text: &str) -> String {
     let c: Vec<char> = text.chars().collect();
     let is_digit = |i: usize| c.get(i).is_some_and(char::is_ascii_digit);
     let point = |i: usize| i > 0 && c[i] == '.' && is_digit(i - 1) && is_digit(i + 1);
+    let dashes = c.iter().filter(|c| "-–".contains(**c)).count();
+    // "5-10", but not a date or a phone number.
+    let is_range = |i: usize| {
+        let next = if c.get(i + 1).is_some_and(|c| COIN_SIGNS.contains(c)) {
+            i + 2
+        } else {
+            i + 1
+        };
+        let is_phone = i == 3 && c.len() == 8;
+        dashes == 1 && i > 0 && (is_digit(i - 1) || c[i - 1] == '%') && is_digit(next) && !is_phone
+    };
     let is_version = (0..c.len()).filter(|i| point(*i)).count() > 1;
     let (mut out, mut i) = (String::new(), 0);
     while i < c.len() {
@@ -441,7 +517,8 @@ fn signs(text: &str) -> String {
             out += match c[from] {
                 '.' if point(from) || from == 0 && is_digit(i) => "point",
                 '.' if i < c.len() => "dot",
-                '-' if from == 0 && is_digit(i) => "minus",
+                '-' | '–' if is_range(from) => "to",
+                '-' if from == 0 && (is_digit(i) || c.get(i) == Some(&'.')) => "minus",
                 '@' => "at",
                 '/' => "slash",
                 '\\' => "back slash",
@@ -555,6 +632,15 @@ mod tests {
             ("0.8.0", "zero point eight point zero"),
             ("-5", "minus five"),
             ("50%", "fifty percent"),
+            ("-$5", "minus five dollars"),
+            ("5€", "five euros"),
+            ("5-10", "five to ten"),
+            ("$5-$10", "five to ten dollars"),
+            ("5%-10%", "five percent to ten percent"),
+            (
+                "555-1234",
+                "five hundred fifty five one thousand two hundred thirty four",
+            ),
             ("21st", "twenty first"),
             ("30th", "thirtieth"),
             ("0123", "zero one two three"),
@@ -565,7 +651,7 @@ mod tests {
         }
         assert_eq!(said(&"9".repeat(30)).split(' ').count(), 30);
         for odd in [
-            ":", "1:", ":30", "$", "$.", "$,", "$é", "1:é9", ".", "-", "%", "1,2,3", "5:3", "'",
+            ":", "1:", ":30", "$", "$$", "5$$", "-$", "$.", "$,", "$é", "1:é9", ".", "-", "%", "1,2,3", "5:3", "'",
         ] {
             said(odd);
         }
@@ -597,6 +683,16 @@ mod tests {
         let read = e.sentences("to open - the 🙂 launch");
         assert_eq!(read, ["tu ˈOpᵊn, ðə lˈɔnʧ"]);
         assert!(e.sentences(" 🙂 … ").is_empty());
+        for text in ["a!=b", "a ≠ b", "❌ b", "-5", "−5", "<5", "a ≥ b", "½", "10²"] {
+            let bare: String = text.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+            let words = |t: &str| e.sentences(t).join(" ").split(' ').count();
+            assert!(words(text) > words(&bare), "{text}");
+        }
+        let long = e.sentences(&"open the box, not b ".repeat(20));
+        assert!(
+            long.len() > 3 && long.iter().all(|s| s.chars().count() < 170),
+            "{long:?}"
+        );
     }
 
     #[test]
@@ -604,5 +700,6 @@ mod tests {
         assert!(can_read("Café Müller, 5 €. 🙂"));
         assert!(!can_read("नमस्ते"));
         assert!(!can_read("Say 你好"));
+        assert!(!can_read("٣ mails") && !can_read("⅓ left") && !can_read("a ∉ b"));
     }
 }
