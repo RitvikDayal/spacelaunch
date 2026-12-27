@@ -8,6 +8,7 @@ Tell your AI sessions what to do later: "in 2 hours, start claude in web to run 
 
 **New**
 - Orders for your AI sessions can wait for a time, in minutes or hours. Good for when a limit resets. "What's running" lists what waits, "forget what waits" drops it. The orb has to stay open; if the computer slept, it is done on waking.
+- Mac: a download for macOS 14 and newer on Apple silicon. It is not signed by Apple, so macOS stops it the first time; allow it in System Settings, under Privacy & Security.
 
 **Fixed**
 - More buttons ask first, such as Deploy, Upload, Turn off, Withdraw, Paste and Reveal, also with a number in the name.
