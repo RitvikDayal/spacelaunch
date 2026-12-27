@@ -37,6 +37,7 @@ use crate::keys;
 use crate::link::{self, News, State};
 use crate::platform::{self, ASK_SECONDS};
 use crate::practice::{Doing, Practice};
+use crate::until;
 use brain::{Answer, Brain, Said};
 use guide::{Go, Guide, Step};
 use paint::{Liquid, Mood, NOWHERE, Pose};
@@ -905,7 +906,56 @@ impl Orb {
     fn submit(&mut self, request: &str) -> bool {
         self.speaker.hush();
         // Sessions need no screen, so this never waits for what is on it.
-        self.order(request, false) || self.submit_here(request)
+        self.wait_for(request) || self.order(request, false) || self.submit_here(request)
+    }
+
+    /// Whether this was "tell me when this is done"; it is on its way then.
+    fn wait_for(&mut self, request: &str) -> bool {
+        // With sessions on, crew.rs drops this together with what waits for them.
+        if until::is_forget(request) && config::load().is_ok_and(|c| c.projects.is_empty()) {
+            self.typing = None;
+            self.say(if until::forget() > 0 {
+                "Forgotten."
+            } else {
+                "Nothing waits."
+            });
+            return true;
+        }
+        let (Some(wait), Some(window)) = (until::heard(request).filter(|_| cfg!(windows)), self.front) else {
+            return false;
+        };
+        self.typing = None;
+        // Before anything can stop it.
+        let id = match until::begin() {
+            Ok(id) => id,
+            Err(e) => {
+                self.show(State::Stopped, e);
+                return true;
+            }
+        };
+        self.show(State::Thinking, request);
+        let (to, ctx, request) = (self.crew.0.clone(), self.ctx.clone(), request.to_string());
+        let (begun, stops, front) = (self.orders.begin(), self.orders.stops.clone(), self.front);
+        std::thread::spawn(move || {
+            let (later, wake) = (to.clone(), ctx.clone());
+            let news = move |n| {
+                let _ = later.send(Crew::News(n));
+                wake.request_repaint();
+            };
+            let settings = config::load().inspect_err(|_| until::leave(id));
+            let said = settings.and_then(|c| until::start(id, wait, window, &c.never_apps, news));
+            // Esc twice came first and said so.
+            if stops.load(Ordering::SeqCst) != begun && !until::waits(id) {
+                return;
+            }
+            let _ = to.send(match said {
+                Ok(None) => Crew::Not(begun, request, front),
+                Ok(Some(said)) => Crew::Answer(begun, Ok(said)),
+                Err(e) => Crew::Answer(begun, Err(e)),
+            });
+            ctx.request_repaint();
+        });
+        true
     }
 
     /// The same for what is not about other sessions.
@@ -1396,10 +1446,10 @@ impl Orb {
         self.next.clear();
         self.show(
             State::Stopped,
-            match crew::waiting() {
+            match crew::waiting() + until::stop() {
                 0 => "Nothing else will happen.",
-                // It is about other sessions, and can have been lined up hours ago.
-                _ => "Stopped. What waits for a session or a time stays; say \u{201c}forget what waits\u{201d} to drop it.",
+                // It is about something else, and can have been lined up hours ago.
+                _ => "Stopped. What waits for something stays; say \u{201c}forget what waits\u{201d} to drop it.",
             },
         );
     }
@@ -1572,7 +1622,7 @@ impl Orb {
         while !self.early.running
             && let Some(said) = self.early.waiting.pop_front()
         {
-            if crew::may_begin(&said) {
+            if crew::may_begin(&said) || until::may_begin(&said) {
                 self.early.left.push(said);
                 continue;
             }

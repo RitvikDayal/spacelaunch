@@ -17,6 +17,7 @@ pub mod control {
     pub const IMAGE: i32 = 50006;
     pub const LIST_ITEM: i32 = 50007;
     pub const MENU_ITEM: i32 = 50011;
+    pub const PROGRESS_BAR: i32 = 50012;
     pub const RADIO_BUTTON: i32 = 50013;
     pub const SLIDER: i32 = 50015;
     pub const SPINNER: i32 = 50016;

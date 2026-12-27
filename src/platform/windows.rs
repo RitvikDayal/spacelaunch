@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use spacelaunch_client_core::privacy::{TargetBinding, is_password_manager};
 use spacelaunch_windows::keys::EXTRA_INFO;
+use spacelaunch_windows::uia::control;
 use spacelaunch_windows::win::{self, monitor::Monitor, probe};
 use spacelaunch_windows::winlist;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, WPARAM};
@@ -41,6 +42,7 @@ use super::settings_pages::{PAGES, START};
 use super::{ASK_SECONDS, Opened};
 use crate::draw::Stroke;
 use crate::hand::BROWSERS;
+use crate::until::{Kind, Sign, Window};
 
 pub const NAME: &str = "windows";
 pub const STOP_HINT: &str = "Press Esc twice at any time to stop it.";
@@ -87,6 +89,40 @@ pub fn app_of(window: isize) -> Option<String> {
     let (_, w) = windows.iter().find(|(h, _)| *h == window)?;
     let path = probe::image_path(w.owner.pid)?;
     (!is_password_manager(&path, "")).then(|| short_name(&path))
+}
+
+/// Their text is not among their controls.
+const TERMINALS: [&str; 3] = ["CASCADIA_HOSTING_WINDOW_CLASS", "ConsoleWindowClass", "mintty"];
+
+/// What this window shows of being at work. None: it is closed.
+pub fn signs(window: isize) -> Result<Option<Window>, String> {
+    let windows = probe::windows();
+    let Some((_, w)) = windows.iter().find(|(h, _)| *h == window) else {
+        return Ok(None);
+    };
+    let Some(app) = app_of(window) else {
+        return Ok(None);
+    };
+    if app.eq_ignore_ascii_case("ApplicationFrameHost") {
+        return Err("it is minimized".into());
+    }
+    if TERMINALS.contains(&&*probe::class_name(probe::hwnd(window))) {
+        return Err("I cannot read what a terminal shows".into());
+    }
+    let found = win::ax::signs(probe::hwnd(window))?;
+    let signs = found.into_iter().map(|(kind, name, value, most)| Sign {
+        kind: match kind {
+            control::BUTTON => Kind::Button,
+            control::PROGRESS_BAR => Kind::Bar((most > 0.0).then_some(value / most)),
+            _ => Kind::Text,
+        },
+        name,
+    });
+    Ok(Some(Window {
+        owner: w.owner,
+        title: probe::title(window),
+        signs: signs.collect(),
+    }))
 }
 
 fn has_title(h: isize) -> bool {

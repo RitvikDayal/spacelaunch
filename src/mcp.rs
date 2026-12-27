@@ -320,7 +320,7 @@ const NO_HOLDS: Duration = Duration::from_secs(120);
 const NOT_ATTACHED: &str = "no app is attached; call attach first";
 
 /// Why an app that answers to these names may never be shared.
-fn ruled_out(never: &[String], names: &[String]) -> Result<(), String> {
+pub fn ruled_out(never: &[String], names: &[String]) -> Result<(), String> {
     if names.iter().any(|n| never.iter().any(|never| same_app(never, n))) {
         return Err("the user's settings rule this app out".into());
     }
