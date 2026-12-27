@@ -583,15 +583,15 @@ mod tests {
         assert!(runs("sort the table by unit price, highest to lowest"));
 
         // Half of a task that went on in another app.
-        let mut d = Doing::new("copy total, then mail it and remember how to do this", "Mail", "");
+        let mut d = Doing::new("copy total to the sheet and remember how to do this", "Mail", "");
         p.hint(&memory, &mut d);
         memory
-            .learn("Mail", "copy total, then mail it", "type \"total\"")
+            .learn("Mail", "copy total to the sheet", "type \"total\"")
             .unwrap();
         d.did("Mail", steps(&["type \"total\""]));
         d.did("Excel", steps(&["press \"Copy\""]));
         assert_eq!(p.done(&memory, d), could_not);
-        assert!(!memory.recall("Mail", "").contains("then mail it"));
+        assert!(!memory.recall("Mail", "").contains("to the sheet"));
 
         // Private words said twice, and one task that is there already.
         let did = steps(&["fill \"Find\" \"1234\"", "press \"Replace\""]);
