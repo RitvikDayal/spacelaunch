@@ -130,6 +130,15 @@ fn is_echo(heard: &str, answer: &str) -> bool {
     row[answer.len()] * 10 >= heard.len() * 6
 }
 
+/// For the AI, after the user spoke over its answer.
+pub fn cut_note(heard: &str) -> String {
+    let heard = match heard.trim() {
+        "" => "They heard no full sentence of it.".into(),
+        h => format!("The last they heard of it was the end of: \u{201c}{h}\u{201d}"),
+    };
+    format!("\nThe user spoke over your last answer while it was read aloud. {heard} They may not know the rest.\n")
+}
+
 /// Only asks for silence; there is nothing to do.
 pub fn only_quiet(said: &str) -> bool {
     let said = words(said).join(" ");
@@ -239,6 +248,12 @@ mod tests {
         ] {
             assert!(Run::with_headset().0.is_user(said, ANSWER), "{said}");
         }
+    }
+
+    #[test]
+    fn tells_the_ai_where_it_was_cut() {
+        assert!(cut_note("The report is ready.").contains("The report is ready."));
+        assert!(cut_note(" ").contains("no full sentence"));
     }
 
     #[test]

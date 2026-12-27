@@ -302,6 +302,8 @@ struct Orb {
     voice: Voice,
     speaker: speaker::Speaker,
     converse: converse::Converse,
+    /// What to tell the AI about an answer that the user cut off.
+    cut: String,
     talk: Talk,
     /// The number of the shortcut's key.
     key: i32,
@@ -543,6 +545,7 @@ impl Orb {
             voice: Voice::start(speech, local, mic, live, move || wake.request_repaint()),
             speaker: speaker::Speaker::default(),
             converse: converse::Converse::default(),
+            cut: String::new(),
             talk: Talk::default(),
             key,
             by_key: false,
@@ -840,6 +843,7 @@ impl Orb {
             self.speaker.hold(false);
             return true;
         }
+        self.cut = converse::cut_note(self.speaker.heard());
         self.speaker.hush();
         // A question on show is not answered by what was said over the answer.
         let is_over = converse::only_quiet(said) || !self.questions.is_empty();
@@ -1422,9 +1426,10 @@ impl Orb {
         if let Some((_, names)) = self.peeked.take().filter(|(seen, _)| app.as_ref() == Some(seen)) {
             learned += &format!("\n{CONTROLS}\n{names}");
         }
+        let cut = std::mem::take(&mut self.cut);
         let asked = self.brain.as_mut().map(|b| {
             let said = config::Config::addressed(&said, &b.name);
-            b.ask(&(brain::message(&said, app.as_deref(), &learned) + note))
+            b.ask(&(brain::message(&said, app.as_deref(), &learned) + &cut + note))
         });
         asked.unwrap_or(Ok(())).inspect_err(|_| self.brain = None)
     }

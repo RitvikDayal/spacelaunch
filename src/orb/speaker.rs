@@ -85,6 +85,12 @@ impl Speaker {
         Some((&self.reading, output, sounds))
     }
 
+    /// What the user heard of the text that the natural voice reads.
+    pub fn heard(&self) -> &str {
+        let end = self.natural.as_ref().map_or(0, |n| n.heard());
+        self.reading.get(..end).unwrap_or_default()
+    }
+
     /// The natural voice is silent, or goes on from there.
     pub fn hold(&self, on: bool) {
         if let Some(n) = &self.natural {

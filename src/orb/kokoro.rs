@@ -98,6 +98,10 @@ struct Turn {
     sounds: AtomicBool,
     /// The name of the sound output.
     output: Mutex<String>,
+    /// Samples of this text that were played.
+    played: AtomicU64,
+    /// Where its sentences end: in samples, and in the text.
+    ends: Mutex<Vec<(u64, usize)>>,
 }
 
 pub struct Reader {
@@ -121,6 +125,10 @@ impl Reader {
     pub fn say(&self, text: String, voice: i32, speed: f32) {
         let ticket = self.turn.last.fetch_add(1, Relaxed) + 1;
         self.hold(false);
+        self.turn.played.store(0, Relaxed);
+        if let Ok(mut ends) = self.turn.ends.lock() {
+            ends.clear();
+        }
         self.turn.now.store(ticket, Relaxed);
         let order = Order {
             ticket,
@@ -141,6 +149,15 @@ impl Reader {
     /// Be silent, or go on from there.
     pub fn hold(&self, on: bool) {
         self.turn.held.store(on, Relaxed);
+    }
+
+    /// How far the text was read, up to the end of a sentence.
+    pub fn heard(&self) -> usize {
+        let played = self.turn.played.load(Relaxed);
+        let ends = self.turn.ends.lock();
+        ends.map_or(0, |e| {
+            e.iter().rev().find(|(s, _)| *s <= played).map_or(0, |(_, end)| *end)
+        })
     }
 
     /// Where it is heard, and whether it is right now.
@@ -211,7 +228,8 @@ fn read(o: &Order, turn: &Arc<Turn>, model: &mut Option<Model>) -> Result<(), St
     }
     let (tts, english) = model.as_ref().ok_or("no model")?;
     let mut out: Option<Output> = None;
-    for sentence in english.sentences(&o.text) {
+    let (ends, mut made) = (ends(&o.text, |t| english.sentences(t).len()), 0);
+    for (i, sentence) in english.sentences(&o.text).into_iter().enumerate() {
         if !is_on() {
             return Ok(());
         }
@@ -220,12 +238,27 @@ fn read(o: &Order, turn: &Arc<Turn>, model: &mut Option<Model>) -> Result<(), St
             Some(out) => out,
             none => none.insert(Output::open(tts.sample_rate(), o.ticket, turn.clone())?),
         };
-        out.add(&samples)?;
+        made += out.add(&samples)?;
+        if let Some((_, end)) = ends.iter().rev().find(|(parts, _)| *parts == i + 1)
+            && is_on()
+        {
+            turn.ends.lock().map_err(|e| e.to_string())?.push((made, *end));
+        }
     }
     match out {
         Some(out) => out.finish(is_on, &turn.held),
         None => Ok(()),
     }
+}
+
+/// Where a sentence of the text can end, and in how many parts it is read up to there.
+fn ends(text: &str, parts: impl Fn(&str) -> usize) -> Vec<(usize, usize)> {
+    let stops = text
+        .char_indices()
+        .filter(|(_, c)| ".!?".contains(*c))
+        .map(|(i, _)| i + 1);
+    let real = stops.filter(|&i| text[i..].is_empty() || text[i..].starts_with(char::is_whitespace));
+    real.map(|i| (parts(&text[..i]), i)).collect()
 }
 
 struct Output {
@@ -263,10 +296,12 @@ impl Output {
         })
     }
 
-    fn add(&self, samples: &[f32]) -> Result<(), String> {
+    /// How many samples it takes to play.
+    fn add(&self, samples: &[f32]) -> Result<u64, String> {
         let samples = self.from.resample(samples, false);
+        let many = samples.len() as u64;
         self.tape.lock().map_err(|e| e.to_string())?.extend(samples);
-        Ok(())
+        Ok(many)
     }
 
     /// Wait until all of it was played.
@@ -310,10 +345,13 @@ fn play<T: SizedSample + FromSample<f32>>(
             let is_on = turn.now.load(Relaxed) == ticket && !turn.held.load(Relaxed);
             let mut tape = tape.lock().ok().filter(|_| is_on);
             turn.sounds.store(tape.as_ref().is_some_and(|t| !t.is_empty()), Relaxed);
+            let before = tape.as_ref().map_or(0, |t| t.len());
             for frame in data.chunks_mut(channels) {
                 let sample = tape.as_mut().and_then(|t| t.pop_front()).unwrap_or(0.0);
                 frame.fill(T::from_sample_(sample));
             }
+            let after = tape.as_ref().map_or(0, |t| t.len());
+            turn.played.fetch_add((before - after) as u64, Relaxed);
         },
         |e| {
             if e.kind() != cpal::ErrorKind::Xrun {
@@ -328,6 +366,30 @@ fn play<T: SizedSample + FromSample<f32>>(
 mod tests {
     use super::*;
     use crate::orb::voice::{ENGLISH, Voice as Ears};
+
+    #[test]
+    fn knows_how_far_it_was_heard() {
+        let text = "Dr. No is here. It costs 3.5 dollars! Shall I go on?";
+        // As `English::sentences` does it: "Dr." ends nothing.
+        let parts = |t: &str| {
+            t.replace("Dr.", "Dr")
+                .split_inclusive(['.', '!', '?'])
+                .filter(|p| p.len() > 2)
+                .count()
+        };
+        let ends = ends(text, |t| parts(&t.replace("3.5", "3")));
+        let last = |n| ends.iter().rev().find(|(p, _)| *p == n).map(|(_, end)| &text[..*end]);
+        assert_eq!(last(1), Some("Dr. No is here."));
+        assert_eq!(last(2), Some("Dr. No is here. It costs 3.5 dollars!"));
+        assert_eq!(last(3), Some(text));
+
+        let reader = Reader::start();
+        *reader.turn.ends.lock().unwrap() = vec![(100, 15), (200, 37)];
+        for (played, end) in [(0, 0), (99, 0), (100, 15), (199, 15), (900, 37)] {
+            reader.turn.played.store(played, Relaxed);
+            assert_eq!(reader.heard(), end, "{played}");
+        }
+    }
 
     #[test]
     fn finds_its_voices_by_name() {
