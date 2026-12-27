@@ -5,7 +5,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 ## Unreleased
 
 **New**
-- "Show me how" can mark several places at once: circles, boxes, underlines and arrows, with a few words beside each. Your clicks go through them, and the next one takes them away.
+- "Show me how" can mark several places at once: circles, boxes, underlines and arrows, with a few words beside each. Your clicks go through them, and the next one takes them away. Windows and macOS.
 
 ## 0.9.0 (2026-12-27)
 

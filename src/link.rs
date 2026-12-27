@@ -189,6 +189,10 @@ fn hear(mut s: TcpStream, key: &str, proof: &str, news: impl Fn(News)) -> Option
     }
     let state = SENT.iter().find(|(_, n)| message["state"] == *n)?.0;
     let part = |i: usize| message["at"][i].as_f64().map(|v| v as f32);
+    let mut marks: Vec<Mark> = serde_json::from_value(message["marks"].clone()).unwrap_or_default();
+    // No screen is that large, and a window for it would be.
+    marks.retain(|m| m.on.iter().chain(m.from.iter().flatten()).all(|v| v.abs() < 1e5));
+    marks.truncate(MOST_MARKS);
     let (reply, answer) = channel();
     news(News {
         state,
@@ -196,7 +200,7 @@ fn hear(mut s: TcpStream, key: &str, proof: &str, news: impl Fn(News)) -> Option
         did: serde_json::from_value(message["did"].clone()).unwrap_or_default(),
         at: part(0).zip(part(1)).map(|(x, y)| [x, y]),
         ring: message["ring"].as_f64().map(|r| r as f32),
-        marks: serde_json::from_value(message["marks"].clone()).unwrap_or_default(),
+        marks,
         reply: (state == State::Asking).then_some(reply),
     });
     if state == State::Asking {
@@ -244,7 +248,14 @@ mod tests {
             text: "first".into(),
         };
         let sent = json!({ "state": "acting", "text": "here", "marks": [mark] });
-        assert_eq!(talk(&format!("key {sent}"), true).0.unwrap().marks, [mark]);
+        assert_eq!(
+            talk(&format!("key {sent}"), true).0.unwrap().marks,
+            std::slice::from_ref(&mark)
+        );
+        let sent = json!({ "state": "acting", "marks": vec![mark; 20] }).to_string();
+        assert_eq!(talk(&format!("key {sent}"), true).0.unwrap().marks.len(), MOST_MARKS);
+        let sent = sent.replace("4.0", "1e300");
+        assert!(talk(&format!("key {sent}"), true).0.unwrap().marks.is_empty());
         for bad in [
             r#"kex {"state":"acting"}"#,
             r#"key {"state":"done"}"#,

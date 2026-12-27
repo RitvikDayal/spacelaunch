@@ -1063,6 +1063,10 @@ impl Hand {
 
     /// Show the user where something is, with more marks around it. Nothing is sent to the app.
     pub fn point(&mut self, at: &str, text: &str, more: &[Value], shown: Shown) -> Result<([f32; 2], f32), String> {
+        // Their window would be opaque there, and cover what it marks.
+        if !more.is_empty() && !cfg!(any(windows, target_os = "macos")) {
+            return Err("this system shows no marks; point at one place at a time, without them".into());
+        }
         if more.len() > link::MOST_MARKS {
             return Err(format!("at most {} marks", link::MOST_MARKS));
         }

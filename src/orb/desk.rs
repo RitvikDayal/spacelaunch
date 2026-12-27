@@ -82,14 +82,16 @@ mod os {
             .then_some([r.left, r.top, r.right, r.bottom].map(|v| v as f32))
     }
 
-    /// Move one of our windows to a pixel. Points would be off between
-    /// monitors with different scaling.
-    pub fn place(title: &str, [x, y]: [f32; 2]) -> bool {
-        let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+    /// Move one of our windows to a pixel, and give it a size in pixels. Points
+    /// would be off between monitors with different scaling.
+    pub fn place(title: &str, [x, y]: [f32; 2], size: Option<[f32; 2]>) -> bool {
+        let keep = if size.is_none() { SWP_NOSIZE } else { Default::default() };
+        let flags = keep | SWP_NOZORDER | SWP_NOACTIVATE;
+        let [w, h] = size.unwrap_or_default();
         // SAFETY: a stale or missing handle makes the call fail, nothing more.
         unsafe {
             FindWindowW(None, &HSTRING::from(title))
-                .is_ok_and(|h| SetWindowPos(h, None, x as i32, y as i32, 0, 0, flags).is_ok())
+                .is_ok_and(|window| SetWindowPos(window, None, x as i32, y as i32, w as i32, h as i32, flags).is_ok())
         }
     }
 
@@ -266,7 +268,7 @@ mod os {
     pub fn screen_at(_: [f32; 2]) -> Option<[f32; 4]> {
         None
     }
-    pub fn place(_: &str, _: [f32; 2]) -> bool {
+    pub fn place(_: &str, _: [f32; 2], _: Option<[f32; 2]>) -> bool {
         false
     }
     pub fn front() -> Option<isize> {

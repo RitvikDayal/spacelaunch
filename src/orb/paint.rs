@@ -404,7 +404,13 @@ pub fn marks(p: &Painter, marks: &[Mark], light: Rgb, corner: [f32; 2], k: f32) 
                 // From another thing, or from the free side.
                 let start = match m.from.map(|f| place(f).expand(5.0)) {
                     Some(from) => edge(from, on.center()),
-                    None => on.center() + vec2(-on.width() / 2.0 - 70.0, on.height() / 2.0 + 50.0),
+                    None => {
+                        let far = on.size() / 2.0 + vec2(70.0, 50.0);
+                        let starts = [vec2(-1.0, 1.0), vec2(1.0, 1.0), vec2(-1.0, -1.0), vec2(1.0, -1.0)];
+                        let starts = starts.map(|side| on.center() + far * side);
+                        let fits = starts.iter().find(|s| p.clip_rect().contains(**s));
+                        *fits.unwrap_or(&starts[0])
+                    }
                 };
                 let tip = edge(on, start);
                 let along = (tip - start).normalized();
@@ -464,8 +470,9 @@ fn label(p: &Painter, text: &str, beside: Beside, taken: &[Rect]) -> Rect {
         }
     };
     let at = spots.map(|s| Rect::from_center_size(s, size));
-    let free = |r: &&Rect| !taken.iter().any(|t| t.intersects(**r));
-    let place = *at.iter().find(free).unwrap_or(&at[0]);
+    let fits = |r: &&Rect| p.clip_rect().contains_rect(**r);
+    let free = |r: &&Rect| fits(r) && !taken.iter().any(|t| t.intersects(**r));
+    let place = *at.iter().find(free).or_else(|| at.iter().find(fits)).unwrap_or(&at[0]);
     p.rect_filled(place, CornerRadius::same(8), Color32::from_black_alpha(225));
     p.galley(place.min + vec2(9.0, 5.0), words, Color32::WHITE);
     place
@@ -502,6 +509,9 @@ mod tests {
             let one = label(&p, "first", Beside::Thing(on), &[]);
             let two = label(&p, "second", Beside::Thing(on), &[one]);
             assert!(!one.intersects(two) && !one.intersects(on));
+            // At the bottom of the screen the words go above.
+            let low = p.with_clip_rect(Rect::from_min_max(pos2(0.0, 0.0), pos2(900.0, 150.0)));
+            assert!(label(&low, "first", Beside::Thing(on), &[]).bottom() < on.top());
             // Words do not lie on their own arrow, whichever way it goes.
             for tip in [
                 pos2(400.0, 0.0),
