@@ -60,6 +60,10 @@ const LOADING: &str = "\nThe page has not loaded yet, so its controls are missin
 /// To reach a control further down; a page can grow while it scrolls.
 const MAX_SCROLLS: usize = 5;
 const SETTLE: Duration = Duration::from_millis(150);
+/// For something that appears soon, looked for again and again.
+const SOON: Duration = Duration::from_millis(40);
+/// A look this young, with nothing sent since, counts as now.
+const YOUNG: Duration = Duration::from_millis(100);
 /// How long to wait for the user to let go of Ctrl and the like.
 const LET_GO: Duration = Duration::from_secs(5);
 /// How long an app may take to show that a change is undone.
@@ -158,6 +162,10 @@ struct View {
 }
 
 impl View {
+    fn values(&self) -> Vec<String> {
+        self.elements.iter().filter_map(|e| e.value.clone()).collect()
+    }
+
     /// The controls under a point, innermost first.
     fn at(&self, x: i64, y: i64) -> Vec<&AxElement> {
         let under = |e: &&AxElement| x >= e.x && y >= e.y && x < e.x + e.w && y < e.y + e.h;
@@ -678,6 +686,8 @@ pub struct Hand {
     just_typed: bool,
     /// That was put in a field directly, which does not need the keyboard.
     just_filled: bool,
+    /// When `seen` was taken for the line that runs next.
+    looked: Option<Instant>,
     count: u64,
     /// The last lines that worked, as `outcome` writes them.
     worked: VecDeque<String>,
@@ -718,6 +728,7 @@ impl Hand {
             typed: String::new(),
             just_typed: false,
             just_filled: false,
+            looked: None,
             count: 0,
             worked: VecDeque::new(),
             menu: false,
@@ -790,6 +801,14 @@ impl Hand {
             truncated: inbox.truncated,
             cut: inbox.cut,
         })
+    }
+
+    /// The app as it is now.
+    fn now(&mut self) -> Result<View, String> {
+        match &self.seen {
+            Some(seen) if self.looked.is_some_and(|t| t.elapsed() < YOUNG) => Ok(seen.clone()),
+            _ => self.view(),
+        }
     }
 
     pub fn look(&mut self) -> Result<Look, String> {
@@ -1021,7 +1040,7 @@ impl Hand {
             let found = view.named(&name, matches!(what, Do::Fill(_) | Do::Type(_)));
             let below = view.further_down(&name).map(|e| (e.x + e.w / 2, e.y + e.h / 2));
             let (width, height) = (view.meta.width as i64, view.meta.height as i64);
-            self.seen = Some(view);
+            (self.seen, self.looked) = (Some(view), Some(Instant::now()));
             match (found, below) {
                 (Ok(n), _) => break n,
                 (Err(_), Some((x, y))) if wait && scrolls < MAX_SCROLLS => {
@@ -1043,7 +1062,7 @@ impl Hand {
                         return Err(e);
                     }
                     self.check_stop()?;
-                    std::thread::sleep(SETTLE);
+                    std::thread::sleep(SOON);
                 }
             }
         };
@@ -1264,11 +1283,11 @@ impl Hand {
         if !matches!(line, Line::Type { .. } | Line::TypeElement { .. }) {
             return None;
         }
-        self.values().ok()
+        Some(self.now().ok()?.values())
     }
 
     fn values(&mut self) -> Result<Vec<String>, String> {
-        Ok(self.view()?.elements.into_iter().filter_map(|e| e.value).collect())
+        Ok(self.view()?.values())
     }
 
     /// Whether typed text shows up in the app. Apps can accept input and drop
@@ -1281,11 +1300,27 @@ impl Hand {
             return true;
         }
         let filled = matches!(line, Line::TypeElement { replace: true, .. });
-        (0..5).any(|_| {
-            std::thread::sleep(SETTLE);
-            matches!((&before, self.showing(line)), (Some(b), Some(now))
-                if landed(text, b, &now) || filled && now.iter().any(|v| v.trim() == text.trim()))
-        })
+        // At first only all of the text counts, as its start can be there while the
+        // rest still comes, and only twice in a row, as the app can clear it again.
+        let mut twice = false;
+        [10, 20, 40, 80, 150, 150, 150, 150]
+            .into_iter()
+            .enumerate()
+            .any(|(i, ms)| {
+                std::thread::sleep(Duration::from_millis(ms));
+                let (Some(b), Some(now)) = (&before, self.showing(line)) else {
+                    return false;
+                };
+                let all = filled && now.iter().any(|v| v.trim() == text.trim());
+                let is_there = all
+                    || if i < 4 {
+                        has_more(text.trim(), b, &now)
+                    } else {
+                        landed(text, b, &now)
+                    };
+                let before = std::mem::replace(&mut twice, is_there);
+                is_there && (before || i >= 4)
+            })
     }
 
     /// Err when the rules or the user say no.
@@ -1305,6 +1340,7 @@ impl Hand {
                     "{SAID_NO}. Do not retry it another way; ask them what they want"
                 ));
             }
+            self.looked = None;
             // The screen may have changed while the question was open.
             // Keys and drags belong to no control, so for them any change counts.
             let own_control = matches!(
@@ -1419,6 +1455,7 @@ impl Hand {
         let seen = self.seen.as_ref().ok_or("look first")?;
         link::tell(State::Acting, &shorten(&seen.saying(line)), seen.on_screen(line));
         self.count += 1;
+        self.looked = None;
         let id = format!("c{}", self.count);
         let element = match line {
             Line::PressElement { n } | Line::TypeElement { n, .. } | Line::FocusElement { n } => {
@@ -1520,7 +1557,7 @@ impl Hand {
                 if seen.elements.iter().filter(twin).count() > 1 {
                     return Err("two controls here cannot be told apart; click by coordinates instead".into());
                 }
-                let now = self.view()?;
+                let now = self.now()?;
                 let same = now
                     .elements
                     .iter()
@@ -1724,18 +1761,20 @@ fn display_of(capture: &dyn Capture, target: TargetBinding) -> Option<u32> {
     under.or(displays.first()).map(|d| d.id)
 }
 
+/// Whether the app shows this more often than before.
+fn has_more(part: &str, before: &[String], now: &[String]) -> bool {
+    let count = |values: &[String]| values.iter().map(|v| v.matches(part).count()).sum::<usize>();
+    !part.is_empty() && count(now) > count(before)
+}
+
 /// Whether fields that held `before` and hold `now` got this text. Long values
 /// come with their middle left out, so its start or its end is enough.
 fn landed(text: &str, before: &[String], now: &[String]) -> bool {
     let chars: Vec<char> = text.trim().chars().collect();
     let start: String = chars.iter().take(40).collect();
     let end: String = chars[chars.len().saturating_sub(40)..].iter().collect();
-    let count = |values: &[String], part: &str| values.iter().map(|v| v.matches(part).count()).sum::<usize>();
     let new_end = |v: &String| !before.contains(v) && v.trim_end().ends_with(&end);
-    !chars.is_empty()
-        && (count(now, &start) > count(before, &start)
-            || count(now, &end) > count(before, &end)
-            || now.iter().any(new_end))
+    !chars.is_empty() && (has_more(&start, before, now) || has_more(&end, before, now) || now.iter().any(new_end))
 }
 
 /// Whether a page is not there yet, or has nothing in it. A document with a value is a text editor.
