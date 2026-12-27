@@ -991,7 +991,7 @@ impl Window {
         ];
         let bad = [
             format!("It downloads {size} MB once, from huggingface.co, and keeps them on your disk."),
-            "It starts later: about 4 seconds the first time, then about 1. A slower computer takes longer.".into(),
+            "It starts later: 4 seconds the first time, then about 1; more on a slow computer.".into(),
             "It takes about 550 MB of memory while it reads, and for 5 minutes after.".into(),
             "English only, in an American accent. It can say names and unusual words wrong.".into(),
         ];
