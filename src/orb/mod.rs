@@ -50,6 +50,7 @@ const TEXT_WIDTH: f32 = 380.0;
 const TALLEST: f32 = 240.0;
 const TITLE: &str = "SpaceLaunch";
 const CURSOR_TITLE: &str = "SpaceLaunch cursor";
+const MARKS_TITLE: &str = "SpaceLaunch marks";
 const CURSOR_SIZE: f32 = 150.0;
 /// How long it points at something when nobody clicks.
 const POINTS: Duration = Duration::from_secs(20);
@@ -346,6 +347,8 @@ struct Orb {
     tap: f32,
     /// Frames the cursor's own window has been open.
     flown: u32,
+    /// What is marked for the user beside the ring.
+    marks: Vec<link::Mark>,
     /// The window of the cursor had something in it.
     cursor_shown: bool,
     below: bool,
@@ -557,6 +560,7 @@ impl Orb {
             ring: None,
             tap: 0.0,
             flown: 0,
+            marks: vec![],
             cursor_shown: false,
             below: false,
             through: false,
@@ -754,7 +758,7 @@ impl Orb {
         }
         self.renew();
         self.typing = None;
-        (self.goal, self.ring) = (None, None);
+        self.unmark();
         self.early = Early::default();
         self.show(State::Listening, "One moment");
         self.voice.start_take(take);
@@ -1031,7 +1035,7 @@ impl Orb {
     fn run(&mut self, request: &str) -> bool {
         crate::platform::let_others_show();
         self.renew();
-        (self.goal, self.ring) = (None, None);
+        self.unmark();
         self.show(State::Thinking, request);
         let started = self.start(request);
         let ok = started.is_ok();
@@ -1294,7 +1298,7 @@ impl Orb {
             let _ = q.reply.send(false);
         }
         self.typing = None;
-        (self.goal, self.ring) = (None, None);
+        self.unmark();
         self.early = Early::default();
         self.next.clear();
         self.show(
@@ -1592,8 +1596,9 @@ impl Orb {
                 self.tap = 1.0;
                 self.goal = n.at.map(|[x, y]| vec2(x, y)).or(self.goal);
                 self.ring = n.ring.map(|r| (r, Instant::now()));
+                self.marks = n.marks;
             }
-            State::Stopped => (self.goal, self.ring) = (None, None),
+            State::Stopped => self.unmark(),
             // It thinks again right after each line: leave that line, or the stop, on show.
             _ if matches!(self.state, State::Acting | State::Stopped) || self.talk.on => return,
             // The answer is there; it only saves what it learned.
@@ -1601,6 +1606,11 @@ impl Orb {
             _ => {}
         }
         self.show(n.state, n.text);
+    }
+
+    fn unmark(&mut self) {
+        (self.goal, self.ring) = (None, None);
+        self.marks.clear();
     }
 
     /// The cursor comes home, unless it points at something for the user.
@@ -1619,7 +1629,7 @@ impl Orb {
             cfg!(any(windows, target_os = "macos")) && since.elapsed().as_millis() > 500 && desk::button_down()
         };
         if self.ring.is_some_and(|(_, t)| t.elapsed() > POINTS || clicked(t)) {
-            (self.goal, self.ring) = (None, None);
+            self.unmark();
         }
         match self.state {
             State::Acting if quiet > Duration::from_millis(1500) => {
@@ -2047,6 +2057,27 @@ impl Orb {
         }
     }
 
+    /// Open only while there are marks.
+    fn marks_window(&self, ctx: &Context) {
+        if self.marks.is_empty() {
+            return;
+        }
+        let k = scale(ctx);
+        let [left, top, right, bottom] = paint::around(&self.marks, k);
+        let size = vec2(right - left, bottom - top) / k;
+        let mut window = window(MARKS_TITLE, size).with_mouse_passthrough(true);
+        if !desk::place(MARKS_TITLE, [left, top]) {
+            window = window.with_position(pos2(left / k, top / k));
+        }
+        let (marks, color) = (self.marks.clone(), self.mood.light);
+        ctx.show_viewport_deferred(ViewportId::from_hash_of("marks"), window, move |ctx, _| {
+            let panel = egui::CentralPanel::default().frame(egui::Frame::NONE);
+            panel.show(ctx, |ui| {
+                paint::marks(ui.painter(), &marks, color, [left, top], scale(ctx));
+            });
+        });
+    }
+
     /// Clicks beside the orb belong to whatever is under this window.
     fn let_clicks_through(&mut self, ctx: &Context, pointer: Pos2, orb: Pos2, panel: Option<Rect>) {
         let busy = self.press.since.is_some() || self.held_at.is_some() || egui::Popup::is_any_open(ctx);
@@ -2174,6 +2205,7 @@ impl eframe::App for Orb {
         // be opaque, and would hide the orb.
         if cfg!(any(windows, target_os = "macos")) || far || self.goal.is_some() {
             self.cursor_window(ctx, far, pose, seconds);
+            self.marks_window(ctx);
             // Windows can forget this while the window is open, and a black square covers the orb.
             if self.flown < 4 || self.flown.is_multiple_of(20) {
                 desk::see_through(CURSOR_TITLE);
