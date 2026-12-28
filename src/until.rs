@@ -396,6 +396,10 @@ fn find(
             (Some(pick), said)
         }
     };
+    let said = match is_browser {
+        true => said + " Leave a part of that window in view: a page that is covered stands still for me.",
+        false => said,
+    };
     // Dropped in the meantime: `start` says so.
     let mut waiting = WAITING.lock().map_err(|e| e.to_string())?;
     match waiting.iter_mut().find(|(i, _)| *i == id) {
