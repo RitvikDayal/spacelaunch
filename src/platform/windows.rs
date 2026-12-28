@@ -173,7 +173,7 @@ const PRIVATE: [&str; 4] = ["InPrivate", "(Incognito)", "Private Browsing", "(Pr
 fn is_private(window: isize, title: &str) -> bool {
     let marked = |t: &str| PRIVATE.iter().any(|p| t.contains(p));
     // Chrome says it only to those who ask what is in the window. No answer counts as private.
-    marked(title) || win::ax::names(probe::hwnd(window)).is_none_or(|n| n.iter().any(|n| marked(n)))
+    marked(title) || win::ax::names(probe::hwnd(window)).is_none_or(|n| n.is_empty() || n.iter().any(|n| marked(n)))
 }
 
 /// Windows Explorer's folders and the desktop.
@@ -255,7 +255,7 @@ pub fn is_elsewhere(app: &str, chosen: isize) -> bool {
     // Not the foreground window: that can be the orb.
     let of_app = |w: &WindowInfo| probe::image_path(w.owner.pid).is_some_and(|p| winlist::exe_matches(&p, app));
     let windows = probe::all_windows();
-    let is_one = |h: isize| has_title(h) && !floats(h) && !probe::is_owned(probe::hwnd(h));
+    let is_one = |h: isize| h == chosen || has_title(h) && !floats(h) && !probe::is_owned(probe::hwnd(h));
     let mut shown = windows.iter().filter(|(h, w)| w.on_screen && is_one(*h));
     shown.find(|(_, w)| of_app(w)).is_some_and(|(h, _)| *h != chosen)
 }
