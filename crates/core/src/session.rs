@@ -353,6 +353,16 @@ impl<T: Transport> Client<T> {
     /// Capture and send one frame if the scope allows it, then the target's
     /// element table (Private mode). Returns whether a frame was sent.
     pub fn capture_once(&mut self) -> Result<bool, String> {
+        self.capture(true)
+    }
+
+    /// The same, but it only takes a picture when the captured area is another than
+    /// last time. True: the controls are up to date.
+    pub fn read_once(&mut self) -> Result<bool, String> {
+        self.capture(false)
+    }
+
+    fn capture(&mut self, picture: bool) -> Result<bool, String> {
         if self.stopped || self.guard.tripped().is_some() {
             return Ok(false);
         }
@@ -377,30 +387,40 @@ impl<T: Transport> Client<T> {
         // Commands run in this same loop, so every input acknowledged so far
         // was posted before this instant and none during the grab.
         let captured = self.now();
-        let frame = self.b.capture.grab(display, &plan)?;
+        let last = self.frames.back().map(|(_, m)| *m);
+        let same = last.filter(|m| !picture && m.region == plan.region);
+        let (jpeg, owner, size) = match same {
+            // No pixels to judge; whether the app is still the same process counts all the same.
+            Some(m) => (None, self.binding(), m.frame),
+            None => {
+                let f = self.b.capture.grab(display, &plan)?;
+                (Some(f.jpeg), f.owner, [f.width, f.height])
+            }
+        };
         // A stop or a takeover during the grab is reported here, and the brain
         // takes a frame that arrives after that notice as a newer screen. This
         // one is older, so it is dropped.
         if self.poll_user()? != Decision::Ignore {
             return Ok(false);
         }
-        if !self.guard.allow(frame.owner, self.b.probe.as_ref()) {
+        if !self.guard.allow(owner, self.b.probe.as_ref()) {
             self.log
                 .push(format!("capture stopped: {}", self.guard.tripped().unwrap_or("guard")));
             return Ok(false);
         }
         self.seq += 1;
         let seq = self.seq;
-        let size = [frame.width, frame.height];
-        self.t
-            .send_binary(media::encode(MediaKind::ScreenFrame, self.now(), seq, &frame.jpeg))?;
+        if let Some(jpeg) = jpeg {
+            let picture = media::encode(MediaKind::ScreenFrame, self.now(), seq, &jpeg);
+            self.t.send_binary(picture)?;
+        }
         let private = plan.keep.is_some();
         let meta = FrameMeta {
             seq,
-            width: frame.width,
-            height: frame.height,
+            width: size[0],
+            height: size[1],
             display,
-            scale: frame.width as f64 / plan.region[2],
+            scale: size[0] as f64 / plan.region[2],
             changed_rect: None,
             region: private.then_some(plan.region),
             windows: plan.windows,

@@ -81,6 +81,7 @@ Hold the orb or **Ctrl+Space**, say what you want, and let go. A short click ope
 | "tell the money manager session to add a test" | It goes on, and still knows the talk |
 | "when the money manager session is done, tell it to run the tests", "after the web session is done, start codex in api to update the client" | It waits for that session, also for hours, and says what it did. "What's running" lists what waits, "forget what waits" drops it. The orb has to stay open |
 | "in 2 hours, start claude in web to run the tests" | It waits that long, in minutes or hours, and then does it; good for when a limit resets. If the computer was asleep, it does it on waking. Say the time first. "Forget what waits" drops it too |
+| "every weekday at 9, start claude in web to run the tests", "every Monday and Thursday at 5 pm, ..." | It starts a new session at that time, also after a restart. If the computer was asleep or the orb closed, it does it later the same day, and never twice. Claude Code has to trust the folder already, or it opens and asks you first. Say the days and the time first. "What's running" lists it, "forget what repeats" drops all of them |
 | "what did the money manager session say", "open the ... session", "stop the ... session" | Its last answer; the talk in a terminal; the end of it |
 
 None of this needs an AI of its own. Your AI can do the same for you, but only in the folders you named, and you are asked before it starts, tells, opens or stops one. It reads their answers without asking. While hands-free is on, only the questions work by voice, because a video could say the rest. Each session uses the plan or key of its own app, with that app's own rules on what it may do; without a window, Codex may only change files in its folder. Claude Code sessions that ask for a permission wait until you open them.
@@ -89,7 +90,7 @@ None of this needs an AI of its own. Your AI can do the same for you, but only i
 
 **It learns, whichever AI does the work.** SpaceLaunch keeps the steps that worked for a request, with what you said as a blank: "search for tides" becomes "search for ...". The next time, the AI gets them as a hint. When the same steps have worked twice, or at once when you add "and remember how to do this", they are saved in a small text file per app that you can read and change, and from then on the task runs without an AI. The orb tells you when it could not save one: that happens when a request has two different values ("replace red with blue"), goes through several apps, or uses a button named after your words. If it stops working, the AI takes over, and its new way replaces the old one once it has worked twice. On a website it does not know by name, this starts once there is a file for that site; the AI can write the first one. Requests with "this" or "again", places on the screen, and text the AI made up are not kept. When it is stuck it asks you how you do it, and remembers the answer.
 
-**Your voice** is turned into text on this computer by NVIDIA's [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) model (CC BY 4.0). It knows English; `"languages": "european"` in the settings picks the version for 25 European languages, such as French, German, Italian, Polish, Portuguese and Spanish, which hears by itself which one you speak. Commands that need no AI, such as "scroll down", are English only. The first time, it downloads about 660 MB and checks it. It takes about 800 MB of memory while you talk, and lets go of it after five minutes. The microphone is open only while you hold, on the first run's page that tries it, and while hands-free is on. With `speech` in the settings, the audio goes to the service you name instead.
+**Your voice** is turned into text on this computer by NVIDIA's [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) model (CC BY 4.0). It knows English; `"languages": "european"` in the settings picks the version for 25 European languages, such as French, German, Italian, Polish, Portuguese and Spanish, which hears by itself which one you speak. Commands that need no AI, such as "scroll down", are English only. Names it gets wrong go under "Your words" in the settings: in our test with 24 names in 144 sentences from computer voices, it got 119 right with them and 47 without. Understanding then takes up to a third longer, and in minutes of dictation a few more small words can be wrong. The first time, it downloads about 660 MB and checks it. It takes about 800 MB of memory while you talk, and lets go of it after five minutes. The microphone is open only while you hold, on the first run's page that tries it, and while hands-free is on. With `speech` in the settings, the audio goes to the service you name instead.
 
 **The voice that answers** is one of your system's, if you switch reading aloud on. On Windows and macOS you can also pick a natural one, [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (Apache 2.0). It runs on your computer and sounds much more like a person, but it downloads 360 MB, starts one to four seconds later, takes about 550 MB of memory while it reads, and knows English only. The Voice page of the settings says so before it downloads anything, and can delete it again.
 
@@ -141,7 +142,7 @@ Known names: `claude`, `chatgpt` or `codex`, `gemini`, `grok`, `cursor`, `copilo
 
 **How it looks.** In the settings under Orb: small, medium or large, with or without movement, and whether it shrinks to a small dot while idle.
 
-**More than one request.** Ask again while the orb is working: Claude Code takes it in at once, and with other AIs it waits its turn, up to five. A waiting request is about the app you were in when you said it. Esc twice drops them all, and so does one that fails, because the next can depend on it.
+**More than one request.** Ask again while the orb is working: Claude Code takes it in at once, and AIs used with a key or an address before their next step. With other apps, such as Cursor, it waits its turn, up to five. A waiting request is about the app you were in when you said it. Esc twice drops them all, and so does one that fails, because the next can depend on it.
 
 **A plan you already pay for, behind the orb.** Besides Claude Code, the orb can use any AI app that speaks the [Agent Client Protocol](https://agentclientprotocol.com). For a ChatGPT plan, run `npm install -g @agentclientprotocol/codex-acp`, sign in once with `codex login`, and say "use codex to ...". The app gets SpaceLaunch's tools only: SpaceLaunch refuses it any other tool, and closes it if it runs a command or changes a file by itself. An app that does so without a word cannot be caught. For another app, give its command: `"agents": { "mine": { "run": ["mine"], "acp": ["mine", "acp"] } }`.
 
@@ -184,6 +185,7 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
   "hotkey": "Ctrl+Space",
   "mic": "realtek",
   "languages": "english",
+  "words": ["Priya", "Grafana", "kubectl"],
   "instructions": "Call me Sam. Use Outlook for mail.",
   "speech": { "url": "https://api.openai.com/v1", "model": "MODEL", "key_env": "OPENAI_API_KEY" },
   "skills": "C:/Users/me/notes/app-skills",
@@ -196,6 +198,8 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
 - `hotkey`: held to talk. `mic`: part of a microphone's name; without it, the system's default.
 - `speech`: an online speech service. Leave it out to keep your voice on this computer.
 - `languages`: `english`, or `european` for 25 languages. For any other language, use `speech`.
+- `words`: up to 50 names and terms it should expect when you speak, written as you want to see them. They count from the next recording on. List a first and a last name separately. The model on this computer skips one with a sign that it cannot write, such as "+", "#", "&" or ":". A `speech` service gets all of them with every recording.
+- `repeat`: the AI sessions that start again and again, such as `{ "when": "every weekday at 9:00", "who": "claude", "folder": "...", "task": "run the tests" }`. Easier by voice, see above; one that you write here yourself starts at once if its time today is over. `config.json.repeated` beside the settings holds the day each last ran.
 - `instructions`: what you want every AI to know or do. They go to Claude and to models you use by key or on this computer; other AI apps have a file of their own for this.
 - `skills`: the folder for what it learned; without it, a `skills` folder beside the settings. What has worked only once is in `practice.json` beside the settings.
 - `notes`: a folder of your own notes the AI may search, for example an Obsidian vault. Without it, it has none.
@@ -285,3 +289,5 @@ Of the services in Settings only OpenAI was used with a real key. Behind the orb
 MIT, see `LICENSE` and `NOTICE`. Not affiliated with OpenAI, Anthropic or any AI named here.
 
 [![As seen on Open Source Alternatives](https://www.opensourcealternatives.to/badge-osa.svg)](https://www.opensourcealternatives.to)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-ritvikdayal-spacelaunch-bbdf96a3/badge.svg)](https://www.tensorblock.co/mcp/servers/github-ritvikdayal-spacelaunch-bbdf96a3)
+

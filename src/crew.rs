@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use crate::config::{self, Agent, Config, find_program};
 use crate::hand::Consent;
 use crate::platform::Family;
+use crate::timetable::{self, Entry, Times};
 
 /// What to do with a session.
 #[derive(Clone, Debug, PartialEq)]
@@ -41,8 +42,12 @@ pub enum Order {
     After(String, Box<Order>),
     /// Once so many minutes are over.
     In(u64, Box<Order>),
+    /// Again and again; None: the time was missing or not clear.
+    Every(Option<Times>, Box<Order>),
     /// Drop all that waits for a session or a time.
     Forget,
+    /// Drop all that comes again and again.
+    ForgetEvery,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -173,15 +178,29 @@ static IN: LazyLock<Regex> = LazyLock::new(|| {
 static IT: LazyLock<Regex> = LazyLock::new(|| re(r"^(tell|read(?: me)?|open|stop) it\b"));
 static FORGET: LazyLock<Regex> =
     LazyLock::new(|| re(r"^(?:forget|cancel|drop) what(?: waits|(?:'s| is|\u{2019}s) waiting)$"));
+/// Something that is to repeat, in words that `timetable` may not know.
+static START_LATER: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"^(?:(?:every|each) (?:(?:single|other|second|third|few|half|\d+\S*) )?(?:\w*days?|weekends?|weeks?|months?|mornings?|afternoons?|evenings?|nights?|noon|midnight|hours?|minutes?)\b",
+        r"|(?:daily|hourly|weekly|nightly)\b|on (?:weekends|\w+days)\b|at .{1,30}? (?:every|each|daily|on \w+days)\b)",
+        r".*?\b(?:start|launch|run|ask|tell|use|have|get|let) (.+)$"
+    ))
+});
+static FORGET_EVERY: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^(?:forget|cancel|drop|stop) (?:what|everything that) repeats$"));
 static STOP: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:stop|end|cancel|quit)(?: the| my)? (.+?) session$"));
 
 /// The order in what the user said; None when it is about something else.
 pub fn heard(said: &str, settings: &Config) -> Option<Order> {
+    let said = crate::instant::plain(said);
+    let said = said.trim_end_matches('?').trim();
+    // Also when no folder is allowed any more.
+    if FORGET_EVERY.is_match(said) {
+        return Some(Order::ForgetEvery);
+    }
     if settings.projects.is_empty() {
         return None;
     }
-    let said = crate::instant::plain(said);
-    let said = said.trim_end_matches('?').trim();
     let one = |r: &Regex| {
         r.captures(said)
             .and_then(|c| Some(c.iter().skip(1).flatten().next()?.as_str().to_string()))
@@ -191,6 +210,23 @@ pub fn heard(said: &str, settings: &Config) -> Option<Order> {
     }
     if FORGET.is_match(said) {
         return Some(Order::Forget);
+    }
+    let every = timetable::heard(said);
+    let then = every.and_then(|(_, then)| heard(then, settings));
+    if let (Some((times, _)), Some(Order::Start { task, .. })) = (every, &then)
+        && !task.is_empty()
+    {
+        return Some(Order::Every(times, Box::new(then?)));
+    }
+    // Only a new session with a task can repeat. An AI would do it now, so what is
+    // not clear must not get there.
+    let start = || {
+        START_LATER
+            .captures(said)
+            .and_then(|c| heard(&format!("start {}", &c[1]), settings))
+    };
+    if let Some(order) = then.or_else(start) {
+        return Some(Order::Every(None, Box::new(order)));
     }
     if let Some(c) = IN.captures(said) {
         let order = heard(c.get(2)?.as_str(), settings)?;
@@ -290,7 +326,8 @@ fn minutes(said: &str) -> Option<u64> {
 pub fn may_begin(said: &str) -> bool {
     let said = crate::instant::plain(said);
     let Ok(settings) = config::load() else { return false };
-    let begins = || WHEN.is_match(&said) || IN.captures(&said).is_some_and(|c| c.get(2).is_none());
+    let is_time = || timetable::heard(&said).is_some_and(|(_, then)| then.is_empty());
+    let begins = || WHEN.is_match(&said) || IN.captures(&said).is_some_and(|c| c.get(2).is_none()) || is_time();
     heard(&said, &settings).is_some() || !settings.projects.is_empty() && begins()
 }
 
@@ -298,6 +335,7 @@ pub fn may_begin(said: &str) -> bool {
 pub fn watch(mut tell: impl FnMut(String) -> bool) {
     let (mut theirs, mut own) = (Watch::default(), Watch::default());
     let mut last: Option<(Vec<Mark>, Instant)> = None;
+    let mut broken = false;
     loop {
         // Off costs nothing, and turning it on needs no restart.
         let on = config::load().map(|c| !c.projects.is_empty());
@@ -315,6 +353,23 @@ pub fn watch(mut tell: impl FnMut(String) -> bool) {
                 }
                 last = None;
                 continue;
+            }
+            match do_again() {
+                Ok(None) => broken = false,
+                Ok(Some(news)) => {
+                    if !tell(news) {
+                        return;
+                    }
+                    last = None;
+                    continue;
+                }
+                // Said once, not every two seconds.
+                Err(e) if !std::mem::replace(&mut broken, true) => {
+                    if !tell(format!("What repeats does not run: {e}")) {
+                        return;
+                    }
+                }
+                Err(_) => {}
             }
             let marks = marks();
             if last.as_ref().is_none_or(|(old, at)| is_due(old, &marks, at.elapsed())) {
@@ -379,7 +434,10 @@ pub enum Deed {
     /// The order, because "read it" is to read what is said by then.
     After(Worker, Order, Box<Deed>),
     In(u64, Order, Box<Deed>),
+    /// A session with this program, in this folder, with this task, in a terminal or not.
+    Every(Times, String, PathBuf, String, bool),
     Forget,
+    ForgetEvery,
 }
 
 /// What waits for a time. The clock goes on while the computer sleeps.
@@ -427,6 +485,27 @@ fn do_due(now: SystemTime) -> Option<String> {
     let said = format!("It is time to {}, once {} is done.", deed.brief(), w.name);
     LATER.lock().ok()?.push((w, order, deed));
     Some(said)
+}
+
+/// Start the first that is due today. None: nothing is.
+fn do_again() -> Result<Option<String>, String> {
+    let Some(e) = timetable::take_due(&crate::platform::clock())? else {
+        return Ok(None);
+    };
+    let brief = format!("start {} in {}", e.who, last_part(&e.folder));
+    let order = Order::Start {
+        who: e.who,
+        folder: e.folder.display().to_string(),
+        task: e.task,
+        terminal: e.terminal,
+    };
+    // Only where that is still allowed.
+    let done = config::load().and_then(|s| {
+        let deed = look_up(&order, &s, false)?.ok_or("nothing to start")?;
+        deed.act(&s, s.mode, &|| true)
+    });
+    let done = done.unwrap_or_else(|why| format!("it did not {brief}: {why}"));
+    Ok(Some(format!("{}: {done}", e.when)))
 }
 
 #[derive(Debug, PartialEq)]
@@ -516,7 +595,9 @@ impl Deed {
             Deed::Stop(w) => format!("stop {}", w.name),
             Deed::After(w, _, then) => format!("after {}, {}", w.name, then.brief()),
             Deed::In(m, _, then) => format!("in {}, {}", length(*m), then.brief()),
+            Deed::Every(times, who, folder, ..) => format!("start {who} in {}. {times}", last_part(folder)),
             Deed::Forget => "forget what waits".into(),
+            Deed::ForgetEvery => "forget what repeats".into(),
         }
     }
 
@@ -549,7 +630,18 @@ impl Deed {
                 format!("When the {} is done: {}?", of(w), then.brief()),
             ),
             Deed::In(m, _, then) => (self.brief(), format!("In {}: {}?", length(*m), then.brief())),
+            Deed::Every(times, who, folder, task, terminal) => {
+                let way = if *terminal { " in a terminal" } else { "" };
+                (
+                    format!("{times}: start {who}"),
+                    format!(
+                        "{times}: start {who}{way} in {} with this? It can change files there.\n\n{task}",
+                        folder.display()
+                    ),
+                )
+            }
             Deed::Forget => (self.brief(), "Forget all that waits?".into()),
+            Deed::ForgetEvery => (self.brief(), "Forget all that repeats?".into()),
         })
     }
 
@@ -609,6 +701,32 @@ impl Deed {
                 TIMED.lock().map_err(|e| e.to_string())?.push((at, order, *then));
                 Ok(said)
             }
+            Deed::Every(times, who, folder, task, terminal) => {
+                if !wanted() {
+                    return Err(STOPPED.into());
+                }
+                let place = last_part(&folder);
+                let trust = match who == "claude" && !terminal {
+                    true => " Claude has to trust that folder by then, or it opens and asks you first.",
+                    false => "",
+                };
+                timetable::add(Entry {
+                    when: times,
+                    who: who.clone(),
+                    folder,
+                    task,
+                    terminal,
+                })?;
+                Ok(format!(
+                    "{times}: start {who} in {place}. If SpaceLaunch is closed then, it happens once it is open, on the same day.{trust}"
+                ))
+            }
+            Deed::ForgetEvery => Ok(if timetable::clear()? == 0 {
+                "Nothing repeats."
+            } else {
+                "Forgotten."
+            }
+            .into()),
             Deed::Forget => {
                 let n = waiting() + crate::until::forget();
                 LATER.lock().map_err(|e| e.to_string())?.clear();
@@ -623,7 +741,7 @@ impl Deed {
 /// meant something else. `by_ai`: only what is in the folders the user named.
 pub fn look_up(order: &Order, settings: &Config, by_ai: bool) -> Result<Option<Deed>, String> {
     let roots = &settings.projects;
-    if roots.is_empty() {
+    if roots.is_empty() && *order != Order::ForgetEvery {
         return Err(OFF.into());
     }
     if let Order::Start {
@@ -673,7 +791,11 @@ pub fn look_up(order: &Order, settings: &Config, by_ai: bool) -> Result<Option<D
             let times = timed
                 .iter()
                 .map(|(at, _, d)| format!("\nIn {}: {}.", length(left(at)), d.brief()));
-            Some(Deed::Say(sum_up(&workers) + &waits.chain(times).collect::<String>()))
+            let repeats = settings.repeat.iter();
+            let repeats = repeats.map(|e| format!("\n{}: start {} in {}.", e.when, e.who, last_part(&e.folder)));
+            Some(Deed::Say(
+                sum_up(&workers) + &waits.chain(times).chain(repeats).collect::<String>(),
+            ))
         }
         Order::After(which, then) => match (one(which, false)?, look_up(then, settings, by_ai)?) {
             (Some(w), Some(deed)) => Some(Deed::After(w, pinned(then)?, Box::new(deed))),
@@ -684,7 +806,22 @@ pub fn look_up(order: &Order, settings: &Config, by_ai: bool) -> Result<Option<D
             Some(deed) => Some(Deed::In(*m, pinned(then)?, Box::new(deed))),
             None => None,
         },
+        Order::Every(None, _) => {
+            return Err(
+                "Only starting an AI with a task can repeat. Say the days and the time first: \"every weekday at 9, start claude in web to run the tests\".".into(),
+            );
+        }
+        Order::Every(Some(times), then) => match look_up(then, settings, by_ai)? {
+            Some(Deed::Start {
+                who,
+                folder,
+                task,
+                terminal,
+            }) => Some(Deed::Every(*times, who, folder, task, terminal)),
+            _ => None,
+        },
         Order::Forget => Some(Deed::Forget),
+        Order::ForgetEvery => Some(Deed::ForgetEvery),
         Order::Tell { which, words: said } => match one(which, false)? {
             Some(w) => Some(Deed::Tell(w, words(said)?)),
             None => None,
@@ -1122,12 +1259,14 @@ fn without_run(args: &[String]) -> Vec<String> {
 
 /// The words for a command line: one line, and no option.
 fn words(task: &str) -> Result<String, String> {
-    let task = task.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut task = task.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Alone it could be the name of a command, as in "claude update".
+    if !task.is_empty() && !task.contains(' ') && !task.ends_with('.') {
+        task.push('.');
+    }
     match task.chars().count() {
         _ if task.starts_with('-') => Err("The task cannot start with a dash.".into()),
         n if n > LONGEST_TASK => Err("The task is too long.".into()),
-        // Alone it could be the name of a command, as in "claude update".
-        _ if !task.is_empty() && !task.contains(' ') => Ok(task + "."),
         _ => Ok(task),
     }
 }
@@ -1620,6 +1759,62 @@ mod tests {
     }
 
     #[test]
+    fn what_repeats_is_a_start_with_a_task() {
+        let (root, settings) = projects("every");
+        let hear = |s: &str| heard(s, &settings);
+        let start = Order::Start {
+            who: "claude".into(),
+            folder: "web".into(),
+            task: "run the tests".into(),
+            terminal: false,
+        };
+        let Some(Order::Every(Some(times), then)) = hear("Every weekday at 9, start claude in web to run the tests.")
+        else {
+            panic!("not heard")
+        };
+        assert_eq!(
+            (times.to_string().as_str(), *then),
+            ("Every weekday at 9:00", start.clone())
+        );
+        let every = Deed::Every(
+            times,
+            "claude".into(),
+            root.join("apps/web"),
+            "run the tests".into(),
+            false,
+        );
+        assert!(every.question().unwrap().1.contains("run the tests"));
+        let unclear = Order::Every(None, Box::new(start));
+        assert!(look_up(&unclear, &settings, false).is_err_and(|e| e.contains("days and the time")));
+        for unclear in [
+            "every weekday at 9 stop the web session",
+            "every day at 9 start claude in web",
+            "every weekday at half past nine, start claude in web to run the tests",
+            "every other day at 9, start claude in web to run the tests",
+            "every weekday at 9, ask claude in web to run the tests",
+            "at 9 every weekday, start claude in web to run the tests",
+            "daily at 9, start claude in web to run the tests",
+            "on weekdays at 9 have claude in web to run the tests",
+            "every hour run claude in web to run the tests",
+        ] {
+            assert!(matches!(hear(unclear), Some(Order::Every(None, _))), "{unclear}");
+        }
+        for other in [
+            "every day at 9 scroll down",
+            "every start is hard",
+            "every test fails, start claude in web to fix them",
+            "each time I run claude in web, it fails, why",
+        ] {
+            assert_eq!(hear(other), None, "{other}");
+        }
+        assert_eq!(hear("forget what repeats"), Some(Order::ForgetEvery));
+        let none = config::parse("{}").unwrap();
+        assert_eq!(heard("forget what repeats", &none), Some(Order::ForgetEvery));
+        assert!(look_up(&Order::ForgetEvery, &none, false).is_ok());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn hears_orders_and_nothing_else() {
         let (root, settings) = projects("hears");
         let heard = |s: &str| heard(s, &settings);
@@ -2100,6 +2295,11 @@ mod tests {
         assert!(words("--dangerously-skip-permissions").is_err() && words("  -x").is_err());
         assert_eq!(words("fix\n it ").unwrap(), "fix it");
         assert_eq!(words("update").unwrap(), "update.", "not the command of that name");
+        assert_eq!(words("update.").unwrap(), "update.", "again, for what repeats");
+        assert!(
+            words(&"a".repeat(LONGEST_TASK)).is_err(),
+            "it would be too long the next time"
+        );
         let codex = unseen("codex", &[], Some("0199"), "go on").unwrap().join(" ");
         assert_eq!(
             codex,

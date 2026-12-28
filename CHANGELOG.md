@@ -5,8 +5,22 @@ What changed for users, newest first. A pull request that users notice adds a li
 ## Unreleased
 
 **New**
+- AI sessions that repeat: "every weekday at 9, start claude in web to run the tests". It survives a restart. If the computer was asleep, it runs later that day, and never twice. "What's running" lists what repeats, "forget what repeats" drops it.
+- Your words: list the names and terms you use in the settings under Voice, and it writes them right far more often when you say them. In our test with 24 names in 144 sentences from computer voices, 119 were right instead of 47. Everyday sentences stayed as they were.
+- ChatGPT, DeepSeek, local models and the others that you use with a key or an address now take in what you add while they work, before their next step. Until now that worked with Claude only, and they finished the old request first.
 - Hands-free with a natural voice, and a headset or quiet speakers: talk while an answer is read aloud. It gets quieter at once, stops when it understood you, takes what you say as your next request, and tells the AI how much of its answer you heard. With louder speakers it still listens only after the answer. Voices of the system cannot do this. It finds out by itself, while it reads, whether the microphone hears that voice.
 - Hands-free: say only "stop" and what the orb is doing ends, also what waits in line. It goes on listening.
+
+## 0.11.2 (2026-12-28)
+
+Your AI sees your apps as they are now, and forms take less time again.
+
+**Fixed**
+- Windows: after a pause, the first picture your AI got could show the app as it was seconds before. It now waits a moment for the current one.
+- Windows: after a window got bigger, your AI saw only its old area, with black around it, until the app drew something again. It sees all of it at once now.
+
+**Faster**
+- Steps that press, fill in or check something by its name read only the app's controls and no longer take a picture each. Your AI still gets a new one after each go. The form from 0.11.1 went from 0.89 to 0.72 seconds in the same test.
 
 ## 0.11.1 (2026-12-28)
 
