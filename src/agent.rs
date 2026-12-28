@@ -371,7 +371,12 @@ fn work(
     let mut acted = false;
     let mut unsaved = 0;
     for _ in 0..MAX_STEPS {
+        let before = messages.len();
         let mut reply = chat(messages)?;
+        if messages.len() > before {
+            // The user said more, so what failed or was done twice counts anew.
+            (last, why, failed) = ((Value::Null, 0), None, 0);
+        }
         let mut results = Vec::new();
         let (mut only_learned, mut only_lessons) = (true, true);
         while let Some(name) = reply.call(results.len())? {
@@ -443,6 +448,8 @@ fn work(
             }
         }
         if done {
+            // So the next request does not look like more of this one.
+            messages.push(json!({ "role": "assistant", "content": said }));
             return Ok(said);
         }
         if let Some(data) = screen.filter(|_| images) {
@@ -887,6 +894,25 @@ mod tests {
     }
 
     #[test]
+    fn what_the_user_adds_gives_new_tries() {
+        let mut turn = 0;
+        let mut chat = |m: &mut Vec<Value>| {
+            turn += 1;
+            if turn == MAX_FAILED {
+                m.push(json!({ "role": "user", "content": "it is in the File menu" }));
+            }
+            match turn {
+                t if t <= MAX_FAILED + 1 => says(
+                    json!({ "tool_calls": [{ "id": "1", "function": { "name": "attach", "arguments": json!({ "app": t }).to_string() } }] }),
+                ),
+                _ => says(json!({ "content": "done" })),
+            }
+        };
+        let mut m = vec![json!({ "role": "user", "content": "x" })];
+        assert_eq!(run(&mut m, false, &mut chat, |_| Err("no".into())).unwrap(), "done");
+    }
+
+    #[test]
     fn an_answer_that_comes_with_what_was_learned_is_the_last() {
         let learn = |said: &str| {
             says(
@@ -897,7 +923,9 @@ mod tests {
         let mut m = vec![json!({ "role": "user", "content": "x" })];
         let mut ask = |m: &mut Vec<Value>| run(m, false, |_| turns.pop().unwrap(), |_| Ok(vec![])).unwrap();
         assert_eq!(ask(&mut m), "It is 408.");
-        assert_eq!(m.last().unwrap()["role"], "tool", "every call has its result");
+        assert_eq!(m[m.len() - 2]["role"], "tool", "every call has its result");
+        m.push(json!({ "role": "user", "content": "scroll down" }));
+        assert_eq!(requests(&m), [0, m.len() - 1], "what follows is a request of its own");
         assert_eq!(ask(&mut m), "later", "without words it is asked again");
     }
 
