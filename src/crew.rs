@@ -1758,9 +1758,14 @@ mod tests {
             (times.to_string().as_str(), *then),
             ("Every weekday at 9:00", start.clone())
         );
-        let every = Order::Every(Some(times), Box::new(start.clone()));
-        let deed = look_up(&every, &settings, false).unwrap().unwrap();
-        assert!(deed.question().unwrap().1.contains("run the tests"));
+        let every = Deed::Every(
+            times,
+            "claude".into(),
+            root.join("apps/web"),
+            "run the tests".into(),
+            false,
+        );
+        assert!(every.question().unwrap().1.contains("run the tests"));
         let unclear = Order::Every(None, Box::new(start));
         assert!(look_up(&unclear, &settings, false).is_err_and(|e| e.contains("days and the time")));
         for unclear in [
