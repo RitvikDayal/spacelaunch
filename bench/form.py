@@ -70,12 +70,12 @@ def open_form(profile, name):
     go_on()
     subprocess.Popen([edge(), "--app=" + FORM + "#" + name[3:], "--user-data-dir=" + profile, "--no-first-run"])
     end = time.time() + 15
-    while not windows(name + " "):
+    while not (found := windows(name + " ")):
         go_on()
         if time.time() > end:
             raise RuntimeError("Edge did not open the form.")
         time.sleep(0.1)
-    window = windows(name + " ")[0]
+    window = found[0]
     time.sleep(1.5)
     u.MoveWindow(P(window), 200, 60, 1100, 900, True)
     for _ in range(20):
@@ -134,6 +134,7 @@ class SpaceLaunch:
         raise RuntimeError("SpaceLaunch stopped")
 
     def call(self, tool, **arguments):
+        go_on()
         answer = self.ask("tools/call", {"name": tool, "arguments": arguments})
         said = "\n".join(p.get("text", "") for p in answer["content"])
         if answer.get("isError"):
@@ -147,7 +148,7 @@ class SpaceLaunch:
 
 def one_run(exe, config, profile, note):
     name = "SL " + uuid.uuid4().hex[:8]
-    app = None
+    window = app = None
     try:
         window = open_form(profile, name)
         go_on()
@@ -165,7 +166,6 @@ def one_run(exe, config, profile, note):
         watcher = threading.Thread(target=watch, daemon=True)
         watcher.start()
         steps = ['fill "Name" "Asha Rao"', 'fill "City" "Pune"', 'press "Gift wrap"', f'fill "Note" "{note}"', 'press "Save draft"']
-        go_on()
         start = time.perf_counter()
         app.call("act", app="msedge", lines=steps)
         watcher.join(2)
@@ -177,8 +177,12 @@ def one_run(exe, config, profile, note):
     finally:
         if app:
             app.close()
-        for window in windows(name):
-            close(window)
+        # Edge may still be opening the form when a run is stopped.
+        end = time.time() + 5
+        while not (found := windows(name)) and not window and time.time() < end:
+            time.sleep(0.1)
+        for one in found:
+            close(one)
 
 
 def stopped(run):
@@ -248,12 +252,25 @@ def check():
         closed[0].wait(5)
     presses = iter([0, 1, 1, 0, 1])
     watch_esc(lambda: next(presses))
-    real = open_form
-    for opened in real, lambda *_: None:
-        globals()["open_form"] = opened
-        _, run = one_run("", "", "", "")
-        assert stopped(run), run
-    globals()["open_form"] = real
+    def never(*_):
+        raise AssertionError("it went on after Esc")
+
+    app.ask, real = never, (open_form, edge, windows)
+    try:
+        app.call("attach")
+        raise AssertionError("a tool was called after Esc")
+    except RuntimeError as e:
+        assert stopped({"why": str(e)})
+    # The window of a stopped run comes late, and is closed all the same.
+    late = iter([[], [], [7]])
+    shut = []
+    globals().update(edge=never, windows=lambda *_: next(late), close=shut.append)
+    _, run = one_run("", "", "", "")
+    assert stopped(run) and shut == [7], (run, shut)
+    globals().update(open_form=lambda *_: 7, windows=lambda *_: [7])
+    _, run = one_run("", "", "", "")
+    assert stopped(run), run
+    globals().update(zip(("open_form", "edge", "windows"), real))
     ESC.clear()
     runs = {"short": [{"ok": True, "ms": 900}, {"ok": False, "ms": 100}, {"ok": True, "ms": 1100}], "long": [{"ok": False, "ms": None}]}
     lines = table({"runs": runs}).splitlines()
