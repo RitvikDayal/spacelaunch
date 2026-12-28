@@ -4,6 +4,9 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**New**
+- Point while you speak: "move this one below that one". The AI hears what your pointer rested on, in order (Windows, in no-ask mode).
+
 **Fixed** ||  goto :error
 
 ## 0.12.0 (2026-12-28)
