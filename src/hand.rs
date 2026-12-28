@@ -1098,7 +1098,11 @@ impl Hand {
                 Ok(()) => {
                     // A line that is still being written can take seconds, and the app
                     // can change the text by then, so that one is confirmed at once.
-                    let arrived = self.arrived(&line, before.as_deref(), limit != Duration::MAX);
+                    let unreadable = self.front && platform::is_front(&self.app) && platform::is_unreadable();
+                    let arrived = match unreadable {
+                        true => Arrived::Yes,
+                        false => self.arrived(&line, before.as_deref(), limit != Duration::MAX),
+                    };
                     let t = Typed {
                         r,
                         line,
@@ -1492,9 +1496,6 @@ impl Hand {
         let (Line::Type { text } | Line::TypeElement { text, .. }) = line else {
             return Arrived::Yes;
         };
-        if self.front && platform::is_front(&self.app) && platform::is_unreadable() {
-            return Arrived::Yes;
-        }
         // At first only all of the text counts, as its start can be there while the
         // rest still comes, and only twice in a row, as the app can clear it again.
         let mut twice = false;

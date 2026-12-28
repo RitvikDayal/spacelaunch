@@ -1294,15 +1294,15 @@ fn a_line_that_comes_late_does_not_make_the_one_before_it_doubtful() {
 }
 
 #[test]
-fn a_step_uses_the_look_that_confirmed_the_text_before_it() {
+fn a_step_goes_on_from_a_look_that_was_just_taken() {
     let mut r = rig(false);
-    r.fake.tree.borrow_mut()[0].children[0].value = Some("cats".into());
-    let steps = [r#"fill "Search" "cats""#, r#"press "Bold""#];
-    // The first time also builds the rules, which can take longer than a look stays new.
-    act(&mut r, &steps).unwrap();
     // Counts down with every read of the controls.
-    r.esc_at.set(Some(100));
-    act(&mut r, &steps).unwrap();
-    // It is seven when the look that confirms the text is not used again.
-    assert_eq!(r.esc_at.get(), Some(100 - 6));
+    let reads = |r: &mut Rig| {
+        r.esc_at.set(Some(100));
+        act(r, &[r#"press "Bold""#]).unwrap();
+        100 - r.esc_at.get().unwrap()
+    };
+    let alone = reads(&mut r);
+    assert!(r.hand.is_there());
+    assert_eq!(reads(&mut r), alone - 1);
 }
