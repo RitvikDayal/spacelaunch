@@ -511,19 +511,20 @@ impl Accessibility for WinAx {
     }
 }
 
-/// What the outermost parts of a window call themselves, which can say more than its title.
-pub fn names(window: HWND) -> Vec<String> {
+/// What the outermost parts of a window call themselves, which can say more
+/// than its title. None when one of them does not answer.
+pub fn names(window: HWND) -> Option<Vec<String>> {
     // SAFETY: plain calls on COM objects made here; a closed window is an error.
-    let parts = || unsafe {
+    unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
-        let all = uia
-            .ElementFromHandle(window)?
-            .FindAll(TreeScope_Children, &uia.ControlViewCondition()?)?;
-        let name = |i| all.GetElement(i).and_then(|e| e.CurrentName()).map(|n| n.to_string());
-        windows::core::Result::Ok((0..all.Length()?).filter_map(|i| name(i).ok()).collect())
-    };
-    parts().unwrap_or_default()
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
+        let (window, all) = (uia.ElementFromHandle(window).ok()?, uia.ControlViewCondition().ok()?);
+        let parts = window.FindAll(TreeScope_Children, &all).ok()?;
+        let name = |i| parts.GetElement(i).and_then(|e| e.CurrentName());
+        (0..parts.Length().ok()?)
+            .map(|i| Some(name(i).ok()?.to_string()))
+            .collect()
+    }
 }
 
 /// The element at a screen point and the ones around it, for a click or a
