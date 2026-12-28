@@ -4,6 +4,10 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+## 0.11.0 (2026-12-28)
+
+What you teach it can check that it is in the right place before it goes on.
+
 **New**
 - A new step, `check "text"`: a taught task goes on only when the selected cell or control says just that. In Excel, a task with this step no longer takes "Net revenue" for "Revenue": it stops, and your AI takes over. Your AI is told to add the step to what you teach from now on; tasks you taught before stay as they are. Tried in Excel on Windows only.
 
