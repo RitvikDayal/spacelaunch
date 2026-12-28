@@ -180,6 +180,18 @@ pub(crate) fn to_front(pid: u32) -> bool {
     wait_for(Duration::from_millis(1500), there)
 }
 
+/// shortcut: Windows only so far; elsewhere the AI gets the window in front.
+pub fn choose(_: &str, part: Option<&str>) -> super::Chosen {
+    super::Chosen {
+        is_missing: part.is_some(),
+        ..Default::default()
+    }
+}
+
+pub fn is_elsewhere(_: &str, _: isize) -> bool {
+    false
+}
+
 /// Bring the app to the front, out of the Dock if it is minimized there.
 pub fn show(app: &str) {
     let Some(w) = somewhere(app) else { return };

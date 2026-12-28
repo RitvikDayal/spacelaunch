@@ -45,9 +45,13 @@ fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("input: {what}: {e}")
 }
 
-/// The window is the bound instance's (same pid, same start time).
+/// The window is the bound instance's (same pid, same start time), and no
+/// other one of it was chosen.
 fn owned_by(h: HWND, target: TargetBinding) -> bool {
-    !h.0.is_null() && probe::pid_of(h) == target.pid && probe::start_time(target.pid) == Some(target.start_time)
+    !h.0.is_null()
+        && probe::pid_of(h) == target.pid
+        && probe::start_time(target.pid) == Some(target.start_time)
+        && !probe::is_aside(h)
 }
 
 /// The target's control that takes keys: the thread's focus window; when
@@ -70,7 +74,8 @@ pub(super) fn focus_window(target: TargetBinding) -> Result<HWND, String> {
             ..Default::default()
         };
         let candidates = if GetGUIThreadInfo(thread, &mut gui).is_ok() {
-            [gui.hwndFocus, gui.hwndCaret, gui.hwndActive].map(|h| h.0 as isize)
+            // One thread can have several windows, and only one of them is used.
+            [gui.hwndFocus, gui.hwndCaret, gui.hwndActive].map(|h| if probe::is_aside(h) { 0 } else { h.0 as isize })
         } else {
             [0; 3]
         };

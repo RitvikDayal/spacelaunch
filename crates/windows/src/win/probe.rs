@@ -3,6 +3,7 @@
 //! [`crate::winlist`]; this only reads the raw values.
 
 use std::ffi::c_void;
+use std::sync::{Mutex, PoisonError};
 
 use spacelaunch_client_core::privacy::{ProcessProbe, WindowInfo};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
@@ -12,9 +13,10 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowDisplayAffinity, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED,
-    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    EnumChildWindows, EnumWindows, GA_ROOT, GUITHREADINFO, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW,
+    GetGUIThreadInfo, GetWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -205,9 +207,100 @@ fn raw_window(h: HWND) -> RawWindow {
     }
 }
 
+/// The one window of an app that is used, when it has several.
+struct One {
+    window: isize,
+    pid: u32,
+    path: Option<String>,
+    class: String,
+    /// Those there were then, also of another process of that app.
+    others: Vec<isize>,
+}
+
+static ONE: Mutex<Option<One>> = Mutex::new(None);
+
+/// Leave the other windows of its app out of `windows` from now on. None: use all.
+pub fn use_only(window: Option<(isize, Vec<isize>)>) {
+    *ONE.lock().unwrap_or_else(PoisonError::into_inner) = window.map(|(window, others)| {
+        let pid = pid_of(hwnd(window));
+        One {
+            window,
+            pid,
+            path: image_path(pid),
+            class: class_name(hwnd(window)),
+            others,
+        }
+    });
+}
+
+/// Whether this window, or the one it is in or belongs to, is not to be used.
+pub fn is_aside(h: HWND) -> bool {
+    let one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    one.as_ref().is_some_and(|one| is_beside(one, h))
+}
+
+fn is_beside(one: &One, h: HWND) -> bool {
+    // SAFETY: a plain query; null for a stale handle.
+    let mut top = unsafe { GetAncestor(h, GA_ROOT) };
+    // Owner by owner: GA_ROOTOWNER stops at a dialog without WS_POPUP, as WPF makes them.
+    for _ in 0..16 {
+        if top.0 as isize == one.window {
+            return false;
+        }
+        if one.others.contains(&(top.0 as isize)) {
+            return true;
+        }
+        match owner(top) {
+            Some(owner) => top = owner,
+            None => break,
+        }
+    }
+    // One that opened since then.
+    // shortcut: the lists of web pages in older Chromium, as in some desktop apps, do
+    // not say whose they are; let those through when someone needs them.
+    let pid = pid_of(top);
+    // The path takes a while to get, and this is asked for every open window.
+    pid == one.pid || class_name(top) == one.class && one.path.is_some() && image_path(pid) == one.path
+}
+
+/// The window that this one was opened for.
+fn owner(h: HWND) -> Option<HWND> {
+    // SAFETY: plain queries with a valid out pointer; none or a stale handle is an error.
+    unsafe {
+        if let Ok(owner) = GetWindow(h, GW_OWNER) {
+            return Some(owner);
+        }
+        let mut now = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        GetGUIThreadInfo(GetWindowThreadProcessId(h, None), &mut now).ok()?;
+        // Classic menus and lists have no owner, but only one of them can be open.
+        let of = match class_name(h).as_str() {
+            "#32768" => now.hwndMenuOwner,
+            "ComboLBox" => now.hwndFocus,
+            _ => return None,
+        };
+        Some(GetAncestor(of, GA_ROOT)).filter(|o| !o.is_invalid() && *o != h)
+    }
+}
+
 /// Visible top-level windows with their app instance, topmost first.
-pub fn windows() -> Vec<(isize, WindowInfo)> {
+pub fn all_windows() -> Vec<(isize, WindowInfo)> {
     winlist::window_infos(&raw_windows(), &start_time)
+}
+
+/// Those that may be used: `all_windows` without the ones set aside.
+pub fn windows() -> Vec<(isize, WindowInfo)> {
+    let mut all = all_windows();
+    all.retain(|(h, _)| !is_aside(hwnd(*h)));
+    all
+}
+
+/// Whether another window owns this one, as an app's window owns its dialogs.
+pub fn is_owned(h: HWND) -> bool {
+    // SAFETY: a plain question about a window handle; none or a stale one is an error.
+    unsafe { GetWindow(h, GW_OWNER) }.is_ok_and(|o| !o.is_invalid())
 }
 
 /// On-screen password manager windows, `[x, y, w, h]` (winlist::password_manager_rects).
@@ -229,6 +322,98 @@ impl ProcessProbe for WinProbe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, CreateWindowExW, DestroyWindow, EndMenu, MF_STRING, SetTimer, TPM_LEFTALIGN,
+        TrackPopupMenu, WS_CAPTION, WS_POPUP,
+    };
+    use windows::core::{HSTRING, w};
+
+    #[test]
+    fn a_window_that_opens_later_is_left_out_unless_it_belongs_to_the_chosen_one() {
+        // Never shown: only their handles count here.
+        // SAFETY: plain calls; the windows are closed at the end by this same thread.
+        let open = |title: &str, style, owner: Option<HWND>| unsafe {
+            CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                &HSTRING::from(title),
+                style,
+                0,
+                0,
+                9,
+                9,
+                owner,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let chosen = open("chosen", WS_POPUP, None);
+        let one = One {
+            window: chosen.0 as isize,
+            pid: std::process::id(),
+            path: None,
+            class: String::new(),
+            others: Vec::new(),
+        };
+        let later = [
+            open("", WS_POPUP, Some(chosen)),
+            open("a dialog", WS_CAPTION, Some(chosen)),
+            open("other", WS_POPUP, None),
+            open("", WS_POPUP, None),
+        ];
+        assert_eq!(later.map(|h| is_beside(&one, h)), [false, false, true, true]);
+        assert!(!is_beside(&one, chosen));
+        for h in later.into_iter().chain([chosen]) {
+            // SAFETY: see above.
+            unsafe { DestroyWindow(h) }.unwrap();
+        }
+    }
+
+    /// Shows a small menu for a moment: `cargo test -p spacelaunch-windows -- --ignored classic_menu`.
+    #[test]
+    #[ignore = "opens a menu on the screen"]
+    fn a_classic_menu_counts_for_the_window_that_opened_it() {
+        // SAFETY: plain calls; the windows and the menu are closed by this same thread.
+        unsafe {
+            let open = || {
+                let (class, none) = (w!("STATIC"), Default::default());
+                CreateWindowExW(none, class, None, WS_POPUP, 0, 0, 9, 9, None, None, None, None).unwrap()
+            };
+            let (chosen, other) = (open(), open());
+            let pid = std::process::id();
+            let look = std::thread::spawn(move || {
+                let started = std::time::Instant::now();
+                loop {
+                    let menu =
+                        |h: &HWND| pid_of(*h) == pid && class_name(*h) == "#32768" && IsWindowVisible(*h).as_bool();
+                    let mut all: Vec<HWND> = Vec::new();
+                    let _ = EnumWindows(Some(collect), LPARAM(&raw mut all as isize));
+                    if let Some(menu) = all.into_iter().find(menu) {
+                        break Some(owner(menu).map(|h| h.0 as isize));
+                    }
+                    if started.elapsed().as_secs() > 5 {
+                        break None;
+                    }
+                }
+            });
+            let menu = CreatePopupMenu().unwrap();
+            AppendMenuW(menu, MF_STRING, 1, w!("test")).unwrap();
+            SetTimer(Some(chosen), 1, 700, Some(close_menu));
+            let _ = TrackPopupMenu(menu, TPM_LEFTALIGN, 9, 9, None, chosen, None);
+            let of = look.join().unwrap();
+            for h in [chosen, other] {
+                DestroyWindow(h).unwrap();
+            }
+            assert_eq!(of, Some(Some(chosen.0 as isize)));
+        }
+    }
+
+    unsafe extern "system" fn close_menu(_: HWND, _: u32, _: usize, _: u32) {
+        // SAFETY: a plain call.
+        let _ = unsafe { EndMenu() };
+    }
 
     #[test]
     fn a_live_process_has_a_stable_start_time_and_an_exited_one_has_none() {

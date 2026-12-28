@@ -30,13 +30,13 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomationElement, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
     IUIAutomationLegacyIAccessiblePattern, IUIAutomationScrollPattern, IUIAutomationSelectionItemPattern,
     IUIAutomationTextPattern, IUIAutomationTogglePattern, IUIAutomationTreeWalker, IUIAutomationValuePattern,
-    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character, TreeScope_Subtree,
-    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
-    UIA_E_TIMEOUT, UIA_ExpandCollapsePatternId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId,
-    UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId,
-    UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID,
-    UIA_ProcessIdPropertyId, UIA_RangeValueMaximumPropertyId, UIA_RangeValueValuePropertyId, UIA_ScrollPatternId,
-    UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character, TreeScope_Children,
+    TreeScope_Subtree, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId,
+    UIA_ControlTypePropertyId, UIA_E_TIMEOUT, UIA_ExpandCollapsePatternId, UIA_HasKeyboardFocusPropertyId,
+    UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId,
+    UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId,
+    UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_RangeValueMaximumPropertyId, UIA_RangeValueValuePropertyId,
+    UIA_ScrollPatternId, UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
     UIA_WindowIsModalPropertyId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -62,6 +62,7 @@ const _: () = {
     assert!(UIA_IsDialogPropertyId.0 == property::IS_DIALOG);
     assert!(UIA_HasKeyboardFocusPropertyId.0 == property::HAS_KEYBOARD_FOCUS);
     assert!(UIA_NativeWindowHandlePropertyId.0 == property::NATIVE_WINDOW_HANDLE);
+    assert!(windows::Win32::UI::Accessibility::UIA_IsOffscreenPropertyId.0 == property::IS_OFFSCREEN);
 };
 
 /// Bounds of one read, so a huge app cannot stall the session.
@@ -219,6 +220,7 @@ impl WinAx {
                 process_id: e.CachedProcessId().unwrap_or(0) as u32,
                 class_name: e.CachedClassName().map(|s| s.to_string()).unwrap_or_default(),
                 is_dialog: cached_bool(e, property::IS_DIALOG),
+                is_offscreen: cached_bool(e, property::IS_OFFSCREEN),
                 is_modal: cached_bool(e, property::WINDOW_IS_MODAL),
                 toggle: cached_state(e, property::TOGGLE_STATE),
                 selected: cached_state(e, property::IS_SELECTED),
@@ -438,6 +440,7 @@ impl Accessibility for WinAx {
                 }
             };
             let mut e = self.read(&root, false, 0)?;
+            uia::drop_hidden_pages(&mut e);
             map_rects(&mut e, region, frame);
             self.last.push(e);
         }
@@ -505,6 +508,22 @@ impl Accessibility for WinAx {
             take_keyboard(&live, target);
         }
         Ok(act.via())
+    }
+}
+
+/// What the outermost parts of a window call themselves, which can say more
+/// than its title. None when one of them does not answer.
+pub fn names(window: HWND) -> Option<Vec<String>> {
+    // SAFETY: plain calls on COM objects made here; a closed window is an error.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
+        let (window, all) = (uia.ElementFromHandle(window).ok()?, uia.ControlViewCondition().ok()?);
+        let parts = window.FindAll(TreeScope_Children, &all).ok()?;
+        let name = |i| parts.GetElement(i).and_then(|e| e.CurrentName());
+        (0..parts.Length().ok()?)
+            .map(|i| Some(name(i).ok()?.to_string()))
+            .collect()
     }
 }
 

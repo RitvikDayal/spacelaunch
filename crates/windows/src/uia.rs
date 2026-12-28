@@ -72,8 +72,10 @@ pub mod property {
     /// system knows it (an older one refuses the id).
     pub const IS_DIALOG: i32 = 30174;
     pub const NATIVE_WINDOW_HANDLE: i32 = 30020;
+    pub const IS_OFFSCREEN: i32 = 30022;
 
-    pub const CACHED: [i32; 10] = [
+    pub const CACHED: [i32; 11] = [
+        IS_OFFSCREEN,
         BOUNDING_RECTANGLE,
         PROCESS_ID,
         CONTROL_TYPE,
@@ -208,6 +210,8 @@ pub struct UiaElement {
     pub process_id: u32,
     /// BoundingRectangle mapped to frame pixels by the backend.
     pub rect: [i64; 4],
+    /// UIA_IsOffscreenPropertyId.
+    pub is_offscreen: bool,
     /// UIA_ClassNamePropertyId.
     pub class_name: String,
     /// UIA_IsDialogPropertyId.
@@ -250,6 +254,29 @@ pub fn to_ax(e: &UiaElement, start_time: &dyn Fn(u32) -> Option<u64>) -> AxNode 
         } else {
             e.children.iter().map(|c| to_ax(c, start_time)).collect()
         },
+    }
+}
+
+/// A browser also lists the pages of its other tabs, at the places they would
+/// have. Leave those out, unless every page is hidden: another window can
+/// cover the browser.
+pub fn drop_hidden_pages(window: &mut UiaElement) {
+    fn any_seen(e: &UiaElement) -> bool {
+        match e.control_type == control::DOCUMENT {
+            true => !e.is_offscreen,
+            false => e.children.iter().any(any_seen),
+        }
+    }
+    // What is inside a page can be out of view and still be reached by scrolling.
+    fn drop(e: &mut UiaElement) {
+        e.children
+            .retain(|c| c.control_type != control::DOCUMENT || !c.is_offscreen);
+        for c in e.children.iter_mut().filter(|c| c.control_type != control::DOCUMENT) {
+            drop(c);
+        }
+    }
+    if any_seen(window) {
+        drop(window);
     }
 }
 
@@ -443,6 +470,33 @@ pub fn plan_act(e: &UiaElement, action: &AxAction, current: Option<&str>, backgr
 mod tests {
     use super::*;
     use spacelaunch_client_core::privacy::element_table;
+
+    #[test]
+    fn pages_of_hidden_tabs_are_left_out() {
+        let page = |name: &str, is_offscreen, children| UiaElement {
+            control_type: control::DOCUMENT,
+            name: name.into(),
+            is_offscreen,
+            children,
+            ..Default::default()
+        };
+        let window = |pages| UiaElement {
+            children: vec![UiaElement {
+                children: pages,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let names = |w: &UiaElement| -> Vec<String> { w.children[0].children.iter().map(|c| c.name.clone()).collect() };
+        let frame = page("frame further down", true, vec![]);
+        let mut w = window(vec![page("other tab", true, vec![]), page("shown", false, vec![frame])]);
+        drop_hidden_pages(&mut w);
+        assert_eq!(names(&w), ["shown"]);
+        assert_eq!(w.children[0].children[0].children.len(), 1);
+        let mut covered = window(vec![page("a", true, vec![]), page("b", true, vec![])]);
+        drop_hidden_pages(&mut covered);
+        assert_eq!(names(&covered), ["a", "b"]);
+    }
 
     #[test]
     fn a_document_is_not_a_text_field() {
