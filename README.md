@@ -199,7 +199,7 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
 - `speech`: an online speech service. Leave it out to keep your voice on this computer.
 - `languages`: `english`, or `european` for 25 languages. For any other language, use `speech`.
 - `words`: up to 50 names and terms it should expect when you speak, written as you want to see them. They count from the next recording on. List a first and a last name separately. The model on this computer skips one with a sign that it cannot write, such as "+", "#", "&" or ":". A `speech` service gets all of them with every recording.
-- `repeat`: the AI sessions that start again and again, such as `{ "when": "every weekday at 9:00", "who": "claude", "folder": "...", "task": "run the tests" }`. Easier by voice, see above; one that you write here yourself starts at once if its time today is over. `repeated.json` beside the settings holds the day each last ran.
+- `repeat`: the AI sessions that start again and again, such as `{ "when": "every weekday at 9:00", "who": "claude", "folder": "...", "task": "run the tests" }`. Easier by voice, see above; one that you write here yourself starts at once if its time today is over. `config.json.repeated` beside the settings holds the day each last ran.
 - `instructions`: what you want every AI to know or do. They go to Claude and to models you use by key or on this computer; other AI apps have a file of their own for this.
 - `skills`: the folder for what it learned; without it, a `skills` folder beside the settings. What has worked only once is in `practice.json` beside the settings.
 - `notes`: a folder of your own notes the AI may search, for example an Obsidian vault. Without it, it has none.

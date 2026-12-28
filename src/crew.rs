@@ -1258,12 +1258,14 @@ fn without_run(args: &[String]) -> Vec<String> {
 
 /// The words for a command line: one line, and no option.
 fn words(task: &str) -> Result<String, String> {
-    let task = task.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut task = task.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Alone it could be the name of a command, as in "claude update".
+    if !task.is_empty() && !task.contains(' ') && !task.ends_with('.') {
+        task.push('.');
+    }
     match task.chars().count() {
         _ if task.starts_with('-') => Err("The task cannot start with a dash.".into()),
         n if n > LONGEST_TASK => Err("The task is too long.".into()),
-        // Alone it could be the name of a command, as in "claude update".
-        _ if !task.is_empty() && !task.contains([' ', '.']) => Ok(task + "."),
         _ => Ok(task),
     }
 }
@@ -2290,6 +2292,10 @@ mod tests {
         assert_eq!(words("fix\n it ").unwrap(), "fix it");
         assert_eq!(words("update").unwrap(), "update.", "not the command of that name");
         assert_eq!(words("update.").unwrap(), "update.", "again, for what repeats");
+        assert!(
+            words(&"a".repeat(LONGEST_TASK)).is_err(),
+            "it would be too long the next time"
+        );
         let codex = unseen("codex", &[], Some("0199"), "go on").unwrap().join(" ");
         assert_eq!(
             codex,

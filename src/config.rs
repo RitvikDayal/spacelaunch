@@ -220,11 +220,19 @@ pub fn change(edit: impl FnOnce(&mut Value)) -> Result<(), String> {
     change_in(&path().ok_or("no settings folder")?, edit)
 }
 
+/// `config.json` and `lock` make `config.json.lock`, which is never the file itself.
+pub fn beside(path: &Path, what: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".");
+    name.push(what);
+    name.into()
+}
+
 /// The orb and the settings window can write at the same moment. Dropping it unlocks.
-fn lock(path: &Path) -> Result<std::fs::File, String> {
+pub fn lock(path: &Path) -> Result<std::fs::File, String> {
     path.parent()
         .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::File::create(path.with_extension("lock")))
+        .and_then(|()| std::fs::File::create(beside(path, "lock")))
         .and_then(|f| match f.lock() {
             // Some network folders have no locks.
             Err(e) if e.kind() != std::io::ErrorKind::Unsupported => Err(e),
@@ -867,7 +875,7 @@ mod tests {
     #[test]
     fn two_that_change_the_settings_at_once_both_count() {
         let dir = std::env::temp_dir().join(format!("sl-change-{}", std::process::id()));
-        let file = dir.join("config.json");
+        let file = dir.join("settings.lock"); // a name that must not be taken for the lock
         std::thread::scope(|s| {
             for n in 0..8 {
                 let file = &file;

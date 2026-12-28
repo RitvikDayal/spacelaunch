@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -197,24 +197,18 @@ pub fn read(v: &Value) -> Result<Vec<Entry>, String> {
 /// The last day each entry is settled for, as `year-month-day`. It has a file of its
 /// own: the AI behind the orb starts anew when the settings change.
 type Done = HashMap<String, String>;
-static DONE: Mutex<()> = Mutex::new(());
 
 impl Entry {
+    /// The quotes keep the parts apart.
     fn name(&self) -> String {
-        let way = if self.terminal { " in a terminal" } else { "" };
-        format!(
-            "{}: {}{way} in {}: {}",
-            self.when,
-            self.who,
-            self.folder.display(),
-            self.task
-        )
+        let when = self.when.to_string();
+        format!("{:?}", (when, &self.who, &self.folder, &self.task, self.terminal))
     }
 }
 
 fn done_file() -> Result<PathBuf, String> {
     let settings = config::path().ok_or("no settings folder")?;
-    Ok(settings.with_file_name("repeated.json"))
+    Ok(config::beside(&settings, "repeated"))
 }
 
 fn read_done() -> Result<Done, String> {
@@ -230,14 +224,14 @@ fn read_done() -> Result<Done, String> {
 fn write_done(done: &Done) -> Result<(), String> {
     let file = done_file()?;
     let text = serde_json::to_string_pretty(done).map_err(|e| e.to_string())?;
-    let new = file.with_extension("json.new");
+    let new = config::beside(&file, "new");
     crate::link::write_private(&new, &text)
         .and_then(|()| std::fs::rename(&new, &file))
         .map_err(|e| format!("{}: {e}", file.display()))
 }
 
 pub fn add(new: Entry) -> Result<(), String> {
-    let _one = DONE.lock().map_err(|e| e.to_string())?;
+    let _one = config::lock(&done_file()?)?;
     let all = config::load()?.repeat;
     if all.contains(&new) {
         return Err("That repeats already.".into());
@@ -263,7 +257,7 @@ pub fn add(new: Entry) -> Result<(), String> {
 
 /// How many there were.
 pub fn clear() -> Result<usize, String> {
-    let _one = DONE.lock().map_err(|e| e.to_string())?;
+    let _one = config::lock(&done_file()?)?;
     let n = config::load()?.repeat.len();
     if n > 0 {
         config::change(|v| {
@@ -280,11 +274,11 @@ pub fn clear() -> Result<usize, String> {
 /// The next one whose time has come today. It counts as done before it begins, so
 /// it never runs twice.
 pub fn take_due(now: &Now) -> Result<Option<Entry>, String> {
-    let _one = DONE.lock().map_err(|e| e.to_string())?;
-    let all = config::load()?.repeat;
-    if all.is_empty() {
+    if config::load()?.repeat.is_empty() {
         return Ok(None);
     }
+    let _one = config::lock(&done_file()?)?;
+    let all = config::load()?.repeat;
     let mut done = read_done()?;
     let Some(entry) = first_due(&all, &mut done, now) else {
         return Ok(None);
