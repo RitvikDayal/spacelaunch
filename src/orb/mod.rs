@@ -288,7 +288,7 @@ struct Next {
     /// It was said when the AI did not answer, with nothing else waiting: it
     /// is not about what the AI was asked before it.
     knew: bool,
-    shown: String,
+    shown: Vec<pointed::Spot>,
 }
 
 struct Orb {
@@ -327,7 +327,7 @@ struct Orb {
     peeked: Option<(String, String)>,
     pointed: pointed::Pointed,
     /// What the pointer rested on for the request at hand.
-    shown: String,
+    shown: Vec<pointed::Spot>,
     /// Commands from a request that is still being spoken.
     early: Early,
     /// What it did that the AI has not heard of.
@@ -564,7 +564,7 @@ impl Orb {
             peeking: None,
             peeked: None,
             pointed: Default::default(),
-            shown: String::new(),
+            shown: Vec::new(),
             early: Early::default(),
             untouched: None,
             given_up: None,
@@ -1467,10 +1467,12 @@ impl Orb {
         if let Some((_, names)) = self.peeked.take().filter(|(seen, _)| app.as_ref() == Some(seen)) {
             learned += &format!("\n{CONTROLS}\n{names}");
         }
-        let pointed = std::mem::take(&mut self.shown);
+        let shown = std::mem::take(&mut self.shown);
         // The settings can have changed while it listened.
-        if !pointed.is_empty() && pointed::may().is_some() {
-            learned += &pointed;
+        if !shown.is_empty()
+            && let Some(never) = pointed::may()
+        {
+            learned += &pointed::told(shown, &never);
         }
         let cut = std::mem::take(&mut self.cut);
         let asked = self.brain.as_mut().map(|b| {

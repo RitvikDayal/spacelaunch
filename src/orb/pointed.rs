@@ -19,7 +19,7 @@ const RESTS: Duration = Duration::from_millis(250);
 const STILL: f32 = 8.0;
 
 #[derive(Clone, PartialEq)]
-struct Spot {
+pub struct Spot {
     app: String,
     what: String,
     clicked: bool,
@@ -64,18 +64,18 @@ impl Pointed {
 
     /// What to tell the AI. The next request starts with nothing. `within`:
     /// only what is not older.
-    pub fn take(&self, within: Option<Duration>) -> String {
+    pub fn take(&self, within: Option<Duration>) -> Vec<Spot> {
         let seen = std::mem::take(&mut *self.shared.seen.lock().unwrap_or_else(PoisonError::into_inner));
-        told(
-            seen.into_iter()
-                .filter(|(at, _)| within.is_none_or(|w| at.elapsed() < w))
-                .map(|(_, s)| s),
-        )
+        let young = |at: &Instant| within.is_none_or(|w| at.elapsed() < w);
+        seen.into_iter().filter(|(at, _)| young(at)).map(|(_, s)| s).collect()
     }
 }
 
-fn told(spots: impl Iterator<Item = Spot>) -> String {
+/// `never`: the apps ruled out by now, which can be more than when it was noted.
+pub fn told(spots: Vec<Spot>, never: &[String]) -> String {
     let lines: Vec<_> = spots
+        .into_iter()
+        .filter(|s| mcp::ruled_out(never, std::slice::from_ref(&s.app)).is_ok())
         .enumerate()
         .map(|(i, s)| {
             let how = if s.clicked { " (clicked)" } else { "" };
@@ -164,12 +164,14 @@ mod tests {
         note(&mut seen, spot("folder \"b\"", false));
         let p = Pointed::default();
         *p.shared.seen.lock().unwrap() = seen;
-        let told = p.take(None);
+        let spots = p.take(None);
+        assert_eq!(told(spots.clone(), &["files".into()]), "", "ruled out since");
+        let told = told(spots, &[]);
         assert!(
             told.ends_with("1. Files: file \"a\" (clicked)\n2. Files: folder \"b\"\n"),
             "{told}"
         );
-        assert_eq!(p.take(None), "", "only once");
+        assert!(p.take(None).is_empty(), "only once");
         let mut many = VecDeque::new();
         (0..40).for_each(|i| note(&mut many, spot(&i.to_string(), false)));
         assert_eq!((many.len(), &*many[0].1.what), (MOST, "28"));
@@ -194,6 +196,6 @@ mod tests {
         p.follow(true, || Some(Vec::new()));
         std::thread::sleep(Duration::from_secs(6));
         p.follow(false, || None);
-        println!("{}", p.take(None));
+        println!("{}", told(p.take(None), &[]));
     }
 }
