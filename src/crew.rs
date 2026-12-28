@@ -694,6 +694,10 @@ impl Deed {
                     return Err(STOPPED.into());
                 }
                 let place = last_part(&folder);
+                let trust = match who == "claude" && !terminal {
+                    true => " Claude has to trust that folder by then, or it opens and asks you first.",
+                    false => "",
+                };
                 timetable::add(Entry {
                     when: times,
                     who: who.clone(),
@@ -702,7 +706,7 @@ impl Deed {
                     terminal,
                 })?;
                 Ok(format!(
-                    "{times}: start {who} in {place}. SpaceLaunch has to be open then. If it is not, this happens later that day, once it is."
+                    "{times}: start {who} in {place}. If SpaceLaunch is closed then, it happens once it is open, on the same day.{trust}"
                 ))
             }
             Deed::ForgetEvery => Ok(if timetable::clear()? == 0 {
