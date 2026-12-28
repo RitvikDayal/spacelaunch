@@ -197,7 +197,7 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
 - `hotkey`: held to talk. `mic`: part of a microphone's name; without it, the system's default.
 - `speech`: an online speech service. Leave it out to keep your voice on this computer.
 - `languages`: `english`, or `european` for 25 languages. For any other language, use `speech`.
-- `words`: up to 50 names and terms it should expect when you speak, written as you want to see them. They count from the next recording on. With the English model, one with a letter that English does not have, such as "ä", does nothing. A `speech` service gets them with every recording.
+- `words`: up to 50 names and terms it should expect when you speak, written as you want to see them. They count from the next recording on. List a first and a last name separately. The model on this computer skips one with a sign that it cannot write, such as "+", "#", "&" or ":". A `speech` service gets all of them with every recording.
 - `instructions`: what you want every AI to know or do. They go to Claude and to models you use by key or on this computer; other AI apps have a file of their own for this.
 - `skills`: the folder for what it learned; without it, a `skills` folder beside the settings. What has worked only once is in `practice.json` beside the settings.
 - `notes`: a folder of your own notes the AI may search, for example an Obsidian vault. Without it, it has none.

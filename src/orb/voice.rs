@@ -346,6 +346,7 @@ fn stay_open(
     let (device, _) = microphone(mic)?;
     let mut now = |samples: &[f32], rate, long| {
         if long {
+            ears.learn();
             let text = match by {
                 Ok(service) => ask_service(service, &ears.words, samples, rate),
                 Err(local) => read(local, ears, samples, rate),
