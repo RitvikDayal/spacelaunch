@@ -30,13 +30,13 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomationElement, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
     IUIAutomationLegacyIAccessiblePattern, IUIAutomationScrollPattern, IUIAutomationSelectionItemPattern,
     IUIAutomationTextPattern, IUIAutomationTogglePattern, IUIAutomationTreeWalker, IUIAutomationValuePattern,
-    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character, TreeScope_Subtree,
-    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
-    UIA_E_TIMEOUT, UIA_ExpandCollapsePatternId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId,
-    UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId,
-    UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID,
-    UIA_ProcessIdPropertyId, UIA_RangeValueMaximumPropertyId, UIA_RangeValueValuePropertyId, UIA_ScrollPatternId,
-    UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character, TreeScope_Children,
+    TreeScope_Subtree, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId,
+    UIA_ControlTypePropertyId, UIA_E_TIMEOUT, UIA_ExpandCollapsePatternId, UIA_HasKeyboardFocusPropertyId,
+    UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId,
+    UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId,
+    UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_RangeValueMaximumPropertyId, UIA_RangeValueValuePropertyId,
+    UIA_ScrollPatternId, UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
     UIA_WindowIsModalPropertyId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -511,14 +511,19 @@ impl Accessibility for WinAx {
     }
 }
 
-/// What a window calls itself, which can say more than its title.
-pub fn name(window: HWND) -> Option<String> {
+/// What the outermost parts of a window call themselves, which can say more than its title.
+pub fn names(window: HWND) -> Vec<String> {
     // SAFETY: plain calls on COM objects made here; a closed window is an error.
-    unsafe {
+    let parts = || unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
-        Some(uia.ElementFromHandle(window).ok()?.CurrentName().ok()?.to_string())
-    }
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
+        let all = uia
+            .ElementFromHandle(window)?
+            .FindAll(TreeScope_Children, &uia.ControlViewCondition()?)?;
+        let name = |i| all.GetElement(i).and_then(|e| e.CurrentName()).map(|n| n.to_string());
+        windows::core::Result::Ok((0..all.Length()?).filter_map(|i| name(i).ok()).collect())
+    };
+    parts().unwrap_or_default()
 }
 
 /// The element at a screen point and the ones around it, for a click or a

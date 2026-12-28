@@ -188,7 +188,7 @@ pub fn choose(_: &str, part: Option<&str>) -> super::Chosen {
     }
 }
 
-pub fn is_elsewhere(_: &str) -> bool {
+pub fn is_elsewhere(_: &str, _: isize) -> bool {
     false
 }
 

@@ -592,8 +592,8 @@ fn act(
         Err(e) if new => e,
         done => done?,
     };
-    let elsewhere = match platform::is_elsewhere(hand.app()) {
-        true => "\nThe user is in another window of this app by now. If their request is about that one, attach again.",
+    let elsewhere = match s.chosen.is_some_and(|c| platform::is_elsewhere(hand.app(), c)) {
+        true => "\nAnother window of this app is in front by now. If the request is about that one, attach again.",
         false => "",
     };
     let mut out = vec![text(done + elsewhere + &std::mem::take(&mut s.others))];
@@ -624,7 +624,12 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
         "attach" => {
             // Without `window` it is the one the user is in, also when that is another one by now.
             let named = args["window"].as_str().is_some_and(|w| !w.trim().is_empty());
-            if !named && s.hand.as_ref().is_some_and(|h| platform::is_elsewhere(h.app())) {
+            if !named
+                && s.hand
+                    .as_ref()
+                    .zip(s.chosen)
+                    .is_some_and(|(h, c)| platform::is_elsewhere(h.app(), c))
+            {
                 s.hand = None;
             }
             let new = share(s, args)?;
