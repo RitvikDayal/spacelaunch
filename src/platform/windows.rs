@@ -752,6 +752,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_window_that_does_not_answer_counts_as_private() {
+        assert!(is_private(0, "Bank"));
+    }
+
+    #[test]
     fn an_app_has_one_name_however_its_file_is_written() {
         for (path, name) in [
             (r"C:\Office16\EXCEL.EXE", "EXCEL"),
