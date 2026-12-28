@@ -151,6 +151,22 @@ impl Transport for Wire {
     }
 }
 
+/// A line that typed something, until it is clear that the text stayed.
+struct Typed {
+    r: String,
+    line: Line,
+    before: Option<Vec<String>>,
+    by_name: String,
+}
+
+#[derive(PartialEq)]
+enum Arrived {
+    No,
+    /// The app can still clear it again.
+    Once,
+    Yes,
+}
+
 /// What the app looked like at one moment.
 #[derive(Clone)]
 struct View {
@@ -714,6 +730,8 @@ pub struct Hand {
     just_filled: bool,
     /// When `seen` was taken for the line that runs next.
     looked: Option<Instant>,
+    /// The newest look, when it only asked whether the app is there.
+    peeked: Option<(View, Instant)>,
     count: u64,
     /// The last lines that worked, as `outcome` writes them.
     worked: VecDeque<String>,
@@ -737,6 +755,13 @@ impl Hand {
         };
         let wire = Wire::default();
         let mut client = Client::new(cfg, wire.clone(), opened.backends);
+        let rules = Rules::new(Platform::host());
+        // The first check builds them, which takes a moment. The first step does not wait for it.
+        let early = rules.clone();
+        std::thread::spawn(move || {
+            let any = Line::Type { text: "a".into() };
+            _ = gate_command(&any).map(|cmd| early.rule_check(&cmd, &[]));
+        });
         client.set_user_monitor(opened.monitor);
         Ok(Hand {
             app: app.into(),
@@ -747,7 +772,7 @@ impl Hand {
             front: true,
             ask,
             consent,
-            rules: Rules::new(Platform::host()),
+            rules,
             thousandths: false,
             seen: None,
             in_text: false,
@@ -755,6 +780,7 @@ impl Hand {
             just_typed: false,
             just_filled: false,
             looked: None,
+            peeked: None,
             count: 0,
             worked: VecDeque::new(),
             menu: false,
@@ -779,7 +805,9 @@ impl Hand {
     /// Whether the app can still be seen. The model keeps the screen it has:
     /// a new one here would give its #N to other controls.
     pub fn is_there(&mut self) -> bool {
-        self.view().is_ok()
+        let view = self.view().ok();
+        self.peeked = view.map(|v| (v, Instant::now()));
+        self.peeked.is_some()
     }
 
     /// How many controls have this name on the last screen.
@@ -809,6 +837,7 @@ impl Hand {
     }
 
     fn view(&mut self) -> Result<View, String> {
+        self.peeked = None;
         self.check_stop()?;
         let there = self.client.capture_once()?;
         self.check_stop()?;
@@ -968,7 +997,14 @@ impl Hand {
         let started = Instant::now();
         let mut steps = steps.peekable();
         let mut before_enter = None;
+        // Typed text that showed up once: the next look tells whether it stayed.
+        let mut typed: Option<Typed> = None;
         while let Some(next) = steps.next() {
+            if let Some(t) = typed.take()
+                && !self.confirm(t, &mut out)
+            {
+                break;
+            }
             let (r, step) = match next {
                 Ok(s) => s,
                 Err(e) => {
@@ -1014,7 +1050,10 @@ impl Hand {
                 },
                 other => other,
             };
-            let (line, cmd) = match self.settle_on(step, true) {
+            let settled = self.settle_on(step, true);
+            // It is from before what this line does.
+            self.peeked = None;
+            let (line, cmd) = match settled {
                 Ok(l) => l,
                 Err(e) => {
                     out += &format!("FAILED: {r}: {e}\nLater lines were not run.\n");
@@ -1056,17 +1095,25 @@ impl Hand {
                 self.menu = opens;
             }
             match ran {
-                Ok(()) if self.arrived(&line, before) => {
-                    out += &format!("ok: {r}\n");
-                    self.note_worked(&r);
-                    self.did.push(by_name);
-                }
                 Ok(()) => {
-                    out += &format!(
-                        "UNCONFIRMED: {r}: sent, but the app does not show that text. Check the screenshot.\n{}Later lines were not run.\n",
-                        self.seen.as_ref().map_or(String::new(), |v| v.choosing(&line))
-                    );
-                    break;
+                    // A line that is still being written can take seconds, and the app
+                    // can change the text by then, so that one is confirmed at once.
+                    let unreadable = self.front && platform::is_front(&self.app) && platform::is_unreadable();
+                    let arrived = match unreadable {
+                        true => Arrived::Yes,
+                        false => self.arrived(&line, before.as_deref(), limit != Duration::MAX),
+                    };
+                    let t = Typed {
+                        r,
+                        line,
+                        before,
+                        by_name,
+                    };
+                    if arrived == Arrived::Once {
+                        typed = Some(t);
+                    } else if !self.note_arrived(t, arrived == Arrived::Yes, &mut out) {
+                        break;
+                    }
                 }
                 // Only the app's own refusal counts, never the user's or a stop.
                 Err(_) if may && self.is_open(&line, steps.peek()) && self.check_stop().is_ok() => {
@@ -1081,8 +1128,36 @@ impl Hand {
                 }
             }
         }
+        if let Some(t) = typed.take() {
+            self.confirm(t, &mut out);
+        }
         std::thread::sleep(SETTLE);
         Ok(out)
+    }
+
+    /// Whether text that showed up once is still there. False ends the batch.
+    fn confirm(&mut self, t: Typed, out: &mut String) -> bool {
+        // The next step can go on from this look.
+        self.is_there();
+        let now = self.peeked.as_ref().map(|(view, _)| view.values());
+        let stayed = matches!((&t.before, now), (Some(b), Some(now)) if is_whole(&t.line, b, &now));
+        let stayed = stayed || self.arrived(&t.line, t.before.as_deref(), false) == Arrived::Yes;
+        self.note_arrived(t, stayed, out)
+    }
+
+    fn note_arrived(&mut self, t: Typed, arrived: bool, out: &mut String) -> bool {
+        let r = &t.r;
+        if arrived {
+            *out += &format!("ok: {r}\n");
+            self.note_worked(r);
+            self.did.push(t.by_name);
+        } else {
+            *out += &format!(
+                "UNCONFIRMED: {r}: sent, but the app does not show that text. Check the screenshot.\n{}Later lines were not run.\n",
+                self.seen.as_ref().map_or(String::new(), |v| v.choosing(&t.line))
+            );
+        }
+        arrived
     }
 
     fn note_worked(&mut self, raw: &str) {
@@ -1153,11 +1228,15 @@ impl Hand {
         let deadline = Instant::now() + APPEARS;
         let mut scrolls = 0;
         let n = loop {
-            let view = self.view()?;
+            let peeked = self.peeked.take().filter(|(_, at)| at.elapsed() < YOUNG);
+            let (view, at) = match peeked {
+                Some(peeked) => peeked,
+                None => (self.view()?, Instant::now()),
+            };
             let found = view.named(&name, matches!(what, Do::Fill(_) | Do::Type(_)));
             let below = view.further_down(&name).map(|e| (e.x + e.w / 2, e.y + e.h / 2));
             let (width, height) = (view.meta.width as i64, view.meta.height as i64);
-            (self.seen, self.looked) = (Some(view), Some(Instant::now()));
+            (self.seen, self.looked) = (Some(view), Some(at));
             match (found, below) {
                 (Ok(n), _) => break n,
                 (Err(_), Some((x, y))) if wait && scrolls < MAX_SCROLLS => {
@@ -1413,35 +1492,28 @@ impl Hand {
 
     /// Whether typed text shows up in the app. Apps can accept input and drop
     /// it, and the same text may have been there before.
-    fn arrived(&mut self, line: &Line, before: Option<Vec<String>>) -> bool {
+    fn arrived(&mut self, line: &Line, before: Option<&[String]>, once: bool) -> Arrived {
         let (Line::Type { text } | Line::TypeElement { text, .. }) = line else {
-            return true;
+            return Arrived::Yes;
         };
-        if self.front && platform::is_front(&self.app) && platform::is_unreadable() {
-            return true;
-        }
-        let filled = matches!(line, Line::TypeElement { replace: true, .. });
         // At first only all of the text counts, as its start can be there while the
         // rest still comes, and only twice in a row, as the app can clear it again.
         let mut twice = false;
-        [10, 20, 40, 80, 150, 150, 150, 150]
-            .into_iter()
-            .enumerate()
-            .any(|(i, ms)| {
-                std::thread::sleep(Duration::from_millis(ms));
-                let (Some(b), Some(now)) = (&before, self.showing(line)) else {
-                    return false;
-                };
-                let all = filled && now.iter().any(|v| v.trim() == text.trim());
-                let is_there = all
-                    || if i < 4 {
-                        has_more(text.trim(), b, &now)
-                    } else {
-                        landed(text, b, &now)
-                    };
-                let before = std::mem::replace(&mut twice, is_there);
-                is_there && (before || i >= 4)
-            })
+        for (i, ms) in [10, 20, 40, 80, 150, 150, 150, 150].into_iter().enumerate() {
+            std::thread::sleep(Duration::from_millis(ms));
+            let (Some(b), Some(now)) = (before, self.showing(line)) else {
+                continue;
+            };
+            let whole = is_whole(line, b, &now);
+            if i >= 4 && (whole || landed(text, b, &now)) || whole && twice {
+                return Arrived::Yes;
+            }
+            if whole && once {
+                return Arrived::Once;
+            }
+            twice = whole;
+        }
+        Arrived::No
     }
 
     /// Err when the rules or the user say no.
@@ -1886,6 +1958,15 @@ fn display_of(capture: &dyn Capture, target: TargetBinding) -> Option<u32> {
 fn has_more(part: &str, before: &[String], now: &[String]) -> bool {
     let count = |values: &[String]| values.iter().map(|v| v.matches(part).count()).sum::<usize>();
     !part.is_empty() && count(now) > count(before)
+}
+
+/// Whether all that this line types is there.
+fn is_whole(line: &Line, before: &[String], now: &[String]) -> bool {
+    let (Line::Type { text } | Line::TypeElement { text, .. }) = line else {
+        return true;
+    };
+    let filled = matches!(line, Line::TypeElement { replace: true, .. });
+    filled && now.iter().any(|v| v.trim() == text.trim()) || has_more(text.trim(), before, now)
 }
 
 /// Whether fields that held `before` and hold `now` got this text. Long values
