@@ -2,6 +2,7 @@
 //! going on, asks for a yes, and lends its cursor to the work.
 
 mod brain;
+mod converse;
 mod desk;
 pub use desk::escape_down;
 
@@ -301,6 +302,9 @@ struct Orb {
     questions: VecDeque<Question>,
     voice: Voice,
     speaker: speaker::Speaker,
+    converse: converse::Converse,
+    /// What to tell the AI about an answer that the user cut off.
+    cut: String,
     talk: Talk,
     /// The number of the shortcut's key.
     key: i32,
@@ -541,6 +545,8 @@ impl Orb {
             questions: VecDeque::new(),
             voice: Voice::start(speech, local, mic, live, move || wake.request_repaint()),
             speaker: speaker::Speaker::default(),
+            converse: converse::Converse::default(),
+            cut: String::new(),
             talk: Talk::default(),
             key,
             by_key: false,
@@ -816,6 +822,7 @@ impl Orb {
                 self.hands_free = None;
                 self.show(State::Stopped, e);
             }
+            Heard::Text(t) if self.over_answer(&t) => {}
             Heard::Text(t) => match instant::overheard(&t, !self.questions.is_empty()) {
                 Some(Overheard::StopListening) => self.flip_hands_free(),
                 Some(Overheard::No) => self.answer(false),
@@ -826,6 +833,51 @@ impl Orb {
             },
             Heard::Part(_) => {}
         }
+    }
+
+    /// Words that came while an answer was read. True: there is nothing more to do.
+    fn over_answer(&mut self, said: &str) -> bool {
+        let Some((answer, ..)) = self.speaker.natural() else {
+            return false;
+        };
+        if !self.converse.is_user(said, answer, self.speaker.heard()) {
+            self.speaker.dim(false);
+            return true;
+        }
+        self.cut = converse::cut_note(self.speaker.heard());
+        self.speaker.hush();
+        if instant::overheard(said, false) == Some(Overheard::StopListening) {
+            return false;
+        }
+        // A question on show is not answered by what was said over the answer.
+        if !self.questions.is_empty() {
+            return true;
+        }
+        if !converse::only_quiet(said) {
+            return false;
+        }
+        // It ends the reading, not the work, and the user has to know that.
+        match self.working() {
+            true => self.show(State::Thinking, STILL_WORKING),
+            false => self.show(State::Idle, ""),
+        }
+        true
+    }
+
+    /// Read on quietly when the user seems to speak, and as before when it was nothing.
+    fn give_way(&mut self) {
+        let Some((_, output, sounds)) = self.speaker.natural().filter(|_| self.hands_free.is_some()) else {
+            self.converse.begin();
+            // Hands-free may have been turned off while it was quiet for the user.
+            self.speaker.dim(false);
+            return self.voice.set_deaf(self.speaker.is_speaking());
+        };
+        match self.converse.step(Instant::now(), &output, sounds, self.voice.level()) {
+            Some(converse::Do::Dim) => self.speaker.dim(true),
+            Some(converse::Do::GoOn) => self.speaker.dim(false),
+            None => {}
+        }
+        self.voice.set_deaf(!self.converse.hears(&output));
     }
 
     /// Take over how the orb should look, soon after the settings changed.
@@ -1389,9 +1441,10 @@ impl Orb {
         if let Some((_, names)) = self.peeked.take().filter(|(seen, _)| app.as_ref() == Some(seen)) {
             learned += &format!("\n{CONTROLS}\n{names}");
         }
+        let cut = std::mem::take(&mut self.cut);
         let asked = self.brain.as_mut().map(|b| {
             let said = config::Config::addressed(&said, &b.name);
-            b.ask(&(brain::message(&said, app.as_deref(), &learned) + note))
+            b.ask(&(brain::message(&said, app.as_deref(), &learned) + &cut + note))
         });
         asked.unwrap_or(Ok(())).inspect_err(|_| self.brain = None)
     }
@@ -2333,7 +2386,7 @@ impl eframe::App for Orb {
         self.guide_on(dt);
         self.run_next();
         self.restyle();
-        self.voice.set_deaf(self.speaker.is_speaking());
+        self.give_way();
         let pace = match self.calm {
             _ if !self.look.animated => 0.0,
             true => 0.15,

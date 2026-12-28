@@ -1,7 +1,10 @@
 //! Reads answers aloud, with a voice of the system or the natural one.
 
+use std::cell::Cell;
+use std::time::{Duration, Instant};
+
 use super::voice::have_model;
-use super::{english, kokoro};
+use super::{converse::Place, english, kokoro};
 
 /// Longer than this is for reading, not for listening.
 const LONGEST: usize = 400;
@@ -34,6 +37,10 @@ pub fn pick(all: &[String], part: &str) -> Option<usize> {
 pub struct Speaker {
     system: System,
     natural: Option<kokoro::Reader>,
+    /// The text that the natural voice reads.
+    reading: String,
+    /// The volume, and when it was read: that takes about 2 ms.
+    volume: Cell<Option<(Instant, Option<f32>)>>,
 }
 
 impl Speaker {
@@ -53,7 +60,8 @@ impl Speaker {
             Speed::Fast => 1.3,
         };
         let reader = self.natural.get_or_insert_with(kokoro::Reader::start);
-        reader.say(spoken(answer), voice, speed);
+        self.reading = spoken(answer);
+        reader.say(self.reading.clone(), voice, speed);
     }
 
     /// Why the natural voice could not read the last text.
@@ -74,9 +82,62 @@ impl Speaker {
         }
     }
 
+    /// While the natural voice reads: its text, where it is heard, and whether
+    /// it is right now. The other voices do not tell.
+    pub fn natural(&self) -> Option<(&str, Place, bool)> {
+        let reader = self.natural.as_ref().filter(|n| n.is_speaking())?;
+        let (name, sounds) = reader.output();
+        let fresh = self
+            .volume
+            .get()
+            .filter(|(at, _)| at.elapsed() < Duration::from_millis(100));
+        let (at, volume) = fresh.unwrap_or_else(|| (Instant::now(), volume()));
+        self.volume.set(Some((at, volume)));
+        Some((&self.reading, Place { name, volume }, sounds))
+    }
+
+    /// What the user heard of the text that the natural voice reads.
+    pub fn heard(&self) -> &str {
+        let end = self.natural.as_ref().map_or(0, |n| n.heard());
+        self.reading.get(..end).unwrap_or_default()
+    }
+
+    /// The natural voice reads on quietly, or as loud as before.
+    pub fn dim(&self, on: bool) {
+        if let Some(n) = &self.natural {
+            n.dim(on);
+        }
+    }
+
     pub fn is_speaking(&self) -> bool {
         self.system.is_speaking() || self.natural.as_ref().is_some_and(|n| n.is_speaking())
     }
+}
+
+/// How loud the sound output is set, from 0 to 1.
+#[cfg(windows)]
+fn volume() -> Option<f32> {
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
+    use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
+    let read = || unsafe {
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let output = all.GetDefaultAudioEndpoint(eRender, eConsole)?;
+        let volume: IAudioEndpointVolume = output.Activate(CLSCTX_ALL, None)?;
+        let is_mute = volume.GetMute()?.as_bool();
+        windows::core::Result::Ok(if is_mute {
+            0.0
+        } else {
+            volume.GetMasterVolumeLevelScalar()?
+        })
+    };
+    read().ok()
+}
+
+/// shortcut: not read here, so every answer is measured anew; CoreAudio could tell.
+#[cfg(not(windows))]
+fn volume() -> Option<f32> {
+    None
 }
 
 /// shortcut: Windows and macOS only; on Linux speech-dispatcher could do it.
@@ -301,6 +362,16 @@ fn spoken(answer: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn reads_the_volume() {
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let volume = volume();
+        // A computer without a sound output has none.
+        assert!(volume.is_none_or(|v| (0.0..=1.0).contains(&v)));
+    }
 
     #[test]
     fn finds_the_voice_that_was_meant() {
