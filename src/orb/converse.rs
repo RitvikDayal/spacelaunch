@@ -149,6 +149,10 @@ impl Converse {
     /// Words came while `answer` was read, `heard` of it so far. False: they are its own.
     pub fn is_user(&mut self, words: &str, answer: &str, heard: &str) -> bool {
         self.paused = None;
+        // Too faint to be the user, or it would have got quieter for them.
+        if self.pauses == 0 {
+            return false;
+        }
         let is_echo = !is_asking(answer, heard) && is_echo(words, answer);
         if is_echo {
             // So the microphone does hear it; measure again.
@@ -246,6 +250,12 @@ mod tests {
                 self.0.step(self.1, &self.2, true, level)
             };
             (0..(seconds / 0.032) as usize).filter_map(step).collect()
+        }
+        /// The user speaks over it.
+        fn spoken_over() -> Run {
+            let mut r = Run::with_headset();
+            assert_eq!(r.hear(0.2, 0.2), [Do::Dim]);
+            r
         }
         fn hears(&self) -> bool {
             self.0.hears(&self.2)
@@ -365,7 +375,7 @@ mod tests {
 
     #[test]
     fn its_own_words_are_not_the_user() {
-        let mut r = Run::with_headset();
+        let mut r = Run::spoken_over();
         r.hear(0.5, 0.5);
         // As the speech model really heard it.
         assert!(!r.0.is_user("table by reference and the best region was west.", ANSWER, ""));
@@ -376,7 +386,7 @@ mod tests {
             "No, sort it by units.",
             "Wait, make it a pie chart instead.",
         ] {
-            assert!(Run::with_headset().0.is_user(said, ANSWER, ""), "{said}");
+            assert!(Run::spoken_over().0.is_user(said, ANSWER, ""), "{said}");
         }
     }
 
@@ -389,16 +399,29 @@ mod tests {
             ("Should I send it to Anna or to Bob?", "to Bob please"),
             ("Shall I use Word or Excel for this list?", "use Excel for this list"),
         ] {
-            assert!(Run::with_headset().0.is_user(said, answer, ""), "{said}");
+            assert!(Run::spoken_over().0.is_user(said, answer, ""), "{said}");
         }
         // Six words of it: its own while it reads them, a reply once it asks.
         let said = "the draft and the final report";
-        assert!(!Run::with_headset().0.is_user(said, two, ""));
+        assert!(!Run::spoken_over().0.is_user(said, two, ""));
         assert!(
-            Run::with_headset()
+            Run::spoken_over()
                 .0
                 .is_user(said, two, "I found the draft and the final report.")
         );
+    }
+
+    #[test]
+    fn faint_words_are_not_the_user() {
+        let mut r = Run::with_headset();
+        assert_eq!(r.hear(2.0, 0.03), []);
+        for said in ["Stop.", "best region was West", "You're a tent."] {
+            assert!(!r.0.is_user(said, ANSWER, ""), "{said}");
+        }
+        // Words can take longer than it stays quiet for them.
+        assert_eq!(r.hear(0.2, 0.2), [Do::Dim]);
+        assert_eq!(r.hear(4.0, 0.0), [Do::GoOn]);
+        assert!(r.0.is_user("Stop.", ANSWER, ""));
     }
 
     #[test]
