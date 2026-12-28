@@ -1303,6 +1303,6 @@ fn a_step_uses_the_look_that_confirmed_the_text_before_it() {
     // Counts down with every read of the controls.
     r.esc_at.set(Some(100));
     act(&mut r, &steps).unwrap();
-    // To find the field, before each action, twice for the text, and at the end.
+    // It is seven when the look that confirms the text is not used again.
     assert_eq!(r.esc_at.get(), Some(100 - 6));
 }
