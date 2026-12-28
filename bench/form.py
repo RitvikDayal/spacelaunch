@@ -6,11 +6,12 @@ Edge window again and again, so leave the mouse and keyboard alone.
     python bench/form.py path/to/spacelaunch.exe 20 result.json
 
 The time runs from sending the steps until the page itself says that it was
-saved. Every run is written down, also a failed one.
+saved. Every run is written down, also a failed one. Esc twice ends the test.
 """
-import ctypes, hashlib, json, os, platform, statistics, subprocess, sys, tempfile, threading, time, winreg
+import ctypes, hashlib, json, os, platform, statistics, subprocess, sys, tempfile, threading, time, uuid, winreg
+from pathlib import Path
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+FORM = Path(__file__).resolve().with_name("form.html").as_uri()
 u = ctypes.windll.user32
 P = ctypes.c_void_p
 NOTES = {
@@ -25,13 +26,13 @@ def title(window):
     return b.value
 
 
-def windows():
+def windows(name="SL "):
     """Our pages that are open."""
     found = []
 
     @ctypes.WINFUNCTYPE(ctypes.c_bool, P, P)
     def one(window, _):
-        if u.IsWindowVisible(P(window)) and title(window).startswith("SL "):
+        if u.IsWindowVisible(P(window)) and title(window).startswith(name):
             found.append(window)
         return True
 
@@ -44,15 +45,14 @@ def edge():
     return winreg.QueryValue(winreg.HKEY_LOCAL_MACHINE, key)
 
 
-def open_form(profile):
-    page = "file:///" + HERE.replace("\\", "/") + "/form.html"
-    subprocess.Popen([edge(), "--app=" + page, "--user-data-dir=" + profile, "--no-first-run"])
+def open_form(profile, name):
+    subprocess.Popen([edge(), "--app=" + FORM + "#" + name[3:], "--user-data-dir=" + profile, "--no-first-run"])
     end = time.time() + 15
-    while not windows():
+    while not windows(name + " "):
         if time.time() > end:
             sys.exit("Edge did not open the form.")
         time.sleep(0.1)
-    window = windows()[0]
+    window = windows(name + " ")[0]
     time.sleep(1.5)
     u.MoveWindow(P(window), 200, 60, 1100, 900, True)
     for _ in range(20):
@@ -106,8 +106,11 @@ class SpaceLaunch:
         raise RuntimeError("SpaceLaunch stopped")
 
     def call(self, tool, **arguments):
-        parts = self.ask("tools/call", {"name": tool, "arguments": arguments})["content"]
-        return "\n".join(p.get("text", "") for p in parts)
+        answer = self.ask("tools/call", {"name": tool, "arguments": arguments})
+        said = "\n".join(p.get("text", "") for p in answer["content"])
+        if answer.get("isError"):
+            raise RuntimeError(said)
+        return said
 
     def close(self):
         self.limit.cancel()
@@ -115,16 +118,17 @@ class SpaceLaunch:
 
 
 def one_run(exe, config, profile, note):
-    window = open_form(profile)
-    app = SpaceLaunch(exe, config)
+    name = "SL " + uuid.uuid4().hex[:8]
+    window, app = open_form(profile, name), None
     try:
+        app = SpaceLaunch(exe, config)
         app.call("attach", app="msedge")
         saved = []
 
         def watch():
             end = time.perf_counter() + 40
             while time.perf_counter() < end and not saved:
-                if title(window).startswith("SL SAVED"):
+                if title(window).startswith(name + " SAVED"):
                     saved.append(time.perf_counter())
                 time.sleep(0.004)
 
@@ -135,13 +139,19 @@ def one_run(exe, config, profile, note):
         app.call("act", app="msedge", lines=steps)
         watcher.join(2)
         now = title(window)
-        good = bool(saved) and now == f"SL SAVED|Asha Rao|Pune|true|{note}"
+        good = bool(saved) and now == f"{name} SAVED|Asha Rao|Pune|true|{note}"
         return app.version, {"ok": good, "ms": round((saved[0] - start) * 1000) if saved else None}
     except (RuntimeError, OSError, KeyError) as e:
         return None, {"ok": False, "ms": None, "why": str(e)}
     finally:
-        app.close()
+        if app:
+            app.close()
         close(window)
+
+
+def stopped(run):
+    """Esc twice ends the whole test, not only this run."""
+    return "the user pressed Esc twice" in run.get("why", "")
 
 
 def table(result):
@@ -176,11 +186,21 @@ def main():
             print(i + 1, kind, run, flush=True)
             with open(out, "w", encoding="utf-8", newline="\n") as f:
                 json.dump(result, f, indent=1)
+            if stopped(run):
+                sys.exit("Stopped, because Esc was pressed twice.")
     print(table(result))
 
 
 def check():
-    """The table counts a failed run and leaves its time out."""
+    """An error is not a result, Esc twice ends the test, and the table leaves a failed run's time out."""
+    app = SpaceLaunch.__new__(SpaceLaunch)
+    app.ask = lambda *_: {"isError": True, "content": [{"text": "stopped: the user pressed Esc twice. Do not attach again"}]}
+    try:
+        app.call("act")
+        raise AssertionError("an error passed as a result")
+    except RuntimeError as e:
+        assert stopped({"ok": False, "why": str(e)})
+    assert not stopped({"ok": True, "ms": 700})
     runs = {"short": [{"ok": True, "ms": 900}, {"ok": False, "ms": 100}, {"ok": True, "ms": 1100}], "long": [{"ok": False, "ms": None}]}
     lines = table({"runs": runs}).splitlines()
     assert lines[2] == "| short | 2 of 3 | 1.00 s | 0.90 s | 1.10 s |", lines[2]

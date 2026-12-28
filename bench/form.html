@@ -1,4 +1,4 @@
-<!doctype html><meta charset="utf-8"><title>SL FORM</title>
+<!doctype html><meta charset="utf-8"><title>SL</title>
 <style>body{font:18px system-ui;margin:40px}label{display:block;margin:16px 0}input:not([type=checkbox]),textarea{display:block;width:420px;font:inherit}</style>
 <h1>Order</h1>
 <label>Name<input id="n"></label>
@@ -8,5 +8,8 @@
 <button id="s">Save draft</button>
 <script>
 const v = i => document.getElementById(i);
-v('s').onclick = () => document.title = ['SL SAVED', v('n').value, v('c').value, v('g').checked, v('t').value].join('|');
+// The test names each window, so it never takes another one.
+const run = 'SL ' + location.hash.slice(1);
+document.title = run + ' FORM';
+v('s').onclick = () => document.title = [run + ' SAVED', v('n').value, v('c').value, v('g').checked, v('t').value].join('|');
 </script>
