@@ -520,6 +520,11 @@ pub fn under(point: POINT, pid: u32) -> Option<String> {
         let client: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
         let walker = client.ControlViewWalker().ok()?;
         let mut next = client.ElementFromPoint(point).ok();
+        // Browsers look into the page only after the first question.
+        if (next.as_ref()).is_some_and(|e| e.CurrentControlType().is_ok_and(|c| c.0 == uia::control::DOCUMENT)) {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            next = client.ElementFromPoint(point).ok();
+        }
         for _ in 0..4 {
             let e = next.filter(|e| e.CurrentProcessId().is_ok_and(|p| p as u32 == pid))?;
             if e.CurrentIsPassword().map_or(true, |p| p.as_bool()) {
