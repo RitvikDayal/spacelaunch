@@ -511,6 +511,16 @@ impl Accessibility for WinAx {
     }
 }
 
+/// What a window calls itself, which can say more than its title.
+pub fn name(window: HWND) -> Option<String> {
+    // SAFETY: plain calls on COM objects made here; a closed window is an error.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
+        Some(uia.ElementFromHandle(window).ok()?.CurrentName().ok()?.to_string())
+    }
+}
+
 /// The element at a screen point and the ones around it, for a click or a
 /// scroll by position where posted messages do nothing ([`crate::surface`]).
 /// The buttons, texts and progress bars of one window: control type, name, and
