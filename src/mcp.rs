@@ -150,8 +150,8 @@ pub struct Session {
     chosen: Option<isize>,
     /// The process that the hand is for.
     process: u32,
-    /// The last `share` ended up in another window of the same app.
-    moved: bool,
+    /// The app where `share` ended up in another window than before, until the AI is told.
+    moved: Option<String>,
 }
 
 /// How often Esc is looked at. A quick tap lasts longer.
@@ -456,7 +456,7 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
     s.chosen = one.window;
     // A failed try before this one took the old window away, and that still has to be told.
     if was.is_some() {
-        s.moved = was != s.chosen;
+        s.moved = (was != s.chosen).then(|| app.into());
     }
     platform::find(app)?;
     s.check_stop()?;
@@ -580,7 +580,9 @@ fn act(
     // The model has not seen an app that this call attaches.
     let new = !args["app"].is_null() && share(s, args)?;
     let hand = s.hand.as_mut().ok_or(NOT_ATTACHED)?;
-    if new && std::mem::take(&mut s.moved) {
+    let moved = s.moved.as_deref().is_some_and(|app| same_app(app, hand.app()));
+    if new && moved {
+        s.moved = None;
         // The lines were meant for the one before.
         let told = "Nothing was done: the window you were in is closed or minimized.";
         let mut out = vec![text(told.to_string() + &std::mem::take(&mut s.others))];
@@ -643,7 +645,7 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
             }
             let new = share(s, args)?;
             // It asked for a window itself, and sees which one it got.
-            s.moved = false;
+            s.moved = None;
             let hand = s.hand.as_mut().ok_or(NOT_ATTACHED)?;
             if new {
                 hand.wait_ready();
@@ -722,7 +724,7 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
         }
         "detach" => {
             s.hand = None;
-            s.moved = false;
+            s.moved = None;
             Ok(vec![text("detached")])
         }
         "learn" => Ok(vec![text(learn(s, args)?)]),
