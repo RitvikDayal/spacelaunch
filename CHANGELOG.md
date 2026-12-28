@@ -4,6 +4,9 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**Fixed**
+- Windows: after a pause, the first picture your AI got could show the app as it was seconds before. It is the current one now.
+
 **Faster**
 - Steps that press, fill in or check something by its name read only the app's controls and no longer take a picture each. Your AI still gets a new one after each go.
 

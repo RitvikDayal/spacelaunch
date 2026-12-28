@@ -52,6 +52,10 @@ use crate::winlist;
 
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 const FIRST_FRAME_WAIT: Duration = Duration::from_secs(2);
+/// How many frames Windows keeps for us. When all are taken it drops the newer ones.
+const FRAMES: i32 = 2;
+/// The newest one comes within this time once there is room again.
+const FRESH: Duration = Duration::from_millis(100);
 /// More than a first picture may take.
 const PATIENCE: Duration = Duration::from_secs(4);
 /// After no answer, windows draw themselves for this long.
@@ -180,8 +184,8 @@ struct Stream {
 impl Stream {
     fn open(d3d: &D3d, item: GraphicsCaptureItem) -> Result<Stream, String> {
         let size = item.Size().map_err(err("item size"))?;
-        let pool =
-            Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d.winrt, FORMAT, 2, size).map_err(err("frame pool"))?;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d.winrt, FORMAT, FRAMES, size)
+            .map_err(err("frame pool"))?;
         let session = pool.CreateCaptureSession(&item).map_err(err("session"))?;
         session.StartCapture().map_err(err("start"))?;
         Ok(Stream {
@@ -194,23 +198,34 @@ impl Stream {
 
     /// The newest frame: drain what Windows queued, keep the last, read it
     /// back. Waits for the first frame; later, an unchanged screen reuses the
-    /// previous one.
+    /// previous one. When there was no room left, what waited is old, so it
+    /// waits for the next one.
     fn latest(&mut self, d3d: &D3d) -> Result<&Bgra, String> {
-        let deadline = Instant::now()
+        let mut deadline = Instant::now()
             + if self.last.is_none() {
                 FIRST_FRAME_WAIT
             } else {
                 Duration::ZERO
             };
+        let (mut is_first, mut is_old) = (true, false);
         loop {
+            let mut many = 0;
             let newest = drain_frames(
-                || self.pool.TryGetNextFrame(),
+                || self.pool.TryGetNextFrame().inspect(|_| many += 1),
                 |frame| {
                     let _ = frame.Close();
                 },
             )
             .inspect_err(|_| self.last = None)
             .map_err(err("next frame"))?;
+            if many > 0 {
+                // Whatever comes after the first time had room.
+                is_old = is_first && many >= FRAMES;
+            }
+            if is_first && is_old {
+                deadline = deadline.max(Instant::now() + FRESH);
+            }
+            is_first = false;
             if let Some(f) = newest {
                 // A failed read consumes the update. An empty poll afterwards
                 // must not present the previous pixels as current.
@@ -232,14 +247,14 @@ impl Stream {
                     if content.Width != self.size.Width || content.Height != self.size.Height {
                         // The window or monitor changed size: new buffers for the next frames.
                         self.pool
-                            .Recreate(&d3d.winrt, FORMAT, 2, content)
+                            .Recreate(&d3d.winrt, FORMAT, FRAMES, content)
                             .map_err(err("recreate"))?;
                         self.size = content;
                     }
                     self.last = Some(img?);
                 }
             }
-            if self.last.is_some() || Instant::now() >= deadline {
+            if self.last.is_some() && !is_old || Instant::now() >= deadline {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
