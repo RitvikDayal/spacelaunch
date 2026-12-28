@@ -172,8 +172,8 @@ const PRIVATE: [&str; 4] = ["InPrivate", "(Incognito)", "Private Browsing", "(Pr
 
 fn is_private(window: isize, title: &str) -> bool {
     let marked = |t: &str| PRIVATE.iter().any(|p| t.contains(p));
-    // Chrome says it only to those who ask for the window's name.
-    marked(title) || win::ax::name(probe::hwnd(window)).is_some_and(|n| marked(&n))
+    // Chrome says it only to those who ask what is in the window.
+    marked(title) || win::ax::names(probe::hwnd(window)).iter().any(|n| marked(n))
 }
 
 /// Windows Explorer's folders and the desktop.
@@ -249,16 +249,15 @@ pub fn choose(app: &str, part: Option<&str>) -> Chosen {
     }
 }
 
-/// Whether the user has gone to another window of the app than the one chosen.
-pub fn is_elsewhere(app: &str) -> bool {
+/// Whether another window of the app is in front of the one chosen by now.
+pub fn is_elsewhere(app: &str, chosen: isize) -> bool {
     // Not the foreground window: that can be the orb.
     let of_app = |w: &WindowInfo| probe::image_path(w.owner.pid).is_some_and(|p| winlist::exe_matches(&p, app));
     let windows = probe::all_windows();
-    let mut shown = windows
-        .iter()
-        .filter(|(h, w)| w.on_screen && has_title(*h) && !floats(*h));
-    let top = shown.find(|(_, w)| of_app(w));
-    top.is_some_and(|(h, _)| probe::is_aside(probe::hwnd(*h)))
+    let is_one = |h: isize| has_title(h) && !floats(h) && !probe::is_owned(probe::hwnd(h));
+    let mut shown = windows.iter().filter(|(h, w)| w.on_screen && is_one(*h));
+    // One that opened since the choice is not set aside.
+    shown.find(|(_, w)| of_app(w)).is_some_and(|(h, _)| *h != chosen)
 }
 
 /// A small video that stays on top is not what the user means.

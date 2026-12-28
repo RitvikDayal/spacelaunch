@@ -520,6 +520,11 @@ pub fn under(point: POINT, pid: u32) -> Option<String> {
         let client: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
         let walker = client.ControlViewWalker().ok()?;
         let mut next = client.ElementFromPoint(point).ok();
+        // Browsers look into the page only after the first question.
+        if (next.as_ref()).is_some_and(|e| e.CurrentControlType().is_ok_and(|c| c.0 == uia::control::DOCUMENT)) {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            next = client.ElementFromPoint(point).ok();
+        }
         for _ in 0..4 {
             let e = next.filter(|e| e.CurrentProcessId().is_ok_and(|p| p as u32 == pid))?;
             if e.CurrentIsPassword().map_or(true, |p| p.as_bool()) {
@@ -587,14 +592,19 @@ impl Bar {
     }
 }
 
-/// What a window calls itself, which can say more than its title.
-pub fn name(window: HWND) -> Option<String> {
+/// What the outermost parts of a window call themselves, which can say more than its title.
+pub fn names(window: HWND) -> Vec<String> {
     // SAFETY: plain calls on COM objects made here; a closed window is an error.
-    unsafe {
+    let parts = || unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
-        Some(uia.ElementFromHandle(window).ok()?.CurrentName().ok()?.to_string())
-    }
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
+        let all = uia
+            .ElementFromHandle(window)?
+            .FindAll(TreeScope_Children, &uia.ControlViewCondition()?)?;
+        let name = |i| all.GetElement(i).and_then(|e| e.CurrentName()).map(|n| n.to_string());
+        windows::core::Result::Ok((0..all.Length()?).filter_map(|i| name(i).ok()).collect())
+    };
+    parts().unwrap_or_default()
 }
 
 /// The element at a screen point and the ones around it, for a click or a
