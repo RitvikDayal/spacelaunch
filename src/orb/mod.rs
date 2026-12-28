@@ -232,6 +232,8 @@ struct Early {
     running: bool,
     /// Those that turned out to need an AI, in front of the rest.
     left: Vec<String>,
+    /// They begin something for later, so what follows is not for now.
+    later: bool,
     /// The AI is already at it.
     live: bool,
     /// What followed the commands, once the user let go.
@@ -242,6 +244,16 @@ impl Early {
     /// All was said, or a command runs: another request would mix with it.
     fn is_open(&self) -> bool {
         self.running || self.rest.is_some()
+    }
+
+    /// Whether this part has to wait until all is said. `begins`: it is the start of
+    /// something for later, like "when this is done".
+    fn holds(&mut self, said: &str, begins: bool) -> bool {
+        self.later = begins || self.later && !self.left.is_empty();
+        if self.later {
+            self.left.push(said.into());
+        }
+        self.later
     }
 
     /// What is left for the AI, once all commands are done and all is said.
@@ -1767,8 +1779,10 @@ impl Orb {
         while !self.early.running
             && let Some(said) = self.early.waiting.pop_front()
         {
-            if crew::may_begin(&said) || until::may_begin(&said) {
-                self.early.left.push(said);
+            if self
+                .early
+                .holds(&said, crew::may_begin(&said) || until::may_begin(&said))
+            {
                 continue;
             }
             crate::platform::let_others_show();
@@ -2658,6 +2672,17 @@ mod tests {
         assert!(!o.end(first), "it came back too late");
         assert_eq!(o.open, 1);
         assert!(o.end(second) && o.open == 0);
+    }
+
+    #[test]
+    fn what_follows_the_words_for_later_does_not_run_now() {
+        let mut e = Early::default();
+        assert!(!e.holds("scroll down", false));
+        assert!(e.holds("when this is done", true));
+        assert!(e.holds("press Publish", false), "it would be pressed at once");
+        e.rest = Some("and close it".into());
+        assert_eq!(e.end().as_deref(), Some("when this is done press Publish and close it"));
+        assert!(!e.holds("scroll down", false), "the next request is for now");
     }
 
     #[test]
