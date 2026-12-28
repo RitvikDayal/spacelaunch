@@ -583,6 +583,8 @@ impl Drop for Above {
     }
 }
 
+const COVERED: &str = "another window is in front of the place to draw on";
+
 /// A pen draws on whatever is at its place, so the app is put on top first,
 /// and every point has to be on it.
 fn draw(
@@ -614,7 +616,7 @@ fn draw(
     for (i, stroke) in strokes.iter().enumerate() {
         go_on()?;
         if !stroke.iter().all(on_app) {
-            return Err("another window is in front of the place to draw on".into());
+            return Err(COVERED.into());
         }
         pen.go(stroke[0], Touch::Down)?;
         if i == 0 {
@@ -629,6 +631,10 @@ fn draw(
                 let part = i as f64 / steps;
                 std::thread::sleep(PEN_PAUSE);
                 let at = (x + (dx * part).round() as i64, y + (dy * part).round() as i64);
+                // Another window can lie between two points; what has the pen lifts it when dropped.
+                if !on_app(&at) {
+                    return Err(COVERED.into());
+                }
                 pen.go(at, Touch::Move)?;
             }
             go_on()?;
