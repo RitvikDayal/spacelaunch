@@ -14,9 +14,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GA_ROOT, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetWindow,
-    GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
-    WS_EX_TRANSPARENT,
+    GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -229,15 +228,18 @@ pub fn use_only(window: Option<(isize, Vec<isize>)>) {
 /// Whether this window, or the one it is in or belongs to, is not to be used.
 pub fn is_aside(h: HWND) -> bool {
     let one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(one) = &*one else { return false };
+    one.as_ref().is_some_and(|one| is_beside(one, h))
+}
+
+fn is_beside(one: &One, h: HWND) -> bool {
     // SAFETY: plain queries; null for a stale handle.
     let [root, owner] = [GA_ROOT, GA_ROOTOWNER].map(|r| unsafe { GetAncestor(h, r) });
     if [root, owner].iter().any(|r| r.0 as isize == one.window) {
         return false;
     }
-    // A menu has no title. One with a title that opened since then is a window of its own.
-    // SAFETY: a plain question about a window handle.
-    let is_new = || pid_of(owner) == one.pid && unsafe { GetWindowTextLengthW(owner) } > 0;
+    // One that opened since then. What a browser opens for its window belongs to it;
+    // a classic menu does not say so.
+    let is_new = || pid_of(owner) == one.pid && class_name(owner) != "#32768";
     [root, owner].iter().any(|r| one.others.contains(&(r.0 as isize))) || is_new()
 }
 
@@ -278,6 +280,49 @@ impl ProcessProbe for WinProbe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
+    use windows::core::{HSTRING, w};
+
+    #[test]
+    fn a_window_that_opens_later_is_left_out_unless_it_belongs_to_the_chosen_one() {
+        // Never shown: only their handles count here.
+        // SAFETY: plain calls; the windows are closed at the end by this same thread.
+        let open = |title: &str, owner: Option<HWND>| unsafe {
+            CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                &HSTRING::from(title),
+                WS_POPUP,
+                0,
+                0,
+                9,
+                9,
+                owner,
+                None,
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let chosen = open("chosen", None);
+        let one = One {
+            window: chosen.0 as isize,
+            pid: std::process::id(),
+            others: Vec::new(),
+        };
+        let later = [
+            open("a list", Some(chosen)),
+            open("", Some(chosen)),
+            open("other", None),
+            open("", None),
+        ];
+        assert_eq!(later.map(|h| is_beside(&one, h)), [false, false, true, true]);
+        assert!(!is_beside(&one, chosen));
+        for h in later.into_iter().chain([chosen]) {
+            // SAFETY: see above.
+            unsafe { DestroyWindow(h) }.unwrap();
+        }
+    }
 
     #[test]
     fn a_live_process_has_a_stable_start_time_and_an_exited_one_has_none() {
