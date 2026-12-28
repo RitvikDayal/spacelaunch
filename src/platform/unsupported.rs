@@ -54,11 +54,15 @@ pub fn under(_: [f32; 2]) -> Option<(String, String)> {
 }
 
 /// shortcut: Windows only so far; elsewhere the AI gets the window in front.
-pub fn choose(_: &str, part: Option<&str>) -> Result<Vec<String>, String> {
-    match part {
-        Some(_) => Err("choosing a window works on Windows only so far; leave `window` out".into()),
-        None => Ok(Vec::new()),
+pub fn choose(_: &str, part: Option<&str>) -> super::Chosen {
+    super::Chosen {
+        is_missing: part.is_some(),
+        ..Default::default()
     }
+}
+
+pub fn is_elsewhere(_: &str) -> bool {
+    false
 }
 
 pub fn show(_: &str) {}

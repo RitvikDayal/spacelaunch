@@ -237,7 +237,7 @@ In the default mode:
 
 Screenshots go to the AI you use, and that app may keep copies.
 
-In `no-ask` mode on Windows, the names of the controls that your pointer rests on while you speak go there too, so that "move this one there" means something. Never those of password managers, password fields, `never_apps` or private browser windows (known by their English titles).
+In `no-ask` mode on Windows, the names of the controls that your pointer rests on or clicks while you speak (hands-free: in the last 20 seconds) go there too, so that "move this one there" means something. Never those of password managers, password fields, `never_apps` or private browser windows (known by their English titles).
 
 ## Limits
 

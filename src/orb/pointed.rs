@@ -12,7 +12,7 @@ use crate::{config, mcp, platform};
 
 const MOST: usize = 12;
 /// Hands-free there is no start of a request. What is older belongs to another.
-const OLD: Duration = Duration::from_secs(20);
+pub const OLD: Duration = Duration::from_secs(20);
 /// Shorter, the pointer is only on its way.
 const RESTS: Duration = Duration::from_millis(250);
 /// Pixels that a resting hand still moves.
@@ -62,10 +62,15 @@ impl Pointed {
         self.shared.seen.lock().unwrap_or_else(PoisonError::into_inner).clear();
     }
 
-    /// What to tell the AI. The next request starts with nothing.
-    pub fn take(&self) -> String {
+    /// What to tell the AI. The next request starts with nothing. `within`:
+    /// only what is not older.
+    pub fn take(&self, within: Option<Duration>) -> String {
         let seen = std::mem::take(&mut *self.shared.seen.lock().unwrap_or_else(PoisonError::into_inner));
-        told(seen.into_iter().filter(|(at, _)| at.elapsed() < OLD).map(|(_, s)| s))
+        told(
+            seen.into_iter()
+                .filter(|(at, _)| within.is_none_or(|w| at.elapsed() < w))
+                .map(|(_, s)| s),
+        )
     }
 }
 
@@ -113,6 +118,10 @@ fn watch(shared: &Shared, turn: u64, never: &[String]) {
             continue;
         }
         let mut seen = shared.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        // A slow app can have answered only after the next request began.
+        if shared.turn.load(Relaxed) != turn {
+            return;
+        }
         note(&mut seen, Spot { app, what, clicked });
     }
 }
@@ -155,12 +164,12 @@ mod tests {
         note(&mut seen, spot("folder \"b\"", false));
         let p = Pointed::default();
         *p.shared.seen.lock().unwrap() = seen;
-        let told = p.take();
+        let told = p.take(None);
         assert!(
             told.ends_with("1. Files: file \"a\" (clicked)\n2. Files: folder \"b\"\n"),
             "{told}"
         );
-        assert_eq!(p.take(), "", "only once");
+        assert_eq!(p.take(None), "", "only once");
         let mut many = VecDeque::new();
         (0..40).for_each(|i| note(&mut many, spot(&i.to_string(), false)));
         assert_eq!((many.len(), &*many[0].1.what), (MOST, "28"));
@@ -185,6 +194,6 @@ mod tests {
         p.follow(true, || Some(Vec::new()));
         std::thread::sleep(Duration::from_secs(6));
         p.follow(false, || None);
-        println!("{}", p.take());
+        println!("{}", p.take(None));
     }
 }

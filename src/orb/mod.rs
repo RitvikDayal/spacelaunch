@@ -288,6 +288,7 @@ struct Next {
     /// It was said when the AI did not answer, with nothing else waiting: it
     /// is not about what the AI was asked before it.
     knew: bool,
+    shown: String,
 }
 
 struct Orb {
@@ -325,6 +326,8 @@ struct Orb {
     /// That app and its controls.
     peeked: Option<(String, String)>,
     pointed: pointed::Pointed,
+    /// What the pointer rested on for the request at hand.
+    shown: String,
     /// Commands from a request that is still being spoken.
     early: Early,
     /// What it did that the AI has not heard of.
@@ -561,6 +564,7 @@ impl Orb {
             peeking: None,
             peeked: None,
             pointed: Default::default(),
+            shown: String::new(),
             early: Early::default(),
             untouched: None,
             given_up: None,
@@ -838,6 +842,7 @@ impl Orb {
                 Some(Overheard::Stop) if self.questions.is_empty() => self.speaker.hush(),
                 Some(Overheard::Stop | Overheard::No) => self.answer(false),
                 Some(Overheard::Request) => {
+                    self.shown = self.pointed.take(Some(pointed::OLD));
                     let _ = self.order(&t, true) || self.submit(&t);
                 }
                 None => {}
@@ -1037,6 +1042,7 @@ impl Orb {
             said: request.into(),
             front: self.front,
             knew: self.is_away() && self.next.is_empty(),
+            shown: std::mem::take(&mut self.shown),
         });
         self.show(State::Thinking, format!("After this: {request}"));
         true
@@ -1091,6 +1097,7 @@ impl Orb {
                         said: request,
                         front,
                         knew: false,
+                        shown: std::mem::take(&mut self.shown),
                     });
                 }
                 // About the window the user was in then.
@@ -1155,6 +1162,7 @@ impl Orb {
         let Some(Next {
             said: request,
             front: asked_in,
+            shown,
             ..
         }) = self.next.pop_front()
         else {
@@ -1165,6 +1173,7 @@ impl Orb {
             return self.fail(&format!("The window for \u{201c}{request}\u{201d} is closed."));
         }
         let front = std::mem::replace(&mut self.front, asked_in);
+        self.shown = shown;
         self.run(&request);
         self.front = front;
     }
@@ -1184,6 +1193,7 @@ impl Orb {
             said: request,
             front: asked_in,
             knew,
+            shown,
         }) = self.next.front().cloned()
         else {
             return;
@@ -1197,6 +1207,7 @@ impl Orb {
             && asked_in.is_none_or(desk::raise)
         {
             self.next.pop_front();
+            self.shown = shown;
             self.run(&request);
         }
         self.front = front;
@@ -1456,7 +1467,7 @@ impl Orb {
         if let Some((_, names)) = self.peeked.take().filter(|(seen, _)| app.as_ref() == Some(seen)) {
             learned += &format!("\n{CONTROLS}\n{names}");
         }
-        let pointed = self.pointed.take();
+        let pointed = std::mem::take(&mut self.shown);
         // The settings can have changed while it listened.
         if !pointed.is_empty() && pointed::may().is_some() {
             learned += &pointed;
@@ -1479,6 +1490,7 @@ impl Orb {
         if !self.brain.as_ref().is_some_and(|b| b.hears_parts && !b.is_away()) {
             return false;
         }
+        self.shown = self.pointed.take(None);
         self.early.live = self.hand_over(request, brain::STILL_SPEAKING).is_ok();
         self.early.live
     }
@@ -1595,6 +1607,7 @@ impl Orb {
                 }
                 Heard::Text(t) if self.talk.finish(take) => {
                     self.early.rest = Some(t);
+                    self.shown = self.pointed.take(None);
                     self.go_on();
                 }
                 Heard::Failed(e) if self.talk.finish(take) => {
@@ -1696,7 +1709,8 @@ impl Orb {
         }
         self.settle();
         self.watch_escape();
-        self.pointed.follow(self.talk.on, pointed::may);
+        self.pointed
+            .follow(self.talk.on || self.hands_free.is_some(), pointed::may);
         self.front = desk::front().or(self.front);
     }
 
@@ -2206,6 +2220,7 @@ impl Orb {
                 self.give_back();
             } else if ui.input(|i| i.key_pressed(Key::Enter)) && !text.trim().is_empty() {
                 let text = std::mem::take(text);
+                self.shown.clear();
                 if self.submit(&text) {
                     self.typing = None;
                     self.give_back();
