@@ -4,12 +4,16 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+## 0.11.2 (2026-12-28)
+
+Your AI sees your apps as they are now, and forms take less time again.
+
 **Fixed**
 - Windows: after a pause, the first picture your AI got could show the app as it was seconds before. It now waits a moment for the current one.
 - Windows: after a window got bigger, your AI saw only its old area, with black around it, until the app drew something again. It sees all of it at once now.
 
 **Faster**
-- Steps that press, fill in or check something by its name read only the app's controls and no longer take a picture each. Your AI still gets a new one after each go.
+- Steps that press, fill in or check something by its name read only the app's controls and no longer take a picture each. Your AI still gets a new one after each go. The form from 0.11.1 went from 0.89 to 0.72 seconds in the same test.
 
 ## 0.11.1 (2026-12-28)
 
