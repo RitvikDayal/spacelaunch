@@ -89,8 +89,12 @@ class SpaceLaunch:
         self.limit.start()
         self.number = 0
         hello = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "bench", "version": "1"}}
-        self.version = self.ask("initialize", hello)["serverInfo"]["version"]
-        self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        try:
+            self.version = self.ask("initialize", hello)["serverInfo"]["version"]
+            self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        except BaseException:
+            self.close()
+            raise
 
     def send(self, message):
         self.process.stdin.write(json.dumps(message) + "\n")
@@ -192,7 +196,7 @@ def main():
 
 
 def check():
-    """An error is not a result, Esc twice ends the test, and the table leaves a failed run's time out."""
+    """An error is not a result, a refused start is closed, Esc twice ends the test, and the table leaves a failed run's time out."""
     app = SpaceLaunch.__new__(SpaceLaunch)
     app.ask = lambda *_: {"isError": True, "content": [{"text": "stopped: the user pressed Esc twice. Do not attach again"}]}
     try:
@@ -201,6 +205,17 @@ def check():
     except RuntimeError as e:
         assert stopped({"ok": False, "why": str(e)})
     assert not stopped({"ok": True, "ms": 700})
+    closed = []
+
+    class Refused(SpaceLaunch):
+        ask = lambda *_: {}["result"]
+        close = lambda self: (closed.append(1), SpaceLaunch.close(self))
+
+    try:
+        Refused(sys.executable, "")
+        raise AssertionError("a refused start passed")
+    except KeyError:
+        assert closed, "a refused start stays open"
     runs = {"short": [{"ok": True, "ms": 900}, {"ok": False, "ms": 100}, {"ok": True, "ms": 1100}], "long": [{"ok": False, "ms": None}]}
     lines = table({"runs": runs}).splitlines()
     assert lines[2] == "| short | 2 of 3 | 1.00 s | 0.90 s | 1.10 s |", lines[2]
