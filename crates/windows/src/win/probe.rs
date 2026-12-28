@@ -3,6 +3,7 @@
 //! [`crate::winlist`]; this only reads the raw values.
 
 use std::ffi::c_void;
+use std::sync::{Mutex, PoisonError};
 
 use spacelaunch_client_core::privacy::{ProcessProbe, WindowInfo};
 use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
@@ -12,9 +13,9 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GWL_EXSTYLE, GetClassNameW, GetWindowDisplayAffinity, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED,
-    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    EnumChildWindows, EnumWindows, GA_ROOT, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetWindow,
+    GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -205,9 +206,41 @@ fn raw_window(h: HWND) -> RawWindow {
     }
 }
 
+/// Windows that are not used, because another one of their app is.
+static ASIDE: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+
+/// Leave these windows out of `windows` from now on, and only these.
+pub fn set_aside(windows: Vec<isize>) {
+    *ASIDE.lock().unwrap_or_else(PoisonError::into_inner) = windows;
+}
+
+/// Whether this window, or the one it is in or belongs to, is set aside.
+pub fn is_aside(h: HWND) -> bool {
+    let aside = ASIDE.lock().unwrap_or_else(PoisonError::into_inner);
+    if aside.is_empty() {
+        return false;
+    }
+    // SAFETY: plain queries; null for a stale handle.
+    let roots = [GA_ROOT, GA_ROOTOWNER].map(|r| unsafe { GetAncestor(h, r) }.0 as isize);
+    roots.iter().any(|r| aside.contains(r))
+}
+
 /// Visible top-level windows with their app instance, topmost first.
-pub fn windows() -> Vec<(isize, WindowInfo)> {
+pub fn all_windows() -> Vec<(isize, WindowInfo)> {
     winlist::window_infos(&raw_windows(), &start_time)
+}
+
+/// Those that may be used: `all_windows` without the ones set aside.
+pub fn windows() -> Vec<(isize, WindowInfo)> {
+    let mut all = all_windows();
+    all.retain(|(h, _)| !is_aside(hwnd(*h)));
+    all
+}
+
+/// Whether another window owns this one, as an app's window owns its dialogs.
+pub fn is_owned(h: HWND) -> bool {
+    // SAFETY: a plain question about a window handle; none or a stale one is an error.
+    unsafe { GetWindow(h, GW_OWNER) }.is_ok_and(|o| !o.is_invalid())
 }
 
 /// On-screen password manager windows, `[x, y, w, h]` (winlist::password_manager_rects).

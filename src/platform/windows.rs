@@ -5,7 +5,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use spacelaunch_client_core::privacy::{TargetBinding, is_password_manager};
+use spacelaunch_client_core::privacy::{TargetBinding, WindowInfo, is_password_manager};
 use spacelaunch_windows::keys::EXTRA_INFO;
 use spacelaunch_windows::uia::control;
 use spacelaunch_windows::win::{self, monitor::Monitor, probe};
@@ -29,19 +29,19 @@ use windows::Win32::UI::Input::Pointer::{
     POINTER_FLAG_UPDATE, POINTER_FLAGS, POINTER_INFO, POINTER_PEN_INFO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, FindWindowW, GWL_EXSTYLE, GetClassNameW, GetCursorPos, GetForegroundWindow,
-    GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST,
-    IDOK, IsIconic, MB_DEFBUTTON2, MB_ICONQUESTION, MB_OKCANCEL, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW,
-    PEN_MASK_PRESSURE, PT_PEN, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursorPos, SetForegroundWindow,
-    SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_EX_TOPMOST, WindowFromPoint,
+    ASFW_ANY, AllowSetForegroundWindow, FindWindowW, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetCursorPos,
+    GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId,
+    HWND_NOTOPMOST, HWND_TOPMOST, IDOK, IsIconic, MB_DEFBUTTON2, MB_ICONQUESTION, MB_OKCANCEL, MB_SETFOREGROUND,
+    MB_TOPMOST, MessageBoxW, PEN_MASK_PRESSURE, PT_PEN, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursorPos,
+    SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_EX_TOPMOST, WindowFromPoint,
 };
 use windows::core::{HSTRING, w};
 
 use super::settings_pages::{PAGES, START};
-use super::{ASK_SECONDS, Opened};
+use super::{ASK_SECONDS, Chosen, Opened};
 use crate::draw::Stroke;
-use crate::hand::BROWSERS;
+use crate::hand::is_browser;
 use crate::until::{Kind, Sign, Window};
 
 pub const NAME: &str = "windows";
@@ -85,7 +85,7 @@ fn short_name(path: &str) -> String {
 
 /// The app a window belongs to, by the name `apps` gives it.
 pub fn app_of(window: isize) -> Option<String> {
-    let windows = probe::windows();
+    let windows = probe::all_windows();
     let (_, w) = windows.iter().find(|(h, _)| *h == window)?;
     let path = probe::image_path(w.owner.pid)?;
     (!is_password_manager(&path, "")).then(|| short_name(&path))
@@ -96,7 +96,7 @@ const TERMINALS: [&str; 3] = ["CASCADIA_HOSTING_WINDOW_CLASS", "ConsoleWindowCla
 
 /// What this window shows of being at work. None: it is closed.
 pub fn signs(window: isize) -> Result<Option<Window>, String> {
-    let windows = probe::windows();
+    let windows = probe::all_windows();
     let Some((_, w)) = windows.iter().find(|(h, _)| *h == window) else {
         return Ok(None);
     };
@@ -154,10 +154,115 @@ pub fn title(app: &str) -> Option<String> {
     Some(probe::title(*h)).filter(|t| !t.trim().is_empty())
 }
 
-/// Executable names only: window titles can hold private text.
+/// How browsers mark a private window in its title or its name.
+/// shortcut: in English only; add other languages when someone needs them.
+const PRIVATE: [&str; 4] = ["InPrivate", "(Incognito)", "Private Browsing", "(Private)"];
+
+fn is_private(window: isize, title: &str) -> bool {
+    let marked = |t: &str| PRIVATE.iter().any(|p| t.contains(p));
+    // Chrome says it only to those who ask for the window's name.
+    marked(title) || win::ax::name(probe::hwnd(window)).is_some_and(|n| marked(&n))
+}
+
+/// Windows Explorer's folders and the desktop.
+const FILES: [&str; 4] = ["CabinetWClass", "ExploreWClass", "Progman", "WorkerW"];
+
+/// The app at this place on the screen, and which of its controls is there.
+/// Never one of a password manager, a private browser window or of our own.
+pub fn under(at: [f32; 2]) -> Option<(String, String)> {
+    let point = POINT {
+        x: at[0] as i32,
+        y: at[1] as i32,
+    };
+    // SAFETY: plain questions about a place and a window handle.
+    let window = unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) };
+    let (pid, _) = probe::owner_of(window);
+    let path = probe::image_path(pid).filter(|_| pid != std::process::id())?;
+    // The taskbar and its previews name the windows of all apps.
+    let is_shell = short_name(&path).eq_ignore_ascii_case("explorer") && !FILES.contains(&&*probe::class_name(window));
+    let title = probe::title(window.0 as isize);
+    if is_shell || is_password_manager(&path, &title) || is_private(window.0 as isize, &title) {
+        return None;
+    }
+    Some((short_name(&path), win::ax::under(point, pid)?))
+}
+
+/// Use one window of the app until this is called again: the one with `part`
+/// in its title, else for a browser the one in front, as its windows are often
+/// about different things.
+pub fn choose(app: &str, part: Option<&str>) -> Chosen {
+    if part.is_none() && !is_browser(app) {
+        probe::set_aside(Vec::new());
+        return Chosen::default();
+    }
+    let mut own: Vec<(isize, String, bool)> = Vec::new();
+    let mut aside = Vec::new();
+    for (h, w) in probe::all_windows() {
+        let title = probe::title(h);
+        let path = probe::image_path(w.owner.pid).unwrap_or_default();
+        let is_one = !title.trim().is_empty() && !probe::is_owned(probe::hwnd(h));
+        if !is_one || !winlist::exe_matches(&path, app) || is_password_manager(&path, &title) {
+            continue;
+        }
+        aside.push(h);
+        // SAFETY: a plain question about a window handle.
+        let is_minimized = !w.on_screen && unsafe { IsIconic(probe::hwnd(h)) }.as_bool();
+        // The others are on another desktop.
+        if w.on_screen || is_minimized {
+            own.push((h, title, w.on_screen));
+        }
+    }
+    let named = part.and_then(|part| {
+        let part = part.to_lowercase();
+        own.iter()
+            .position(|(_, title, _)| title.to_lowercase().contains(&part))
+    });
+    // Not the foreground window: a request can have waited, and the user gone elsewhere.
+    let first = |is: &dyn Fn(isize) -> bool| own.iter().position(|(h, _, on_screen)| *on_screen && is(*h));
+    let one = named.or_else(|| first(&|h| !floats(h))).or_else(|| first(&|_| true));
+    // They can all be minimized.
+    let one = one.or_else(|| (!own.is_empty()).then_some(0));
+    let Some((window, title, _)) = one.map(|i| own.remove(i)) else {
+        probe::set_aside(Vec::new());
+        return Chosen::default();
+    };
+    aside.retain(|h| *h != window);
+    probe::set_aside(aside);
+    own.retain(|(h, title, _)| !is_private(*h, title));
+    Chosen {
+        window: Some(window),
+        title: Some(title),
+        others: own.into_iter().map(|(_, title, _)| title).collect(),
+        is_missing: part.is_some() && named.is_none(),
+    }
+}
+
+/// Whether the user has gone to another window of the app than the one chosen.
+pub fn is_elsewhere(app: &str) -> bool {
+    // Not the foreground window: that can be the orb.
+    let of_app = |w: &WindowInfo| probe::image_path(w.owner.pid).is_some_and(|p| winlist::exe_matches(&p, app));
+    let windows = probe::all_windows();
+    let mut shown = windows
+        .iter()
+        .filter(|(h, w)| w.on_screen && has_title(*h) && !floats(*h));
+    let top = shown.find(|(_, w)| of_app(w));
+    top.is_some_and(|(h, _)| probe::is_aside(probe::hwnd(*h)))
+}
+
+/// A small video that stays on top is not what the user means.
+fn floats(h: isize) -> bool {
+    // SAFETY: a plain question about a window handle.
+    unsafe { GetWindowLongPtrW(probe::hwnd(h), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
+}
+
+/// Executable names only: window titles can hold private text. Without a
+/// title it is a helper that draws nothing for the user.
 pub fn apps() -> Result<Vec<String>, String> {
     let mut out: Vec<String> = Vec::new();
-    for (_, w) in probe::windows().iter().filter(|(_, w)| w.on_screen) {
+    for (_, w) in probe::all_windows()
+        .iter()
+        .filter(|(h, w)| w.on_screen && has_title(*h))
+    {
         let Some(path) = probe::image_path(w.owner.pid) else {
             continue;
         };
@@ -167,6 +272,11 @@ pub fn apps() -> Result<Vec<String>, String> {
         }
     }
     Ok(out)
+}
+
+/// The same, also when the window in use is closed and only others are there.
+fn any(app: &str) -> Result<TargetBinding, String> {
+    winlist::find_target(&probe::all_windows(), app, &probe::image_path)
 }
 
 fn target(app: &str) -> Result<spacelaunch_client_core::privacy::TargetBinding, String> {
@@ -499,15 +609,14 @@ fn draw(
     std::thread::sleep(Duration::from_millis(100));
     let on_app = |&(x, y): &(i64, i64)| {
         let mut pid = 0;
-        // SAFETY: `pid` outlives the call.
-        unsafe {
-            let at = WindowFromPoint(POINT {
-                x: x as i32,
-                y: y as i32,
-            });
-            GetWindowThreadProcessId(at, Some(&mut pid));
-        }
-        pid == target.pid
+        let at = POINT {
+            x: x as i32,
+            y: y as i32,
+        };
+        // SAFETY: a plain question; `pid` outlives the call.
+        let at = unsafe { WindowFromPoint(at) };
+        unsafe { GetWindowThreadProcessId(at, Some(&mut pid)) };
+        pid == target.pid && !probe::is_aside(at)
     };
     let home = pointer().ok();
     let mut pen: Box<dyn Tip> = match real {
@@ -600,8 +709,8 @@ pub fn installed() -> Result<Vec<(String, String)>, String> {
 
 /// Open an address or a folder, a page in this browser when it is one.
 pub fn visit(address: &str, app: Option<&str>) -> Result<(), String> {
-    let browser = app.filter(|a| address.starts_with("https:") && BROWSERS.contains(&a.to_lowercase().as_str()));
-    let path = browser.and_then(|a| probe::image_path(target(a).ok()?.pid));
+    let browser = app.filter(|a| address.starts_with("https:") && is_browser(a));
+    let path = browser.and_then(|a| probe::image_path(any(a).ok()?.pid));
     Command::new(path.map_or_else(|| windows_dir().join("explorer.exe"), Into::into))
         .arg(address)
         .stdin(Stdio::null())

@@ -12,6 +12,7 @@ mod english;
 mod guide;
 pub mod kokoro;
 pub mod paint;
+mod pointed;
 pub mod speaker;
 pub mod voice;
 pub mod words;
@@ -276,8 +277,8 @@ enum Crew {
     /// It was about something else.
     Not(u64, String, Option<isize>),
     News(String),
-    /// What a request waited for happened: the news, the request and its window.
-    Then(String, String, Option<isize>),
+    /// What a request waited for happened: the news and the request.
+    Then(String, Next),
 }
 
 /// A request that waits for the one before it.
@@ -289,6 +290,10 @@ struct Next {
     /// It was said when the AI did not answer, with nothing else waiting: it
     /// is not about what the AI was asked before it.
     knew: bool,
+    shown: Vec<pointed::Spot>,
+    /// Not looked at yet whether it is for the other sessions, and whether a
+    /// video can have said it.
+    order: Option<bool>,
 }
 
 struct Orb {
@@ -325,6 +330,9 @@ struct Orb {
     peeking: Option<String>,
     /// That app and its controls.
     peeked: Option<(String, String)>,
+    pointed: pointed::Pointed,
+    /// What the pointer rested on for the request at hand.
+    shown: Vec<pointed::Spot>,
     /// Commands from a request that is still being spoken.
     early: Early,
     /// What it did that the AI has not heard of.
@@ -560,6 +568,8 @@ impl Orb {
             given: None,
             peeking: None,
             peeked: None,
+            pointed: Default::default(),
+            shown: Vec::new(),
             early: Early::default(),
             untouched: None,
             given_up: None,
@@ -792,6 +802,7 @@ impl Orb {
         self.typing = None;
         self.unmark();
         self.early = Early::default();
+        self.pointed.clear();
         self.show(State::Listening, "One moment");
         self.voice.start_take(take);
         // It starts while the user speaks. What goes wrong shows with the request.
@@ -836,7 +847,8 @@ impl Orb {
                 Some(Overheard::Stop) if self.questions.is_empty() => self.speaker.hush(),
                 Some(Overheard::Stop | Overheard::No) => self.answer(false),
                 Some(Overheard::Request) => {
-                    let _ = self.order(&t, true) || self.submit(&t);
+                    self.shown = self.pointed.take(Some(pointed::OLD));
+                    let _ = self.order(&t, true) || self.submit(&t, true);
                 }
                 None => {}
             },
@@ -966,15 +978,15 @@ impl Orb {
         }
     }
 
-    /// False when it could not be handed over.
-    fn submit(&mut self, request: &str) -> bool {
+    /// False when it could not be handed over. `overheard`: see `order`.
+    fn submit(&mut self, request: &str, overheard: bool) -> bool {
         self.speaker.hush();
         // Sessions need no screen, so this never waits for what is on it.
-        self.wait_for(request) || self.order(request, false) || self.submit_here(request)
+        self.wait_for(request, overheard) || self.order(request, overheard) || self.submit_here(request)
     }
 
     /// Whether this was "tell me when this is done"; it is on its way then.
-    fn wait_for(&mut self, request: &str) -> bool {
+    fn wait_for(&mut self, request: &str, overheard: bool) -> bool {
         // With sessions on, crew.rs drops this together with what waits for them.
         if until::is_forget(request) && config::load().is_ok_and(|c| c.projects.is_empty()) {
             self.typing = None;
@@ -1001,12 +1013,22 @@ impl Orb {
         self.show(State::Thinking, request);
         let (to, ctx, request) = (self.crew.0.clone(), self.ctx.clone(), request.to_string());
         let (begun, stops, front) = (self.orders.begin(), self.orders.stops.clone(), self.front);
+        let shown = self.shown.clone();
         std::thread::spawn(move || {
             let (later, wake) = (to.clone(), ctx.clone());
-            let (promise, asked_in) = (then.clone(), front);
+            let promise = then.clone();
             let news = move |n, happened| {
                 let _ = later.send(match then {
-                    Some(then) if happened => Crew::Then(n, then, asked_in),
+                    Some(said) if happened => Crew::Then(
+                        n,
+                        Next {
+                            said,
+                            front,
+                            knew: false,
+                            shown,
+                            order: Some(overheard),
+                        },
+                    ),
                     Some(then) => Crew::News(format!("{n} So this was not done: \u{201c}{then}\u{201d}.")),
                     None => Crew::News(n),
                 });
@@ -1047,6 +1069,8 @@ impl Orb {
             said: request.into(),
             front: self.front,
             knew: self.is_away() && self.next.is_empty(),
+            shown: std::mem::take(&mut self.shown),
+            order: None,
         });
         self.show(State::Thinking, format!("After this: {request}"));
         true
@@ -1089,13 +1113,9 @@ impl Orb {
         while let Ok(c) = self.crew.1.try_recv() {
             match c {
                 Crew::News(n) => self.crew_news.push_back(n),
-                Crew::Then(n, request, front) => {
+                Crew::Then(n, next) => {
                     self.crew_news.push_back(n);
-                    self.next.push_back(Next {
-                        said: request,
-                        front,
-                        knew: false,
-                    });
+                    self.next.push_back(next);
                 }
                 Crew::Not(begun, ..) | Crew::Answer(begun, _) if !self.orders.end(begun) => {
                     // It was done before the stop, so the user has to know.
@@ -1109,6 +1129,8 @@ impl Orb {
                         said: request,
                         front,
                         knew: false,
+                        shown: std::mem::take(&mut self.shown),
+                        order: None,
                     });
                 }
                 // About the window the user was in then.
@@ -1173,20 +1195,29 @@ impl Orb {
         let Some(Next {
             said: request,
             front: asked_in,
+            shown,
+            order,
             ..
         }) = self.next.pop_front()
         else {
             return;
         };
-        // Sessions need no window. What was said for later was not looked at for that.
-        if self.order(&request, false) {
-            return;
+        // Sessions need no window. When it is for none, it is about the one it was said in.
+        if let Some(overheard) = order {
+            let front = std::mem::replace(&mut self.front, asked_in);
+            self.shown = shown.clone();
+            let is_one = self.order(&request, overheard);
+            self.front = front;
+            if is_one {
+                return;
+            }
         }
         // It is about the window the user was in then, not another one of that app.
         if asked_in.is_some_and(|w| !desk::raise(w)) {
             return self.fail(&format!("The window for \u{201c}{request}\u{201d} is closed."));
         }
         let front = std::mem::replace(&mut self.front, asked_in);
+        self.shown = shown;
         self.run(&request);
         self.front = front;
     }
@@ -1206,6 +1237,9 @@ impl Orb {
             said: request,
             front: asked_in,
             knew,
+            shown,
+            // Else it can be for the other sessions.
+            order: None,
         }) = self.next.front().cloned()
         else {
             return;
@@ -1219,6 +1253,7 @@ impl Orb {
             && asked_in.is_none_or(desk::raise)
         {
             self.next.pop_front();
+            self.shown = shown;
             self.run(&request);
         }
         self.front = front;
@@ -1478,6 +1513,13 @@ impl Orb {
         if let Some((_, names)) = self.peeked.take().filter(|(seen, _)| app.as_ref() == Some(seen)) {
             learned += &format!("\n{CONTROLS}\n{names}");
         }
+        let shown = std::mem::take(&mut self.shown);
+        // The settings can have changed while it listened.
+        if !shown.is_empty()
+            && let Some(never) = pointed::may()
+        {
+            learned += &pointed::told(shown, &never);
+        }
         let cut = std::mem::take(&mut self.cut);
         let asked = self.brain.as_mut().map(|b| {
             let said = config::Config::addressed(&said, &b.name);
@@ -1496,6 +1538,7 @@ impl Orb {
         if !self.brain.as_ref().is_some_and(|b| b.hears_parts && !b.is_away()) {
             return false;
         }
+        self.shown = self.pointed.take(None);
         self.early.live = self.hand_over(request, brain::STILL_SPEAKING).is_ok();
         self.early.live
     }
@@ -1612,6 +1655,7 @@ impl Orb {
                 }
                 Heard::Text(t) if self.talk.finish(take) => {
                     self.early.rest = Some(t);
+                    self.shown = self.pointed.take(None);
                     self.go_on();
                 }
                 Heard::Failed(e) if self.talk.finish(take) => {
@@ -1713,6 +1757,8 @@ impl Orb {
         }
         self.settle();
         self.watch_escape();
+        self.pointed
+            .follow(self.talk.on || self.hands_free.is_some(), pointed::may);
         self.front = desk::front().or(self.front);
     }
 
@@ -1740,7 +1786,7 @@ impl Orb {
         if std::mem::take(&mut self.early.live) {
             self.finish(&rest);
         } else if !rest.is_empty() {
-            self.submit(&rest);
+            self.submit(&rest, false);
         }
     }
 
@@ -2222,7 +2268,8 @@ impl Orb {
                 self.give_back();
             } else if ui.input(|i| i.key_pressed(Key::Enter)) && !text.trim().is_empty() {
                 let text = std::mem::take(text);
-                if self.submit(&text) {
+                self.shown.clear();
+                if self.submit(&text, false) {
                     self.typing = None;
                     self.give_back();
                 } else {

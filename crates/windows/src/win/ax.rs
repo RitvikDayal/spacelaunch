@@ -62,6 +62,7 @@ const _: () = {
     assert!(UIA_IsDialogPropertyId.0 == property::IS_DIALOG);
     assert!(UIA_HasKeyboardFocusPropertyId.0 == property::HAS_KEYBOARD_FOCUS);
     assert!(UIA_NativeWindowHandlePropertyId.0 == property::NATIVE_WINDOW_HANDLE);
+    assert!(windows::Win32::UI::Accessibility::UIA_IsOffscreenPropertyId.0 == property::IS_OFFSCREEN);
 };
 
 /// Bounds of one read, so a huge app cannot stall the session.
@@ -219,6 +220,7 @@ impl WinAx {
                 process_id: e.CachedProcessId().unwrap_or(0) as u32,
                 class_name: e.CachedClassName().map(|s| s.to_string()).unwrap_or_default(),
                 is_dialog: cached_bool(e, property::IS_DIALOG),
+                is_offscreen: cached_bool(e, property::IS_OFFSCREEN),
                 is_modal: cached_bool(e, property::WINDOW_IS_MODAL),
                 toggle: cached_state(e, property::TOGGLE_STATE),
                 selected: cached_state(e, property::IS_SELECTED),
@@ -438,6 +440,7 @@ impl Accessibility for WinAx {
                 }
             };
             let mut e = self.read(&root, false, 0)?;
+            uia::drop_hidden_pages(&mut e);
             map_rects(&mut e, region, frame);
             self.last.push(e);
         }
@@ -505,6 +508,41 @@ impl Accessibility for WinAx {
             take_keyboard(&live, target);
         }
         Ok(act.via())
+    }
+}
+
+/// The control at a point of this process, as `button "Save"`; the nearest one
+/// around it that has a name. Never a password field.
+pub fn under(point: POINT, pid: u32) -> Option<String> {
+    // SAFETY: plain calls on COM objects made here and live elements.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let client: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
+        let walker = client.ControlViewWalker().ok()?;
+        let mut next = client.ElementFromPoint(point).ok();
+        for _ in 0..4 {
+            let e = next.filter(|e| e.CurrentProcessId().is_ok_and(|p| p as u32 == pid))?;
+            if e.CurrentIsPassword().map_or(true, |p| p.as_bool()) {
+                return None;
+            }
+            let name: String = e.CurrentName().ok()?.to_string().chars().take(80).collect();
+            let kind = e.CurrentControlType().ok()?.0;
+            if !name.trim().is_empty() {
+                return Some(format!("{} {name:?}", uia::role(kind)));
+            }
+            next = walker.GetParentElement(&e).ok();
+        }
+        None
+    }
+}
+
+/// What a window calls itself, which can say more than its title.
+pub fn name(window: HWND) -> Option<String> {
+    // SAFETY: plain calls on COM objects made here; a closed window is an error.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
+        Some(uia.ElementFromHandle(window).ok()?.CurrentName().ok()?.to_string())
     }
 }
 

@@ -79,8 +79,15 @@ static THEN: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
         r"^(?:when|once|as soon as|after)[,.:\u{2026}]*\s+(?:(?:this|that|it|(the (?:\S+ ){0,3}?\S+?))",
         r"(?:'s|\u{2019}s| is| are| has| have)?(?: been)? (?:done|finished|finishes|ready|complete|completes|completed|through)",
-        r#"|(?:it|this|the page|the window) (?:says|shows)(?: that)?[\s,:]+(\S.*?))"#,
+        r#"|(?:it|this|the page|the window) (?:says|shows)(?: that)?[\s,:]+(["\u{201c}][^"\u{201d}]+["\u{201d}]|\S.*?))"#,
         r"(?:[,.:;\u{2026}]+(?: and)?(?: then)?| then),?\s+(\S.*)$"
+    ))
+});
+/// "Once it's finished, where do I find it?" asks now.
+static ASKS: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"^(?:(?:what|where|who|whose|which|why|how)\b",
+        r"|(?:do|does|did|should|can|could|will|would|is|are|may) (?:i|we|it|this|that|the|they|he|she|there)\b)"
     ))
 });
 /// All there is to do then is to say so.
@@ -128,12 +135,17 @@ pub fn heard_then(said: &str) -> Option<(Wait, Option<String>)> {
     let said = plain(said);
     let c = THEN.captures(&said)?;
     let then = c[3].to_string();
-    if SESSION.is_match(&said[..c.get(3)?.start()]) {
+    if SESSION.is_match(&said[..c.get(3)?.start()]) || ASKS.is_match(&then) {
         return None;
     }
     let wait = match c.get(2) {
         Some(words) => {
-            let words = words.as_str().trim_matches(['"', '\u{201c}', '\u{201d}', '\'', ' ']);
+            let words = words.as_str();
+            // Cut in the middle of what was quoted.
+            if words.starts_with(['"', '\u{201c}']) && !words.ends_with(['"', '\u{201d}']) {
+                return None;
+            }
+            let words = words.trim_matches(['"', '\u{201c}', '\u{201d}', '\'', ' ']);
             Wait::Shows(Some(words).filter(|w| !w.is_empty() && !UP.is_match(w))?.into())
         }
         None => Wait::Done {
@@ -567,6 +579,11 @@ mod tests {
             Some((Wait::Shows("Build succeeded".into()), Some("run the tests".into())))
         );
         assert_eq!(
+            heard_then("when it says \"Done, all good\", run the tests"),
+            Some((Wait::Shows("Done, all good".into()), Some("run the tests".into())))
+        );
+        assert!(heard_then("when this is done, can you mail it to Anna?").is_some());
+        assert_eq!(
             heard_then("when this is done, tell me"),
             Some((Wait::Done { named: false }, None))
         );
@@ -576,6 +593,9 @@ mod tests {
         );
         for said in [
             "when it's ready to ship, tell Anna",
+            "once it's finished, where do I find the file?",
+            "when this is done, is it safe to close the window?",
+            "when it says \"Done, all good\" run the tests",
             "when the web session is done, tell it to run the tests",
             "when is this done?",
             "when it shows up, open it",
