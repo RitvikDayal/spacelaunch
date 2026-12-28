@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Manage multiple Claude Code sessions by voice | SpaceLaunch</title>
+<meta name="description" content="See which Claude Code, Codex or OpenCode session needs you, start new ones and queue work for later, by voice or typing. Free, open source, Windows and Mac.">
+<link rel="icon" href="/spacelaunch/icon-96.png"><link rel="canonical" href="https://ritvikdayal.github.io/spacelaunch/claude-code-sessions/">
+<meta property="og:type" content="article"><meta property="og:site_name" content="SpaceLaunch"><meta property="og:title" content="Manage multiple Claude Code sessions by voice"><meta property="og:description" content="See which Claude Code, Codex or OpenCode session needs you, start new ones and queue work for later, by voice or typing. Free, open source, Windows and Mac."><meta property="og:url" content="https://ritvikdayal.github.io/spacelaunch/claude-code-sessions/"><meta property="og:image" content="https://ritvikdayal.github.io/spacelaunch/card-5.png"><meta property="og:image:alt" content="Get the most out of your computer. Schedule, control, command and teach it, all in one place. A blue glass orb with four things you can say to it"><meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Manage multiple Claude Code sessions by voice", "description": "See which Claude Code, Codex or OpenCode session needs you, start new ones and queue work for later, by voice or typing. Free, open source, Windows and Mac.", "url": "https://ritvikdayal.github.io/spacelaunch/claude-code-sessions/", "image": "https://ritvikdayal.github.io/spacelaunch/claude-code-codex-opencode-sessions.webp", "datePublished": "2026-12-28", "dateModified": "2026-12-28", "author": {"@type": "Person", "name": "Ritvik Dayal", "url": "https://github.com/RitvikDayal"}, "about": {"@id": "https://ritvikdayal.github.io/spacelaunch/#app"}}</script>
+<style>
+:root{color-scheme:dark;--bg:#0d1d47;--ink:#f4f7ff;--soft:#c2cfee;--line:#3a4f8c;--blue:#b9ccff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 1.0625rem/1.6 "Mona Sans Variable",system-ui,sans-serif}
+header,main,footer{width:min(46rem,100%);margin:auto;padding-inline:1.5rem}
+header{display:flex;justify-content:space-between;gap:1rem;padding-block:1.1rem;position:sticky;top:0;z-index:1;background:var(--bg)}html{scroll-padding-top:5rem}
+header a{font-weight:560;text-decoration:none}
+a{color:inherit;text-underline-offset:.2em}a:hover{color:var(--blue)}a:focus-visible{outline:2px solid var(--blue);outline-offset:4px;border-radius:3px}
+h1{margin:3.5rem 0 .6rem;font-size:clamp(2.3rem,7vw,3.6rem);line-height:1.05;letter-spacing:-.03em;font-weight:600;font-stretch:112%;text-wrap:balance}
+.lead{margin:0 0 3.5rem;color:var(--soft);max-width:34rem}
+ul{margin:0;padding:0;list-style:none}ul li{margin:.7rem 0;max-width:38rem}b{font-weight:620}
+footer{padding-block:2rem 3rem;color:var(--soft);font-size:.95rem}
+h2{margin:3.5rem 0 1rem;font-size:1.65rem;line-height:1.3;letter-spacing:-.02em;font-weight:600}h3{margin:1.8rem 0 .3rem;font-size:1.15rem;font-weight:620}p{margin:.5rem 0;max-width:38rem}
+.lead{margin-bottom:1.6rem;font-size:1.2rem}ul{list-style:disc;padding-left:1.2rem}
+.main{display:inline-block;margin:.4rem 1.2rem .4rem 0;padding:.8rem 1.4rem;border-radius:.9rem;background:#fff;color:#0b1736;font-weight:600;text-decoration:none}.main:hover{color:#0b1736;background:#dfe8ff}
+.cmd code{display:block;font-size:.95rem;user-select:all}.cmd button{font:inherit;font-weight:600;color:inherit;background:none;border:0;border-bottom:2px solid var(--line);padding:.2rem 0;cursor:pointer}.cmd button:hover{border-color:var(--ink)}table{table-layout:fixed;width:100%;border-collapse:collapse;font-size:1rem;line-height:1.5}th,td{text-align:left;vertical-align:top;padding:.8rem 1rem .8rem 0;border-top:1px solid var(--line)}thead td{width:22%}thead th,thead td{border:0}th{font-weight:620}tbody th{width:22%}td{width:39%}
+@media(max-width:40rem){.cmd{display:none}thead{position:absolute;clip-path:inset(50%)}tr{display:block;padding:.9rem 0;border-top:1px solid var(--line)}tbody th,td{display:block;width:auto;border:0;padding:.15rem 0}td::before{content:attr(data-of) ": ";font-weight:620}}
+pre{margin:1rem 0;padding:1rem;overflow-x:auto;border:1px solid var(--line);border-radius:.6rem;font-size:.95rem;line-height:1.5}
+#shot{display:block;width:100%;height:auto;margin:1.4rem 0;border-radius:.9rem}
+</style>
+  <script type="module" crossorigin src="/spacelaunch/assets/modulepreload-polyfill-BnyTyFZV.js"></script>
+  <link rel="stylesheet" crossorigin href="/spacelaunch/assets/wdth-CKw4Jm5H.css">
+</head>
+<body>
+<header><a href="../">SpaceLaunch</a><a href="../#get">Download</a></header>
+<main>
+<h1>Manage multiple Claude Code sessions by voice</h1>
+<p class="lead">With several AI sessions open, the hard part is knowing which one waits for you. Ask SpaceLaunch “who needs me”, and it tells you. It works with Claude Code, Codex and OpenCode.</p>
+<p><a class="main" href="https://github.com/RitvikDayal/spacelaunch/releases/latest/download/spacelaunch-setup-x64.exe">Download for Windows</a><a class="main" href="https://github.com/RitvikDayal/spacelaunch/releases/latest/download/spacelaunch-macos-arm64.zip">Download for Mac</a><a href="https://github.com/RitvikDayal/spacelaunch">Code on GitHub</a></p>
+<p>Free and open source. The downloads are not signed, so Windows may warn you and macOS asks you to allow it in System Settings. We make SpaceLaunch. Checked on <time datetime="2026-12-28">28 December 2026</time>, version 0.11.1.</p>
+<img id="shot" src="/spacelaunch/claude-code-codex-opencode-sessions.webp" width="900" height="783" alt="Drawing of three AI sessions side by side: Codex, OpenCode, and in front a Claude Code session marked “Needs you”">
+
+<h2>What you can say</h2>
+<p>Hold the orb and speak, or click it and type. None of these commands needs an AI.</p>
+<table><thead><tr><th scope="col">Say</th><th scope="col">What happens</th></tr></thead><tbody>
+<tr><th scope="row">“What’s running”</th><td data-of="What happens">Lists your sessions. Those that need you come first.</td></tr>
+<tr><th scope="row">“Who needs me”</th><td data-of="What happens">Names the sessions that wait for you.</td></tr>
+<tr><th scope="row">“Start claude in money manager to fix the login test”</th><td data-of="What happens">Starts Claude Code in that folder, without a window. Add “in a terminal” to get one.</td></tr>
+<tr><th scope="row">“Tell the money manager session to add a test”</th><td data-of="What happens">Goes on in the same session. It still knows what you said before.</td></tr>
+<tr><th scope="row">“What did the money manager session say”</th><td data-of="What happens">Gives you its last answer.</td></tr>
+<tr><th scope="row">“Open the money manager session”</th><td data-of="What happens">Opens the talk in a terminal.</td></tr>
+<tr><th scope="row">“Stop the money manager session”</th><td data-of="What happens">Ends it.</td></tr>
+</tbody></table>
+<p>“Money manager” stands for the name of your own project folder. In a terminal, <code>spacelaunch sessions</code> shows the same list.</p>
+
+<h2>Queue work for later</h2>
+<ul>
+<li><b>After another session.</b> “When the money manager session is done, tell it to run the tests.” It can wait for hours, and it says what it did.</li>
+<li><b>After some time.</b> “In 2 hours, start claude in web to run the tests.” This helps when you are waiting for a usage limit to reset.</li>
+<li><b>Change your mind.</b> “What’s running” also lists what waits, and “forget what waits” drops it.</li>
+</ul>
+<p>The orb has to stay open. If the computer was asleep, the work starts on waking. Repeating times, such as every morning, are not possible yet.</p>
+
+<h2>Set it up</h2>
+<ol>
+<li>Install and sign in to Claude Code, Codex or OpenCode as usual.</li>
+<li>Install SpaceLaunch, right-click the orb and open Settings.</li>
+<li>On the page Sessions, name the folders in which sessions may work. Until you do, this is switched off.</li>
+<li>Say “start claude in”, the name of a folder, and what it should do.</li>
+</ol>
+
+<h2>Who may do what</h2>
+<p>Sessions can only be started in the folders you named, and each app keeps its own rules on what it may do. Your AI can also use these commands for you. Then you are asked before it starts, tells, opens or stops a session.</p>
+
+<h2>Questions</h2>
+<h3>Can I run several Claude Code sessions at once?</h3><p>Yes. Start as many as you like, each in one of the folders you named. They count towards the limits of your own Claude plan or key.</p>
+<h3>Does it work with Codex and OpenCode too?</h3><p>Yes. The list shows every Claude Code session on your computer, and the Codex and OpenCode sessions you started with SpaceLaunch.</p>
+<h3>Can it answer a permission question for me?</h3><p>No. A Claude Code session that asks for permission waits until you open it. Say “open the web session” and answer there.</p>
+<h3>Does this need its own AI or a subscription?</h3><p>No. These commands run without an AI. Each session uses the plan or key of its own app, and SpaceLaunch is free under the MIT licence.</p>
+<h3>Does it keep sessions from editing the same files?</h3><p>No. It does not make a separate copy of your project for each session. Give each one its own folder, or make your own git worktrees and name them.</p>
+
+<h2>More than sessions</h2>
+<p>SpaceLaunch also clicks and types in your apps, and can repeat simple tasks you taught it. See <a href="../">what else it does</a>, <a href="../skydive-alternative/">how it compares with OpenAI Skydive</a>, or <a href="../local-skydive/">how to use a local AI model</a>.</p>
+</main>
+<footer><a href="../">Home</a>, <a href="../skydive-alternative/">compared with OpenAI Skydive</a>, <a href="../privacy/">privacy</a>. Claude Code is a product of Anthropic, and Codex of OpenAI. SpaceLaunch is not affiliated with them or any AI named here.</footer>
+</body></html>
