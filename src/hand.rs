@@ -1254,7 +1254,6 @@ impl Hand {
     /// the AI gets the old page, and has to look again.
     fn let_load(&mut self, before: &[AxElement]) {
         let started = Instant::now();
-        let (page, bar) = page_and_bar(before);
         let mut last = 0;
         loop {
             std::thread::sleep(SOON);
@@ -1263,14 +1262,15 @@ impl Hand {
             }
             let mut limit = PAGE_COMES;
             if let Ok(now) = self.read() {
-                let (page_now, bar_now) = page_and_bar(&now.elements);
-                let came = page_now != page && !page_missing(&self.app, &now.elements);
-                if came && now.elements.len() == last {
-                    return;
-                }
-                last = if came { now.elements.len() } else { 0 };
-                // The address or the stop button tells that a page is on its way.
-                if !came && bar_now == bar && !page_now.is_empty() {
+                let now = &now.elements;
+                let (is_on_its_way, came) = (is_loading(before, now), !page_missing(&self.app, now));
+                let is_new = page_name(now) != page_name(before) || is_on_its_way && inside(now) != inside(before);
+                if is_new && came {
+                    if now.len() == last {
+                        return;
+                    }
+                    last = now.len();
+                } else if !is_on_its_way && came {
                     limit = ENTER_WORKS;
                 }
             }
@@ -2047,17 +2047,35 @@ pub fn is_browser(app: &str) -> bool {
     BROWSERS.contains(&app.to_lowercase().trim_end_matches(".exe"))
 }
 
-/// The names of the page and what is in it, and what the browser shows around it.
-type Around<'a> = Vec<(Option<&'a str>, Option<&'a str>)>;
-fn page_and_bar<'a>(elements: &'a [AxElement]) -> (Vec<Option<&'a str>>, Around<'a>) {
+fn page_name(elements: &[AxElement]) -> Option<&str> {
+    elements.iter().find(|e| e.role == "document")?.title.as_deref()
+}
+
+/// The names of what is in the page.
+fn inside(elements: &[AxElement]) -> Vec<Option<&str>> {
     let Some(page) = elements.iter().find(|e| e.role == "document") else {
-        return Default::default();
+        return Vec::new();
     };
-    let (inside, around): (Vec<_>, Vec<_>) = elements.iter().partition(|e| is_inside(e, page));
-    let names = |e: &'a AxElement| e.title.as_deref();
-    let shows = |e: &'a AxElement| (e.title.as_deref(), e.value.as_deref());
-    let around = around.into_iter().filter(|e| e.role != "document");
-    (inside.into_iter().map(names).collect(), around.map(shows).collect())
+    let own = elements.iter().filter(|e| is_inside(e, page));
+    own.map(|e| e.title.as_deref()).collect()
+}
+
+/// Whether the browser says that a page is on its way: another address, or a
+/// button above the page with another name, as "Reload" becomes "Stop".
+fn is_loading(before: &[AxElement], now: &[AxElement]) -> bool {
+    let Some(page) = before.iter().find(|e| e.role == "document") else {
+        return true;
+    };
+    let above = before.iter().filter(|e| e.y + e.h <= page.y);
+    above.into_iter().any(|old| {
+        let same_place = now.iter().find(|e| e.role == old.role && (e.x, e.y) == (old.x, old.y));
+        same_place.is_some_and(|new| match &*old.role {
+            "button" => new.title != old.title,
+            // While it is typed the address is there already.
+            "textfield" | "combobox" => new.value != old.value,
+            _ => false,
+        })
+    })
 }
 
 fn is_inside(e: &AxElement, page: &AxElement) -> bool {
@@ -2333,22 +2351,36 @@ mod tests {
     }
 
     #[test]
-    fn tells_the_page_from_the_browser_around_it() {
+    fn knows_when_a_page_is_on_its_way() {
         let el = |role: &str, title: &str, value: Option<&str>, y| -> AxElement {
             let e = json!({ "role": role, "title": title, "value": value, "x": 0, "y": y, "w": 100, "h": 20 });
             serde_json::from_value(e).unwrap()
         };
         let mut page = el("document", "Shop", None, 50);
         page.h = 500;
-        let all = [
-            el("textfield", "Address", Some("a.com"), 0),
+        let old = [
+            el("button", "Reload", None, 0),
+            el("textfield", "Address", Some("a.com"), 25),
             page,
             el("link", "Cart", None, 100),
         ];
-        let (inside, around) = page_and_bar(&all);
-        assert_eq!(inside, [Some("Shop"), Some("Cart")]);
-        assert_eq!(around, [(Some("Address"), Some("a.com"))]);
-        assert_eq!(page_and_bar(&all[..1]), Default::default());
+        assert_eq!(
+            (page_name(&old), inside(&old)),
+            (Some("Shop"), vec![Some("Shop"), Some("Cart")])
+        );
+        let with = |i: usize, e: AxElement| {
+            let mut now = old.to_vec();
+            now[i] = e;
+            is_loading(&old, &now)
+        };
+        assert!(with(0, el("button", "Stop", None, 0)) && with(1, el("textfield", "Address", Some("b.com"), 25)));
+        assert!(
+            !with(3, el("link", "Cart (1)", None, 100)),
+            "the page itself says nothing"
+        );
+        let mut more = old.to_vec();
+        more.push(el("button", "Downloads", None, 30));
+        assert!(!is_loading(&old, &more), "a download");
     }
 
     #[test]
