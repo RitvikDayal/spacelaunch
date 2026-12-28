@@ -276,6 +276,8 @@ enum Crew {
     /// It was about something else.
     Not(u64, String, Option<isize>),
     News(String),
+    /// What a request waited for happened: the news, the request and its window.
+    Then(String, String, Option<isize>),
 }
 
 /// A request that waits for the one before it.
@@ -983,7 +985,8 @@ impl Orb {
             });
             return true;
         }
-        let (Some(wait), Some(window)) = (until::heard(request).filter(|_| cfg!(windows)), self.front) else {
+        let (Some((wait, then)), Some(window)) = (until::heard_then(request).filter(|_| cfg!(windows)), self.front)
+        else {
             return false;
         };
         self.typing = None;
@@ -1000,8 +1003,13 @@ impl Orb {
         let (begun, stops, front) = (self.orders.begin(), self.orders.stops.clone(), self.front);
         std::thread::spawn(move || {
             let (later, wake) = (to.clone(), ctx.clone());
-            let news = move |n| {
-                let _ = later.send(Crew::News(n));
+            let (promise, asked_in) = (then.clone(), front);
+            let news = move |n, happened| {
+                let _ = later.send(match then {
+                    Some(then) if happened => Crew::Then(n, then, asked_in),
+                    Some(then) => Crew::News(format!("{n} So this was not done: \u{201c}{then}\u{201d}.")),
+                    None => Crew::News(n),
+                });
                 wake.request_repaint();
             };
             let settings = config::load().inspect_err(|_| until::leave(id));
@@ -1012,7 +1020,13 @@ impl Orb {
             }
             let _ = to.send(match said {
                 Ok(None) => Crew::Not(begun, request, front),
-                Ok(Some(said)) => Crew::Answer(begun, Ok(said)),
+                Ok(Some(said)) => Crew::Answer(
+                    begun,
+                    Ok(match promise {
+                        Some(then) => format!("{said} Then I do this: \u{201c}{then}\u{201d}."),
+                        None => said,
+                    }),
+                ),
                 Err(e) => Crew::Answer(begun, Err(e)),
             });
             ctx.request_repaint();
@@ -1075,6 +1089,14 @@ impl Orb {
         while let Ok(c) = self.crew.1.try_recv() {
             match c {
                 Crew::News(n) => self.crew_news.push_back(n),
+                Crew::Then(n, request, front) => {
+                    self.crew_news.push_back(n);
+                    self.next.push_back(Next {
+                        said: request,
+                        front,
+                        knew: false,
+                    });
+                }
                 Crew::Not(begun, ..) | Crew::Answer(begun, _) if !self.orders.end(begun) => {
                     // It was done before the stop, so the user has to know.
                     if let Crew::Answer(_, Ok(a)) = c {
@@ -1156,6 +1178,10 @@ impl Orb {
         else {
             return;
         };
+        // Sessions need no window. What was said for later was not looked at for that.
+        if self.order(&request, false) {
+            return;
+        }
         // It is about the window the user was in then, not another one of that app.
         if asked_in.is_some_and(|w| !desk::raise(w)) {
             return self.fail(&format!("The window for \u{201c}{request}\u{201d} is closed."));

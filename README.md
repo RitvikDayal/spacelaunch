@@ -69,6 +69,7 @@ Hold the orb or **Ctrl+Space**, say what you want, and let go. A short click ope
 | "next tab", "mute", "new slide", "go to cell C7", "open file notes.txt" | At once, by a skill that came with it |
 | Something it learned before, such as "search for tides" | At once, when the saved steps are only lines to send |
 | "tell me when this is done", "let me know when it says Build succeeded" | It watches that window without an AI and without a picture, for up to 12 hours, and speaks when the progress bar, the percentage, the Stop button or your words say so. It tells you what it waits for, or that it found nothing; if you named something, such as "the download", your AI gets the request then. In a browser, only while that tab is on show. "Forget what waits" drops it. Not in a terminal. Windows only so far |
+| "when this is done, mail it to Anna", "when it says Build succeeded, start codex in api to update the client" | It waits in the same way, brings that window to the front and does it, also when you are in another app by then. If the window closes or 12 hours pass, it does nothing and says so. Pause or say "then" between the two parts |
 | "where do I save this?", "how do I turn on captions?" | By your AI, which points: a ring around the place and a few words, with more circles, boxes and arrows when several places matter, until you click. It presses nothing |
 | Anything else | By your AI: `claude` unless the settings name another |
 
