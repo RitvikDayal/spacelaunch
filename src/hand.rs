@@ -66,6 +66,8 @@ const SOON: Duration = Duration::from_millis(40);
 const YOUNG: Duration = Duration::from_millis(100);
 /// How long Enter may take to do something, such as a search.
 const ENTER_WORKS: Duration = Duration::from_millis(500);
+/// How long a page may take to come, once the browser is at it.
+const PAGE_COMES: Duration = Duration::from_secs(4);
 /// How long to wait for the user to let go of Ctrl and the like.
 const LET_GO: Duration = Duration::from_secs(5);
 /// How long an app may take to show that a change is undone.
@@ -1009,6 +1011,8 @@ impl Hand {
         let started = Instant::now();
         let mut steps = steps.peekable();
         let mut before_enter = None;
+        // What was there before the last line, when that can lead to another page.
+        let mut leaves: Option<(Vec<AxElement>, Option<platform::Bar>)> = None;
         // Typed text that showed up once: the next look tells whether it stayed.
         let mut typed: Option<Typed> = None;
         while let Some(next) = steps.next() {
@@ -1085,17 +1089,29 @@ impl Hand {
             let by_name = self.in_names(&line).unwrap_or_else(|| r.clone());
             let seq = |hand: &Self| hand.wire.0.borrow().meta.as_ref().map(|m| m.seq);
             let last = seq(self);
-            let allowed = self.permit(&line, &cmd);
-            let may = allowed.is_ok();
             let enter = |k: &String| normalize_key(k, cfg!(windows)).as_deref() == Some("return");
             let is_enter = matches!(&line, Line::Press { keys } if keys.iter().any(enter));
+            // Before the check, so that nothing comes between that and the key.
+            let on_link = self.on_link(&line);
+            let leads = (is_enter || on_link.is_some()) && is_browser(&self.app);
+            let bar = leads.then(|| platform::bar(&self.app)).flatten();
+            let allowed = self.permit(&line, &cmd);
+            let may = allowed.is_ok();
             let look = match is_enter && may {
                 // Another look here would leave time for a dialog that nobody checked.
                 true if seq(self) != last => self.last_view().ok(),
                 true => self.now().ok(),
                 false => None,
             };
+            let leaves_page = match &look {
+                Some(look) => Some(look.elements.clone()),
+                None => on_link,
+            };
+            leaves = leaves_page.filter(|_| may && leads).map(|before| (before, bar));
             let ran = allowed.and_then(|()| self.run(&sent, &line, &cmd));
+            if ran.is_err() {
+                leaves = None;
+            }
             // A short wait in between does not replace it.
             if let Some(look) = look {
                 before_enter = Some((look, Instant::now()));
@@ -1142,6 +1158,9 @@ impl Hand {
         }
         if let Some(t) = typed.take() {
             self.confirm(t, &mut out);
+        }
+        if let Some((before, bar)) = leaves {
+            self.let_load(&before, bar.as_ref());
         }
         std::thread::sleep(SETTLE);
         Ok(out)
@@ -1225,6 +1244,49 @@ impl Hand {
                 return;
             }
             last = now;
+        }
+    }
+
+    /// What is on the screen, when this presses a link in a browser.
+    fn on_link(&self, line: &Line) -> Option<Vec<AxElement>> {
+        let Line::PressElement { n } = line else { return None };
+        let seen = self.seen.as_ref().filter(|_| is_browser(&self.app))?;
+        let is_link = |e: &AxElement| e.n == Some(*n) && e.role == "link";
+        seen.elements.iter().any(is_link).then(|| seen.elements.clone())
+    }
+
+    /// Wait for the page that the last line leads to, if it does. Without this
+    /// the AI gets the old page, and has to look again.
+    fn let_load(&mut self, before: &[AxElement], bar: Option<&platform::Bar>) {
+        let started = Instant::now();
+        let (mut last, mut was_loading) = (0, false);
+        loop {
+            std::thread::sleep(SOON);
+            if self.client.stopped() {
+                return;
+            }
+            let mut limit = PAGE_COMES;
+            // Asked first: what is read after it can only be newer.
+            let is_stop = bar.is_some_and(|b| b.is_changed());
+            if let Ok(now) = self.read() {
+                let now = &now.elements;
+                let (is_loading, came) = (is_stop || is_loading(before, now), !page_missing(&self.app, now));
+                was_loading |= is_loading;
+                // The old page changes too, while the new one is on its way.
+                let is_there = !is_loading && (was_loading || address(now) != address(before));
+                let is_new = page_name(now) != page_name(before) || is_there && inside(now) != inside(before);
+                if is_new && came {
+                    if now.len() == last {
+                        return;
+                    }
+                    last = now.len();
+                } else if !is_loading && came {
+                    limit = ENTER_WORKS;
+                }
+            }
+            if started.elapsed() > limit {
+                return;
+            }
         }
     }
 
@@ -1995,18 +2057,63 @@ pub fn is_browser(app: &str) -> bool {
     BROWSERS.contains(&app.to_lowercase().trim_end_matches(".exe"))
 }
 
+/// Chrome's list of suggestions under the address is a document too, a smaller one.
+fn page(elements: &[AxElement]) -> Option<&AxElement> {
+    elements.iter().filter(|e| e.role == "document").max_by_key(size)
+}
+
+fn size(e: &&AxElement) -> i64 {
+    e.w * e.h
+}
+
+fn page_name(elements: &[AxElement]) -> Option<&str> {
+    page(elements)?.title.as_deref()
+}
+
+/// The names of what is in the page.
+fn inside(elements: &[AxElement]) -> Vec<Option<&str>> {
+    let Some(page) = page(elements) else {
+        return Vec::new();
+    };
+    let own = elements.iter().filter(|e| is_inside(e, page));
+    own.map(|e| e.title.as_deref()).collect()
+}
+
+fn above(elements: &[AxElement]) -> impl Iterator<Item = &AxElement> {
+    let page = page(elements).map_or(0, |p| p.y);
+    elements.iter().filter(move |e| e.y + e.h <= page)
+}
+
+/// What the fields above the page say; while an address is typed it is there already.
+fn address(elements: &[AxElement]) -> Vec<Option<&str>> {
+    let fields = above(elements).filter(|e| ["textfield", "combobox"].contains(&&*e.role));
+    fields.map(|e| e.value.as_deref()).collect()
+}
+
+/// Whether the browser says that a page is on its way: a button above the page
+/// has another name, as "Reload" becomes "Stop". One that only moved has not.
+fn is_loading(before: &[AxElement], now: &[AxElement]) -> bool {
+    let is_button = |e: &&AxElement| e.role == "button";
+    above(before).filter(is_button).any(|old| {
+        let mut buttons = now.iter().filter(is_button);
+        let is_gone = buttons.clone().all(|e| e.title != old.title);
+        is_gone && buttons.any(|e| (e.x, e.y) == (old.x, old.y))
+    })
+}
+
+fn is_inside(e: &AxElement, page: &AxElement) -> bool {
+    let (x, y) = (e.x + e.w / 2, e.y + e.h / 2);
+    x > page.x && y > page.y && x < page.x + page.w && y < page.y + page.h
+}
+
 /// Whether a page is not there yet, or has nothing in it. A document with a value is a text editor.
 fn page_missing(app: &str, elements: &[AxElement]) -> bool {
     let is_page = |e: &&AxElement| e.role == "document" && e.value.is_none();
-    let Some(page) = elements.iter().find(is_page) else {
+    let Some(page) = elements.iter().filter(is_page).max_by_key(size) else {
         let editor = elements.iter().any(|e| e.role == "document");
         return !editor && is_browser(app);
     };
-    let inside = |e: &AxElement| {
-        let (x, y) = (e.x + e.w / 2, e.y + e.h / 2);
-        x > page.x && y > page.y && x < page.x + page.w && y < page.y + page.h
-    };
-    !elements.iter().any(|e| !is_page(&e) && inside(e))
+    !elements.iter().any(|e| !is_page(&e) && is_inside(e, page))
 }
 
 /// A question longer than the screen would push its buttons off it.
@@ -2264,6 +2371,46 @@ mod tests {
         // Only its title bar is listed.
         let bar = [el("button", None, 0, 20)];
         assert!(page_missing("msedge", &bar) && !page_missing("CalculatorApp", &bar));
+    }
+
+    #[test]
+    fn knows_when_a_page_is_on_its_way() {
+        let el = |role: &str, title: &str, value: Option<&str>, y| -> AxElement {
+            let e = json!({ "role": role, "title": title, "value": value, "x": 0, "y": y, "w": 100, "h": 20 });
+            serde_json::from_value(e).unwrap()
+        };
+        let mut page = el("document", "Shop", None, 50);
+        page.h = 500;
+        let old = [
+            el("button", "Reload", None, 0),
+            el("textfield", "Address", Some("a.com"), 25),
+            page,
+            el("link", "Cart", None, 100),
+        ];
+        assert_eq!(
+            (page_name(&old), inside(&old)),
+            (Some("Shop"), vec![Some("Shop"), Some("Cart")])
+        );
+        let with = |i: usize, e: AxElement| {
+            let mut now = old.to_vec();
+            now[i] = e;
+            is_loading(&old, &now)
+        };
+        assert!(with(0, el("button", "Stop", None, 0)));
+        assert_eq!(address(&old), [Some("a.com")]);
+        let mut list = el("document", "Suggestions", None, 40);
+        list.h = 60;
+        let shown: Vec<_> = std::iter::once(list).chain(old.to_vec()).collect();
+        assert_eq!(page_name(&shown), Some("Shop"));
+        assert!(
+            !with(3, el("link", "Cart (1)", None, 100)),
+            "the page itself says nothing"
+        );
+        let mut more = old.to_vec();
+        // It takes the place of the other, which moves.
+        more[0].x = 100;
+        more.push(el("button", "Downloads", None, 0));
+        assert!(!is_loading(&old, &more), "a download");
     }
 
     #[test]

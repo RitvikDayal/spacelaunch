@@ -6,6 +6,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 **Fixed**
 - With several browser windows open, it uses the one you mean and stays in it: the front one, or the one whose title fits your request. Pages in hidden tabs no longer count as visible (Windows).
+- After Enter or a link, the AI gets the new page and not the old one, so it needs fewer steps. The list of open apps leaves out helpers without a window (Windows).
 
 ## 0.12.0 (2026-12-28)
 

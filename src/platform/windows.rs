@@ -39,6 +39,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, w};
 
 use super::settings_pages::{PAGES, START};
+pub use win::ax::Bar;
+
 use super::{ASK_SECONDS, Chosen, Opened};
 use crate::draw::Stroke;
 use crate::hand::is_browser;
@@ -146,6 +148,16 @@ pub fn is_front(app: &str) -> bool {
     app_of(front.0 as isize).is_some_and(|a| a.eq_ignore_ascii_case(app))
 }
 
+/// See `Bar`; of the app's topmost window.
+pub fn bar(app: &str) -> Option<Bar> {
+    let owner = target(app).ok()?;
+    let windows = probe::windows();
+    let (h, _) = windows
+        .iter()
+        .find(|(h, w)| w.on_screen && w.owner == owner && has_title(*h))?;
+    Bar::of(probe::hwnd(*h))
+}
+
 /// The title of the app's topmost window. For the user's eyes only: it can hold private text.
 pub fn title(app: &str) -> Option<String> {
     let owner = target(app).ok()?;
@@ -231,10 +243,14 @@ fn floats(h: isize) -> bool {
     unsafe { GetWindowLongPtrW(probe::hwnd(h), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
 }
 
-/// Executable names only: window titles can hold private text.
+/// Executable names only: window titles can hold private text. Without a
+/// title it is a helper that draws nothing for the user.
 pub fn apps() -> Result<Vec<String>, String> {
     let mut out: Vec<String> = Vec::new();
-    for (_, w) in probe::all_windows().iter().filter(|(_, w)| w.on_screen) {
+    for (_, w) in probe::all_windows()
+        .iter()
+        .filter(|(h, w)| w.on_screen && has_title(*h))
+    {
         let Some(path) = probe::image_path(w.owner.pid) else {
             continue;
         };
