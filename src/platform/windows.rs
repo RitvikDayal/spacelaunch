@@ -172,8 +172,8 @@ const PRIVATE: [&str; 4] = ["InPrivate", "(Incognito)", "Private Browsing", "(Pr
 
 fn is_private(window: isize, title: &str) -> bool {
     let marked = |t: &str| PRIVATE.iter().any(|p| t.contains(p));
-    // Chrome says it only to those who ask what is in the window.
-    marked(title) || win::ax::names(probe::hwnd(window)).iter().any(|n| marked(n))
+    // Chrome says it only to those who ask what is in the window. No answer counts as private.
+    marked(title) || win::ax::names(probe::hwnd(window)).is_none_or(|n| n.iter().any(|n| marked(n)))
 }
 
 /// Use one window of the app until this is called again: the one with `part`
@@ -181,7 +181,7 @@ fn is_private(window: isize, title: &str) -> bool {
 /// about different things.
 pub fn choose(app: &str, part: Option<&str>) -> Chosen {
     if part.is_none() && !is_browser(app) {
-        probe::set_aside(Vec::new());
+        probe::use_only(None);
         return Chosen::default();
     }
     let mut own: Vec<(isize, String, bool)> = Vec::new();
@@ -212,14 +212,15 @@ pub fn choose(app: &str, part: Option<&str>) -> Chosen {
     // They can all be minimized.
     let one = one.or_else(|| (!own.is_empty()).then_some(0));
     let Some((window, title, _)) = one.map(|i| own.remove(i)) else {
-        probe::set_aside(Vec::new());
+        probe::use_only(None);
         return Chosen::default();
     };
     aside.retain(|h| *h != window);
-    probe::set_aside(aside);
+    probe::use_only(Some((window, aside)));
     own.retain(|(h, title, _)| !is_private(*h, title));
     Chosen {
         window: Some(window),
+        process: Some(probe::pid_of(probe::hwnd(window))),
         title: Some(title),
         others: own.into_iter().map(|(_, title, _)| title).collect(),
         is_missing: part.is_some() && named.is_none(),
@@ -233,7 +234,6 @@ pub fn is_elsewhere(app: &str, chosen: isize) -> bool {
     let windows = probe::all_windows();
     let is_one = |h: isize| has_title(h) && !floats(h) && !probe::is_owned(probe::hwnd(h));
     let mut shown = windows.iter().filter(|(h, w)| w.on_screen && is_one(*h));
-    // One that opened since the choice is not set aside.
     shown.find(|(_, w)| of_app(w)).is_some_and(|(h, _)| *h != chosen)
 }
 

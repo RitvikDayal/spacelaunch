@@ -79,6 +79,7 @@ pub fn clock() -> Now {
 #[derive(Default)]
 pub struct Chosen {
     pub window: Option<isize>,
+    pub process: Option<u32>,
     pub title: Option<String>,
     /// The titles of the others, without private ones.
     pub others: Vec<String>,
