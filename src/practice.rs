@@ -120,7 +120,7 @@ fn pattern(said: &str, steps: &[String], taught: bool) -> Option<(String, String
             lines.iter().map(|l| l.to_string()).collect::<Vec<_>>(),
         ),
         Some(words) => {
-            let same = |t: &str| t.eq_ignore_ascii_case(&words);
+            let same = |t: &str| t.to_lowercase() == words.to_lowercase();
             if words.trim().is_empty() || !texts.all(|t| same(&t)) {
                 return None;
             }
@@ -166,7 +166,11 @@ fn pattern(said: &str, steps: &[String], taught: bool) -> Option<(String, String
     let steps = steps.join("\n");
     // It must give back just what was done.
     let again = instant::lines_for(said, &task, &steps)?;
-    let same = again.len() == lines.len() && again.iter().zip(lines).all(|(a, b)| a.eq_ignore_ascii_case(b));
+    let same = again.len() == lines.len()
+        && again
+            .iter()
+            .zip(lines)
+            .all(|(a, b)| a.to_lowercase() == b.to_lowercase());
     same.then_some((task, steps))
 }
 
@@ -386,14 +390,14 @@ mod tests {
     #[test]
     fn a_check_of_what_was_said_becomes_a_blank_too() {
         let steps = [
-            "press ctrl+f",
-            "type \"revenue\"",
+            "press \"Find\"",
+            "type \"état\"",
             "press Enter",
-            "check \"Revenue\"",
+            "check \"État\"",
             "press Down",
         ]
         .map(String::from);
-        let (task, lines) = pattern("sort the table by revenue, highest to lowest", &steps, true).unwrap();
+        let (task, lines) = pattern("sort the table by état, highest to lowest", &steps, true).unwrap();
         assert_eq!(task, "sort the table by <words>, highest to lowest");
         assert!(lines.contains("check \"<words>\""), "{lines}");
     }
