@@ -1096,7 +1096,9 @@ impl Hand {
             }
             match ran {
                 Ok(()) => {
-                    let arrived = self.arrived(&line, before.as_deref(), true);
+                    // A line that is still being written can take seconds, and the app
+                    // can change the text by then, so that one is confirmed at once.
+                    let arrived = self.arrived(&line, before.as_deref(), limit != Duration::MAX);
                     let t = Typed {
                         r,
                         line,

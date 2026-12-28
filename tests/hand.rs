@@ -1273,3 +1273,36 @@ fn text_that_an_app_clears_again_stops_the_next_step() {
         assert_eq!(out.contains("UNCONFIRMED: fill"), at == 2, "{at}: {out}");
     }
 }
+
+#[test]
+fn a_line_that_comes_late_does_not_make_the_one_before_it_doubtful() {
+    let mut r = rig(false);
+    let tree = r.fake.tree.clone();
+    tree.borrow_mut()[0].children[0].value = Some("1234567".into());
+    // The app writes the number its own way while the AI writes the next line.
+    let mut lines = [r#"fill "Search" "1234567""#, r#"press "Bold""#]
+        .into_iter()
+        .enumerate()
+        .map(|(i, l)| {
+            if i == 1 {
+                tree.borrow_mut()[0].children[0].value = Some("1,234,567".into());
+            }
+            l.to_string()
+        });
+    let out = r.hand.act_as_written(&mut lines, Shown::Picture).unwrap();
+    assert_eq!(out.matches("ok:").count(), 2, "{out}");
+}
+
+#[test]
+fn a_step_uses_the_look_that_confirmed_the_text_before_it() {
+    let mut r = rig(false);
+    r.fake.tree.borrow_mut()[0].children[0].value = Some("cats".into());
+    let steps = [r#"fill "Search" "cats""#, r#"press "Bold""#];
+    // The first time also builds the rules, which can take longer than a look stays new.
+    act(&mut r, &steps).unwrap();
+    // Counts down with every read of the controls.
+    r.esc_at.set(Some(100));
+    act(&mut r, &steps).unwrap();
+    // To find the field, before each action, twice for the text, and at the end.
+    assert_eq!(r.esc_at.get(), Some(100 - 6));
+}
