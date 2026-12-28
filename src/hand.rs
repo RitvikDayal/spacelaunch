@@ -330,6 +330,8 @@ enum Step {
     /// Double-click #N.
     Double(u32),
     Draw(Vec<Stroke>),
+    /// Go on only when the selected control says this.
+    Check(String),
 }
 
 enum Do {
@@ -355,6 +357,12 @@ fn by_name(raw: &str) -> Option<(String, Do)> {
         ("type", name, Some(text), None) => Some((name, Do::Type(text))),
         _ => None,
     }
+}
+
+/// The text of `check "text"`.
+pub fn checked(raw: &str) -> Option<String> {
+    let text: String = serde_json::from_str(raw.trim().strip_prefix("check ")?.trim()).ok()?;
+    (!text.trim().is_empty()).then_some(text)
 }
 
 /// N of `double #N`.
@@ -435,6 +443,9 @@ fn on_old_screen(line: &Line) -> bool {
 fn read(raw: &str, shown: Shown, after_name: bool, size: Option<(u32, u32)>) -> Result<Step, String> {
     if let Some((name, what)) = by_name(raw) {
         return Ok(Step::Named(name, what));
+    }
+    if let Some(text) = checked(raw) {
+        return Ok(Step::Check(text));
     }
     let fits_screen = || match (shown, after_name) {
         (Shown::Nothing, _) => Err(format!("{raw:?}: you have not seen this app yet; here it is")),
@@ -987,6 +998,17 @@ impl Hand {
                         break;
                     }
                 },
+                Step::Check(text) => match self.check(&text) {
+                    Ok(()) => {
+                        out += &format!("ok: {r}\n");
+                        self.did.push(r);
+                        continue;
+                    }
+                    Err(e) => {
+                        out += &format!("FAILED: {r}: {e}\nLater lines were not run.\n");
+                        break;
+                    }
+                },
                 other => other,
             };
             let (line, cmd) = match self.settle_on(step, true) {
@@ -1063,6 +1085,30 @@ impl Hand {
         Ok(out)
     }
 
+    /// Whether the control with the keyboard says just this, as a cell does. An app
+    /// can need a moment to show it.
+    fn check(&mut self, text: &str) -> Result<(), String> {
+        let until = Instant::now() + ENTER_WORKS;
+        loop {
+            let now = self.view()?;
+            let said = |e: &AxElement| e.value.clone().or(e.title.clone()).unwrap_or_default();
+            let says: Vec<String> = now.elements.iter().filter(|e| e.focused).map(said).collect();
+            if says
+                .iter()
+                .any(|s| s.trim().to_lowercase() == text.trim().to_lowercase())
+            {
+                return Ok(());
+            }
+            if Instant::now() > until {
+                return Err(match says.last() {
+                    Some(s) => format!("what is selected says {:?}", shorten(s)),
+                    None => "the app does not tell what is selected".into(),
+                });
+            }
+            std::thread::sleep(SOON);
+        }
+    }
+
     /// Wait until Enter did something and the app is quiet again. An app takes
     /// keys in later than a look, so one look says nothing.
     fn let_work(&mut self, before: &View, sent: Instant) {
@@ -1088,7 +1134,7 @@ impl Hand {
         let (name, what) = match step {
             Step::Line(line, cmd) => return Ok((line, cmd)),
             Step::Double(n) => return self.double(n),
-            Step::Draw(_) => return Err("drawing is not a line for the app".into()),
+            Step::Draw(_) | Step::Check(_) => return Err("not a line for the app".into()),
             Step::Named(name, what) => (name, what),
         };
         let deadline = Instant::now() + APPEARS;
@@ -1196,6 +1242,10 @@ impl Hand {
                         break;
                     }
                 }
+                continue;
+            }
+            if let Step::Check(_) = step {
+                out += &format!("would check: {raw}\n");
                 continue;
             }
             let Ok((line, cmd)) = self.settle_on(step, false) else {

@@ -1195,3 +1195,32 @@ fn a_field_is_focused_in_the_background_on_a_mac_only() {
     let focused = r.fake.acted.borrow().iter().any(|(_, a)| matches!(a, AxAction::Press));
     assert_eq!(focused, cfg!(target_os = "macos"), "{out}");
 }
+
+#[test]
+fn a_check_goes_on_only_when_the_selected_cell_says_just_that() {
+    for (value, focused, goes_on) in [
+        ("Revenue", true, true),
+        (" revenue ", true, true),
+        ("Net revenue", true, false),
+        ("Revenue", false, false),
+    ] {
+        let mut r = rig(true);
+        r.fake.tree.borrow_mut()[0].children.push(AxNode {
+            value: Some(value.into()),
+            focused,
+            ..node("cell", "C1", [500, 100, 80, 20])
+        });
+        let out = act(&mut r, &[r#"check "Revenue""#, "press down"]).unwrap();
+        let pressed = !r.fake.posted.borrow().is_empty();
+        assert_eq!(
+            (out.starts_with("ok: check"), pressed),
+            (goes_on, goes_on),
+            "{value} {focused}: {out}"
+        );
+        assert_eq!(
+            out.contains("Net revenue"),
+            value == "Net revenue",
+            "it says what it found: {out}"
+        );
+    }
+}

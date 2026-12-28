@@ -113,10 +113,17 @@ pub fn is_dialog(e: &UiaElement) -> bool {
 /// Longest field value put in an element table.
 pub const MAX_VALUE_CHARS: usize = 200;
 
-/// Is the value of this element read for the table? Text fields and combo
-/// boxes only, never a password field, never anything under one.
-pub fn reads_value(control_type: i32, is_password: bool, under_password: bool) -> bool {
-    !is_password && !under_password && matches!(control_type, control::EDIT | control::COMBO_BOX)
+/// Is the value of this element read for the table? Text fields, combo boxes
+/// and the one cell with the keyboard, never a password field, never anything
+/// under one.
+pub fn reads_value(control_type: i32, focused: bool, is_password: bool, under_password: bool) -> bool {
+    let is_read = match control_type {
+        control::EDIT | control::COMBO_BOX => true,
+        // A sheet has too many to read them all.
+        control::DATA_ITEM => focused,
+        _ => false,
+    };
+    is_read && !is_password && !under_password
 }
 
 /// Signs, not words: Live finds a control by its value too, and "Office" is not
@@ -743,11 +750,20 @@ mod tests {
 
     #[test]
     fn values_are_read_for_plain_fields_only() {
-        assert!(reads_value(control::EDIT, false, false));
-        assert!(!reads_value(control::EDIT, true, false), "password field");
-        assert!(!reads_value(control::EDIT, false, true), "under a password field");
-        assert!(!reads_value(control::BUTTON, false, false));
-        assert!(!reads_value(control::DOCUMENT, false, false), "documents can be huge");
+        assert!(reads_value(control::EDIT, false, false, false));
+        assert!(!reads_value(control::EDIT, true, true, false), "password field");
+        assert!(!reads_value(control::EDIT, true, false, true), "under a password field");
+        assert!(!reads_value(control::BUTTON, true, false, false));
+        assert!(
+            !reads_value(control::DOCUMENT, true, false, false),
+            "documents can be huge"
+        );
+        assert!(reads_value(control::DATA_ITEM, true, false, false), "the selected cell");
+        assert!(
+            !reads_value(control::DATA_ITEM, false, false, false),
+            "every other cell"
+        );
+        assert!(!reads_value(control::DATA_ITEM, true, false, true));
         let long = clip_value(&format!("start{}end", "x".repeat(500)));
         assert_eq!(long.chars().count(), MAX_VALUE_CHARS);
         assert!(long.starts_with("start") && long.ends_with("end"));

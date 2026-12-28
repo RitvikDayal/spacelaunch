@@ -9,7 +9,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::config;
-use crate::hand::{BROWSERS, MAX_LINES, needs_no_look, typed};
+use crate::hand::{BROWSERS, MAX_LINES, checked, needs_no_look, typed};
 use crate::instant::{self, Plan};
 use crate::link::write_private;
 use crate::sites;
@@ -139,6 +139,7 @@ fn pattern(said: &str, steps: &[String], taught: bool) -> Option<(String, String
                     Some(at) => format!("{}{BLANK}{}", &l[..at], &l[at + t.len()..]),
                     None => l.to_string(),
                 },
+                None if checked(l).is_some_and(|t| same(&t)) => format!("check \"{BLANK}\""),
                 // A result that is called just what was looked for.
                 None if l.eq_ignore_ascii_case(&result) => format!("press \"{BLANK}\""),
                 None => l.to_string(),
@@ -379,6 +380,21 @@ mod tests {
 
     fn steps(l: &[&str]) -> Vec<String> {
         l.iter().map(|l| l.to_string()).collect()
+    }
+
+    #[test]
+    fn a_check_of_what_was_said_becomes_a_blank_too() {
+        let steps = [
+            "press ctrl+f",
+            "type \"revenue\"",
+            "press Enter",
+            "check \"Revenue\"",
+            "press Down",
+        ]
+        .map(String::from);
+        let (task, lines) = pattern("sort the table by revenue, highest to lowest", &steps, true).unwrap();
+        assert_eq!(task, "sort the table by <words>, highest to lowest");
+        assert!(lines.contains("check \"<words>\""), "{lines}");
     }
 
     #[test]

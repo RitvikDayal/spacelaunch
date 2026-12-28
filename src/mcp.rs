@@ -36,7 +36,7 @@ pub fn tools(sessions: bool) -> Value {
          (a name is looked up when its line runs and waited for, so it can be in a menu or page that an earlier line opens; use names for several steps in one call; it scrolls to one further down by itself), \
          `double #N` or `double \"Name\"` (opens a file or folder in a list), \
          `type #N \"text\"` or `type \"Field name\" \"text\"` (adds to what the field holds), `click X Y [right] [x2]`, `double X Y`, `scroll X Y DX DY` (positive DY scrolls down), \
-         `type \"text\"` (after clicking a text field), `press Enter` or another key, `press {SAVE}` or another shortcut of the app (not one that leaves it, like {LEAVES}), `drag X1 Y1 X2 Y2`, `wait MS`, \
+         `type \"text\"` (after clicking a text field), `press Enter` or another key, `press {SAVE}` or another shortcut of the app (not one that leaves it, like {LEAVES}), `drag X1 Y1 X2 Y2`, `wait MS`, `check \"text\"` (goes on only when the selected cell or control says just this), \
          `draw X Y X Y ... | X Y X Y ...` (straight pen strokes on a canvas, `|` before the next stroke, up to 60) and `curve` (the same, smooth through the points; end where you start for a closed shape); one point alone is a tap, as the fill tool needs. \
          The user is asked before anything that may send, delete, pay, sign in or close."
     );
