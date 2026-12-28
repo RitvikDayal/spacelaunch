@@ -4,9 +4,12 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**Fixed**
+- "Remember how to do this" could save the place of a column, such as cell C2, instead of its name. Then the task failed for another column, or could work in the wrong one after the columns moved. The AI is now told to find what you named by its name. In Excel it can still take a heading that only contains the word, such as "Net revenue" for "revenue", when that one comes first.
+
 ## 0.10.1 (2026-12-28)
 
-Tasks you taught it no longer rush ahead of a search.
+Tasks you taught it now wait for a search before they go on.
 
 **Fixed**
 - A taught task could go on before a search that Enter had started was finished, and then work in the wrong column. In our Excel test that happened in 2 of 27 repeats. After Enter it now waits for a change in the app, for about half a second at most.
