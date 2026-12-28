@@ -1012,7 +1012,7 @@ impl Hand {
         let mut steps = steps.peekable();
         let mut before_enter = None;
         // What was there before the last line, when that can lead to another page.
-        let mut leaves: Option<Vec<AxElement>> = None;
+        let mut leaves: Option<(Vec<AxElement>, Option<platform::Bar>)> = None;
         // Typed text that showed up once: the next look tells whether it stayed.
         let mut typed: Option<Typed> = None;
         while let Some(next) = steps.next() {
@@ -1099,10 +1099,12 @@ impl Hand {
                 true => self.now().ok(),
                 false => None,
             };
-            leaves = match &look {
+            let leaves_page = match &look {
                 Some(look) => Some(look.elements.clone()),
                 None => self.on_link(&line),
             };
+            let leads = leaves_page.filter(|_| may && is_browser(&self.app));
+            leaves = leads.map(|before| (before, platform::bar(&self.app)));
             let ran = allowed.and_then(|()| self.run(&sent, &line, &cmd));
             if ran.is_err() {
                 leaves = None;
@@ -1154,8 +1156,8 @@ impl Hand {
         if let Some(t) = typed.take() {
             self.confirm(t, &mut out);
         }
-        if let Some(before) = leaves.filter(|_| is_browser(&self.app)) {
-            self.let_load(&before);
+        if let Some((before, bar)) = leaves {
+            self.let_load(&before, bar.as_ref());
         }
         std::thread::sleep(SETTLE);
         Ok(out)
@@ -1252,7 +1254,7 @@ impl Hand {
 
     /// Wait for the page that the last line leads to, if it does. Without this
     /// the AI gets the old page, and has to look again.
-    fn let_load(&mut self, before: &[AxElement]) {
+    fn let_load(&mut self, before: &[AxElement], bar: Option<&platform::Bar>) {
         let started = Instant::now();
         let (mut last, mut was_loading) = (0, false);
         loop {
@@ -1261,9 +1263,11 @@ impl Hand {
                 return;
             }
             let mut limit = PAGE_COMES;
+            // Asked first: what is read after it can only be newer.
+            let is_stop = bar.is_some_and(|b| b.is_changed());
             if let Ok(now) = self.read() {
                 let now = &now.elements;
-                let (is_loading, came) = (is_loading(before, now), !page_missing(&self.app, now));
+                let (is_loading, came) = (is_stop || is_loading(before, now), !page_missing(&self.app, now));
                 was_loading |= is_loading;
                 // The old page changes too, while the new one is on its way.
                 let is_there = address(now) != address(before) || was_loading && !is_loading;

@@ -39,6 +39,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, w};
 
 use super::settings_pages::{PAGES, START};
+pub use win::ax::Bar;
+
 use super::{ASK_SECONDS, Chosen, Opened};
 use crate::draw::Stroke;
 use crate::hand::is_browser;
@@ -144,6 +146,16 @@ pub fn is_front(app: &str) -> bool {
     // SAFETY: only asks which window is in front.
     let front = unsafe { GetForegroundWindow() };
     app_of(front.0 as isize).is_some_and(|a| a.eq_ignore_ascii_case(app))
+}
+
+/// See `Bar`; of the app's topmost window.
+pub fn bar(app: &str) -> Option<Bar> {
+    let owner = target(app).ok()?;
+    let windows = probe::windows();
+    let (h, _) = windows
+        .iter()
+        .find(|(h, w)| w.on_screen && w.owner == owner && has_title(*h))?;
+    Bar::of(probe::hwnd(*h))
 }
 
 /// The title of the app's topmost window. For the user's eyes only: it can hold private text.
