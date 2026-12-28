@@ -1991,12 +1991,16 @@ fn landed(text: &str, before: &[String], now: &[String]) -> bool {
     !chars.is_empty() && (has_more(&start, before, now) || has_more(&end, before, now) || now.iter().any(new_end))
 }
 
+pub fn is_browser(app: &str) -> bool {
+    BROWSERS.contains(&app.to_lowercase().trim_end_matches(".exe"))
+}
+
 /// Whether a page is not there yet, or has nothing in it. A document with a value is a text editor.
 fn page_missing(app: &str, elements: &[AxElement]) -> bool {
     let is_page = |e: &&AxElement| e.role == "document" && e.value.is_none();
     let Some(page) = elements.iter().find(is_page) else {
         let editor = elements.iter().any(|e| e.role == "document");
-        return !editor && BROWSERS.contains(&app.to_lowercase().trim_end_matches(".exe"));
+        return !editor && is_browser(app);
     };
     let inside = |e: &AxElement| {
         let (x, y) = (e.x + e.w / 2, e.y + e.h / 2);

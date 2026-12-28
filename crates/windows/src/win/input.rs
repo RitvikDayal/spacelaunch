@@ -70,7 +70,8 @@ pub(super) fn focus_window(target: TargetBinding) -> Result<HWND, String> {
             ..Default::default()
         };
         let candidates = if GetGUIThreadInfo(thread, &mut gui).is_ok() {
-            [gui.hwndFocus, gui.hwndCaret, gui.hwndActive].map(|h| h.0 as isize)
+            // One thread can have several windows, and only one of them is used.
+            [gui.hwndFocus, gui.hwndCaret, gui.hwndActive].map(|h| if probe::is_aside(h) { 0 } else { h.0 as isize })
         } else {
             [0; 3]
         };
@@ -116,7 +117,7 @@ fn window_at(x: f64, y: f64, target: TargetBinding) -> Result<(HWND, POINT), Str
     };
     // SAFETY: a plain query; the result is checked before use.
     let h = unsafe { WindowFromPoint(screen) };
-    if !owned_by(h, target) {
+    if !owned_by(h, target) || probe::is_aside(h) {
         return Err("off_target_window".into());
     }
     Ok((h, screen))

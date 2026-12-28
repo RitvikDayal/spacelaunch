@@ -22,7 +22,7 @@ mod os;
 mod settings_pages;
 
 pub use os::{
-    Family, NAME, STOP_HINT, app_of, apps, ask, find, init, installed, is_front, is_unreadable, launch,
+    Family, NAME, STOP_HINT, app_of, apps, ask, choose, find, init, installed, is_front, is_unreadable, launch,
     let_others_show, names, open, raise, show, signs, title, visit,
 };
 

@@ -62,6 +62,7 @@ const _: () = {
     assert!(UIA_IsDialogPropertyId.0 == property::IS_DIALOG);
     assert!(UIA_HasKeyboardFocusPropertyId.0 == property::HAS_KEYBOARD_FOCUS);
     assert!(UIA_NativeWindowHandlePropertyId.0 == property::NATIVE_WINDOW_HANDLE);
+    assert!(windows::Win32::UI::Accessibility::UIA_IsOffscreenPropertyId.0 == property::IS_OFFSCREEN);
 };
 
 /// Bounds of one read, so a huge app cannot stall the session.
@@ -219,6 +220,7 @@ impl WinAx {
                 process_id: e.CachedProcessId().unwrap_or(0) as u32,
                 class_name: e.CachedClassName().map(|s| s.to_string()).unwrap_or_default(),
                 is_dialog: cached_bool(e, property::IS_DIALOG),
+                is_offscreen: cached_bool(e, property::IS_OFFSCREEN),
                 is_modal: cached_bool(e, property::WINDOW_IS_MODAL),
                 toggle: cached_state(e, property::TOGGLE_STATE),
                 selected: cached_state(e, property::IS_SELECTED),
@@ -438,6 +440,7 @@ impl Accessibility for WinAx {
                 }
             };
             let mut e = self.read(&root, false, 0)?;
+            uia::drop_hidden_pages(&mut e);
             map_rects(&mut e, region, frame);
             self.last.push(e);
         }

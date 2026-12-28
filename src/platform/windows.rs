@@ -41,7 +41,7 @@ use windows::core::{HSTRING, w};
 use super::settings_pages::{PAGES, START};
 use super::{ASK_SECONDS, Opened};
 use crate::draw::Stroke;
-use crate::hand::BROWSERS;
+use crate::hand::is_browser;
 use crate::until::{Kind, Sign, Window};
 
 pub const NAME: &str = "windows";
@@ -85,7 +85,7 @@ fn short_name(path: &str) -> String {
 
 /// The app a window belongs to, by the name `apps` gives it.
 pub fn app_of(window: isize) -> Option<String> {
-    let windows = probe::windows();
+    let windows = probe::all_windows();
     let (_, w) = windows.iter().find(|(h, _)| *h == window)?;
     let path = probe::image_path(w.owner.pid)?;
     (!is_password_manager(&path, "")).then(|| short_name(&path))
@@ -96,7 +96,7 @@ const TERMINALS: [&str; 3] = ["CASCADIA_HOSTING_WINDOW_CLASS", "ConsoleWindowCla
 
 /// What this window shows of being at work. None: it is closed.
 pub fn signs(window: isize) -> Result<Option<Window>, String> {
-    let windows = probe::windows();
+    let windows = probe::all_windows();
     let Some((_, w)) = windows.iter().find(|(h, _)| *h == window) else {
         return Ok(None);
     };
@@ -154,10 +154,52 @@ pub fn title(app: &str) -> Option<String> {
     Some(probe::title(*h)).filter(|t| !t.trim().is_empty())
 }
 
+/// Use one window of the app until this is called again: the one with `part`
+/// in its title, else for a browser the topmost, as its windows are often
+/// about different things. Gives the titles of the others.
+pub fn choose(app: &str, part: Option<&str>) -> Result<Vec<String>, String> {
+    if part.is_none() && !is_browser(app) {
+        probe::set_aside(Vec::new());
+        return Ok(Vec::new());
+    }
+    let mut own: Vec<(isize, String, bool)> = Vec::new();
+    for (h, w) in probe::all_windows() {
+        let title = probe::title(h);
+        // SAFETY: a plain question about a window handle.
+        let is_minimized = !w.on_screen && unsafe { IsIconic(probe::hwnd(h)) }.as_bool();
+        if title.trim().is_empty() || !w.on_screen && !is_minimized || probe::is_owned(probe::hwnd(h)) {
+            continue;
+        }
+        let path = probe::image_path(w.owner.pid).unwrap_or_default();
+        if winlist::exe_matches(&path, app) && !is_password_manager(&path, &title) {
+            own.push((h, title, w.on_screen));
+        }
+    }
+    let one = match part {
+        Some(part) => {
+            let part = part.to_lowercase();
+            let at = own
+                .iter()
+                .position(|(_, title, _)| title.to_lowercase().contains(&part));
+            Some(at.ok_or_else(|| {
+                format!("no window of {app} has {part:?} in its title; without `window` you get the one in front")
+            })?)
+        }
+        None => own.iter().position(|(_, _, on_screen)| *on_screen),
+    };
+    if let Some(one) = one {
+        own.remove(one);
+    } else {
+        own.clear();
+    }
+    probe::set_aside(own.iter().map(|(h, ..)| *h).collect());
+    Ok(own.into_iter().map(|(_, title, _)| title).collect())
+}
+
 /// Executable names only: window titles can hold private text.
 pub fn apps() -> Result<Vec<String>, String> {
     let mut out: Vec<String> = Vec::new();
-    for (_, w) in probe::windows().iter().filter(|(_, w)| w.on_screen) {
+    for (_, w) in probe::all_windows().iter().filter(|(_, w)| w.on_screen) {
         let Some(path) = probe::image_path(w.owner.pid) else {
             continue;
         };
@@ -600,7 +642,7 @@ pub fn installed() -> Result<Vec<(String, String)>, String> {
 
 /// Open an address or a folder, a page in this browser when it is one.
 pub fn visit(address: &str, app: Option<&str>) -> Result<(), String> {
-    let browser = app.filter(|a| address.starts_with("https:") && BROWSERS.contains(&a.to_lowercase().as_str()));
+    let browser = app.filter(|a| address.starts_with("https:") && is_browser(a));
     let path = browser.and_then(|a| probe::image_path(target(a).ok()?.pid));
     Command::new(path.map_or_else(|| windows_dir().join("explorer.exe"), Into::into))
         .arg(address)

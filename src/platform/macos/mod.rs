@@ -180,6 +180,14 @@ pub(crate) fn to_front(pid: u32) -> bool {
     wait_for(Duration::from_millis(1500), there)
 }
 
+/// shortcut: Windows only so far; elsewhere the AI gets the window in front.
+pub fn choose(_: &str, part: Option<&str>) -> Result<Vec<String>, String> {
+    match part {
+        Some(_) => Err("choosing a window works on Windows only so far; leave `window` out".into()),
+        None => Ok(Vec::new()),
+    }
+}
+
 /// Bring the app to the front, out of the Dock if it is minimized there.
 pub fn show(app: &str) {
     let Some(w) = somewhere(app) else { return };

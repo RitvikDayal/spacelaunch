@@ -48,6 +48,14 @@ pub fn title(_: &str) -> Option<String> {
     None
 }
 
+/// shortcut: Windows only so far; elsewhere the AI gets the window in front.
+pub fn choose(_: &str, part: Option<&str>) -> Result<Vec<String>, String> {
+    match part {
+        Some(_) => Err("choosing a window works on Windows only so far; leave `window` out".into()),
+        None => Ok(Vec::new()),
+    }
+}
+
 pub fn show(_: &str) {}
 pub fn is_front(_: &str) -> bool {
     false

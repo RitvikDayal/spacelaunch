@@ -10,7 +10,7 @@ use spacelaunch_client_core::privacy::is_password_manager;
 
 use crate::config::{self, Agent};
 use crate::crew::{self, Order};
-use crate::hand::{Consent, Hand, Look, MAX_LINES, Shown, has_fixed_place, stopped};
+use crate::hand::{Consent, Hand, Look, MAX_LINES, Shown, has_fixed_place, is_browser, stopped};
 use crate::link::{self, State};
 use crate::orb;
 use crate::platform;
@@ -45,7 +45,8 @@ pub fn tools(sessions: bool) -> Value {
         { "name": "open", "description": "Ask the user to start an installed app by its name, and see what `apps` calls it. On Windows and macOS it also opens a page of Settings at once: \"Bluetooth settings\", \"Display settings\", \"Sound settings\" and so on; those are in the app SystemSettings, on a Mac System Settings. A website too, by name (\"YouTube\") or as a search (\"search YouTube for lo-fi\"), without any clicking.",
           "inputSchema": { "type": "object", "properties": { "app": { "type": "string" } }, "required": ["app"] } },
         { "name": "attach", "description": "Ask the user to share one app, then return its screenshot and controls.",
-          "inputSchema": { "type": "object", "properties": { "app": { "type": "string" } }, "required": ["app"] } },
+          "inputSchema": { "type": "object", "properties": { "app": { "type": "string" },
+            "window": { "type": "string", "description": "part of the window's title, when the app has several and the one in front is not meant" } }, "required": ["app"] } },
         { "name": "look", "description": "Screenshot and controls of the attached app. `act` already returns these.", "inputSchema": none },
         { "name": "act", "description": act,
           "inputSchema": { "type": "object", "properties": {
@@ -141,6 +142,10 @@ pub struct Session {
     pub front: bool,
     /// The user lets AIs work in project folders.
     pub sessions: bool,
+    /// The words that chose the window in use.
+    window: Option<String>,
+    /// What to tell the AI about the app's other windows, once.
+    others: String,
 }
 
 /// How often Esc is looked at. A quick tap lasts longer.
@@ -416,12 +421,25 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
     // "Prime Video" is the browser that shows it, once that is attached.
     let is_it =
         |h: &Hand| same_app(h.app(), app) || is_about(app, h.app(), &platform::title(h.app()).unwrap_or_default());
-    if s.hand.as_mut().is_some_and(|h| is_it(h) && h.is_there()) {
+    let window = args["window"].as_str().map(str::trim).filter(|w| !w.is_empty());
+    let shows = |h: &Hand, part: &str| {
+        let title = platform::title(h.app()).unwrap_or_default();
+        title.to_lowercase().contains(&part.to_lowercase())
+    };
+    // The title changes as pages do; the same words still mean the same window.
+    let chosen = |h: &Hand| window.is_none_or(|w| s.window.as_deref() == Some(w) || shows(h, w));
+    let same = s
+        .hand
+        .as_ref()
+        .is_some_and(|h| is_it(h) && chosen(h) && platform::find(h.app()).is_ok());
+    if same && s.hand.as_mut().is_some_and(Hand::is_there) {
         return Ok(false);
     }
     s.check_stop()?;
+    let others = platform::choose(app, window)?;
     let title = platform::title(app).unwrap_or_default();
     s.hand = None;
+    s.window = window.map(String::from);
     ruled_out(&s.never, &[app.into()])?;
     not_us(app)?;
     not_refused(s, app)?;
@@ -458,7 +476,25 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
     let first = s.hand.insert(h).look();
     s.halted = false;
     s.check_stop()?;
-    first.map(|_| true).inspect_err(|_| s.hand = None)
+    first.inspect_err(|_| s.hand = None)?;
+    s.others = other_windows(&title, &others);
+    Ok(true)
+}
+
+/// Tells the AI which window it got when the app has more.
+fn other_windows(title: &str, others: &[String]) -> String {
+    if others.is_empty() {
+        return String::new();
+    }
+    let short = |t: &str| format!("{:?}", t.chars().take(80).collect::<String>());
+    let names: Vec<_> = others.iter().take(8).map(|t| short(t)).collect();
+    format!(
+        "\nThis is the window {}, and you stay in it. The app has {} more, topmost first: {}. If the request is \
+         about one of those, give a part of its title as `window`.",
+        short(title),
+        others.len(),
+        names.join(", ")
+    )
 }
 
 /// Whether an installed app or a page of Settings has just this name.
@@ -533,7 +569,7 @@ fn act(
         Err(e) if new => e,
         done => done?,
     };
-    let mut out = vec![text(done)];
+    let mut out = vec![text(done + &std::mem::take(&mut s.others))];
     match hand.look() {
         Ok(look) => out.extend(shown(look, images)),
         Err(e) => out.push(text(format!("no new screenshot: {e}"))),
@@ -568,8 +604,9 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
             if new {
                 let title = platform::title(hand.app()).unwrap_or_default();
                 let learned = s.memory.recall(hand.app(), &title);
-                look.text += &learned;
-                look.plain += &learned;
+                let others = std::mem::take(&mut s.others);
+                look.text += &(others.clone() + &learned);
+                look.plain += &(others + &learned);
             }
             Ok(shown(look, images))
         }
@@ -582,6 +619,11 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
                 if !s.is_dry() {
                     link::did(&place.name, &["open".into()]);
                     std::thread::sleep(Duration::from_millis(1500));
+                    // The page can be in another window than the one in use.
+                    if let Some(app) = front.filter(|a| is_browser(a)) {
+                        platform::choose(&app, None)?;
+                        s.window = None;
+                    }
                     done += &format!(
                         " It is in the browser. Open apps now:\n{}",
                         platform::apps()?.join("\n")
@@ -817,6 +859,14 @@ mod tests {
         assert!(s.asks());
         detach(&mut s).unwrap();
         assert!(s.asks(), "until the user says yes");
+    }
+
+    #[test]
+    fn tells_which_window_it_got() {
+        assert_eq!(other_windows("Inbox", &[]), "");
+        let told = other_windows("Inbox", &["a \"b\"".into(), "x".repeat(500)]);
+        assert!(told.contains(r#"window "Inbox""#) && told.contains("2 more") && told.contains(r#""a \"b\"""#));
+        assert!(told.len() < 400, "{told}");
     }
 
     #[test]
