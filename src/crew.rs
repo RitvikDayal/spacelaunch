@@ -192,11 +192,15 @@ static STOP: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:stop|end|cancel|quit)(?
 
 /// The order in what the user said; None when it is about something else.
 pub fn heard(said: &str, settings: &Config) -> Option<Order> {
+    let said = crate::instant::plain(said);
+    let said = said.trim_end_matches('?').trim();
+    // Also when no folder is allowed any more.
+    if FORGET_EVERY.is_match(said) {
+        return Some(Order::ForgetEvery);
+    }
     if settings.projects.is_empty() {
         return None;
     }
-    let said = crate::instant::plain(said);
-    let said = said.trim_end_matches('?').trim();
     let one = |r: &Regex| {
         r.captures(said)
             .and_then(|c| Some(c.iter().skip(1).flatten().next()?.as_str().to_string()))
@@ -206,9 +210,6 @@ pub fn heard(said: &str, settings: &Config) -> Option<Order> {
     }
     if FORGET.is_match(said) {
         return Some(Order::Forget);
-    }
-    if FORGET_EVERY.is_match(said) {
-        return Some(Order::ForgetEvery);
     }
     let every = timetable::heard(said);
     let then = every.and_then(|(_, then)| heard(then, settings));
@@ -740,7 +741,7 @@ impl Deed {
 /// meant something else. `by_ai`: only what is in the folders the user named.
 pub fn look_up(order: &Order, settings: &Config, by_ai: bool) -> Result<Option<Deed>, String> {
     let roots = &settings.projects;
-    if roots.is_empty() {
+    if roots.is_empty() && *order != Order::ForgetEvery {
         return Err(OFF.into());
     }
     if let Order::Start {
@@ -1807,6 +1808,9 @@ mod tests {
             assert_eq!(hear(other), None, "{other}");
         }
         assert_eq!(hear("forget what repeats"), Some(Order::ForgetEvery));
+        let none = config::parse("{}").unwrap();
+        assert_eq!(heard("forget what repeats", &none), Some(Order::ForgetEvery));
+        assert!(look_up(&Order::ForgetEvery, &none, false).is_ok());
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -254,7 +254,7 @@ fn change_in(path: &Path, edit: impl FnOnce(&mut Value)) -> Result<(), String> {
     if ours {
         keys::set_mark(&file, &format!("{},{}", print_of(&text), print_of(&before)))?;
     }
-    let new = path.with_extension("json.new");
+    let new = beside(path, "new");
     std::fs::write(&new, &text)
         .and_then(|()| std::fs::rename(&new, path))
         .map_err(|e| format!("{}: {e}", path.display()))?;
