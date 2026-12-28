@@ -51,10 +51,8 @@ pub struct Converse {
     headset: Option<Place>,
     /// The one being measured, at the lowest volume since then.
     measured: Place,
-    /// For how long this answer has sounded, without anything in the microphone.
+    /// For how long it has sounded without anything in the microphone.
     silent_for: Duration,
-    /// Something was in the microphone during this answer, so it measures nothing.
-    spoiled: bool,
     /// For how long this answer has sounded.
     sounded: Duration,
     /// When a sound began, and when it was last loud.
@@ -71,7 +69,7 @@ impl Converse {
         // Without a volume, it may have been turned up in between.
         let headset = self.headset.take().filter(|h| h.volume.is_some());
         // Short answers add up.
-        let goes_on = !self.spoiled && self.measured.volume.is_some();
+        let goes_on = self.measured.volume.is_some();
         let (measured, silent_for) = if goes_on {
             (std::mem::take(&mut self.measured), self.silent_for)
         } else {
@@ -120,9 +118,10 @@ impl Converse {
                 self.silent_for = Duration::ZERO;
             }
             self.measured = output.clone();
-            // Half as loud is enough to doubt it.
-            self.spoiled |= !at_first && level > SPEECH / 2.0;
-            if sounds && !at_first && !self.spoiled {
+            // Half as loud is enough to doubt it, and to count from the start again.
+            if !at_first && level > SPEECH / 2.0 {
+                self.silent_for = Duration::ZERO;
+            } else if sounds && !at_first {
                 self.silent_for += passed.min(Duration::from_millis(100));
                 if self.silent_for >= MEASURE {
                     self.headset = Some(output.clone());
@@ -156,7 +155,7 @@ impl Converse {
         let is_echo = !is_asking(answer, heard) && is_echo(words, answer);
         if is_echo {
             // So the microphone does hear it; measure again.
-            (self.headset, self.spoiled) = (None, true);
+            (self.headset, self.silent_for) = (None, Duration::ZERO);
         }
         !is_echo
     }
@@ -323,15 +322,25 @@ mod tests {
     #[test]
     fn stays_deaf_when_its_voice_is_in_the_microphone() {
         let mut r = Run::new();
-        r.hear(4.0, 0.06);
-        assert_eq!(r.hear(10.0, 0.01), []);
+        // Speech has gaps, and they prove nothing.
+        for _ in 0..10 {
+            assert_eq!(r.hear(2.0, 0.06), []);
+            assert_eq!(r.hear(1.0, 0.01), []);
+        }
         assert!(!r.hears());
         // Loud speakers never pause it.
         assert_eq!(r.hear(3.0, 0.8), []);
-        // The next answer counts anew.
-        r.0.begin();
-        r.hear(7.0, 0.01);
-        assert!(r.hears());
+    }
+
+    #[test]
+    fn a_noise_only_starts_the_measuring_again() {
+        let mut r = Run::new();
+        r.hear(5.5, 0.01);
+        r.hear(0.1, 0.5);
+        r.hear(2.0, 0.01);
+        assert!(!r.hears());
+        r.hear(1.2, 0.01);
+        assert!(r.hears(), "in the same answer");
     }
 
     #[test]
