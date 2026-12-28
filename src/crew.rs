@@ -477,7 +477,7 @@ fn do_due(now: SystemTime) -> Option<String> {
 
 /// Start the first that is due today. None: nothing is.
 fn do_again() -> Result<Option<String>, String> {
-    let Some(e) = timetable::take_due(&config::load()?.repeat, &crate::platform::clock())? else {
+    let Some(e) = timetable::take_due(&crate::platform::clock())? else {
         return Ok(None);
     };
     let brief = format!("start {} in {}", e.who, last_part(&e.folder));
@@ -1252,7 +1252,7 @@ fn words(task: &str) -> Result<String, String> {
         _ if task.starts_with('-') => Err("The task cannot start with a dash.".into()),
         n if n > LONGEST_TASK => Err("The task is too long.".into()),
         // Alone it could be the name of a command, as in "claude update".
-        _ if !task.is_empty() && !task.contains(' ') => Ok(task + "."),
+        _ if !task.is_empty() && !task.contains([' ', '.']) => Ok(task + "."),
         _ => Ok(task),
     }
 }
@@ -2268,6 +2268,7 @@ mod tests {
         assert!(words("--dangerously-skip-permissions").is_err() && words("  -x").is_err());
         assert_eq!(words("fix\n it ").unwrap(), "fix it");
         assert_eq!(words("update").unwrap(), "update.", "not the command of that name");
+        assert_eq!(words("update.").unwrap(), "update.", "again, for what repeats");
         let codex = unseen("codex", &[], Some("0199"), "go on").unwrap().join(" ");
         assert_eq!(
             codex,

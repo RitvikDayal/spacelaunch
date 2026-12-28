@@ -216,8 +216,18 @@ pub fn in_words(v: &Value) -> String {
 
 /// Change the settings; what would not load again is not written.
 pub fn change(edit: impl FnOnce(&mut Value)) -> Result<(), String> {
-    let path = path().ok_or("no settings folder")?;
-    let (before, ours) = look(&path)?;
+    change_in(&path().ok_or("no settings folder")?, edit)
+}
+
+fn change_in(path: &Path, edit: impl FnOnce(&mut Value)) -> Result<(), String> {
+    // The orb and the settings window can write at the same moment. Dropping it unlocks.
+    let _one = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::File::create(path.with_extension("lock")))
+        .and_then(|f| f.lock().map(|()| f))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let (before, ours) = look(path)?;
     let ours = ours && is_marked();
     let mut v = read(&before)?;
     edit(&mut v);
@@ -229,10 +239,8 @@ pub fn change(edit: impl FnOnce(&mut Value)) -> Result<(), String> {
         keys::set_mark(&file, &format!("{},{}", print_of(&text), print_of(&before)))?;
     }
     let new = path.with_extension("json.new");
-    path.parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(&new, &text))
-        .and_then(|()| std::fs::rename(&new, &path))
+    std::fs::write(&new, &text)
+        .and_then(|()| std::fs::rename(&new, path))
         .map_err(|e| format!("{}: {e}", path.display()))?;
     if ours {
         keys::set_mark(&file, &print_of(&text))?;
@@ -847,6 +855,21 @@ pub fn open(run: &[String], request: &str) -> Result<ExitStatus, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_that_change_the_settings_at_once_both_count() {
+        let dir = std::env::temp_dir().join(format!("sl-change-{}", std::process::id()));
+        let file = dir.join("config.json");
+        std::thread::scope(|s| {
+            for n in 0..8 {
+                let file = &file;
+                s.spawn(move || change_in(file, |v| v["agents"][format!("a{n}")] = json!({ "run": ["x"] })).unwrap());
+            }
+        });
+        let v = read(&text_of(&file).unwrap()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(v["agents"].as_object().unwrap().len(), 8);
+    }
 
     #[test]
     fn a_file_somebody_else_wrote_does_not_fit_the_mark() {

@@ -57,7 +57,7 @@ static EVERY: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
         r"^(?:every|each) (monday (?:to|through) friday|(?:(?:mon|tues|wednes|thurs|fri|satur|sun)days?(?:,? and |, | )?)+|day|weekday|weekend|morning|evening|afternoon|night)",
         r"( morning| afternoon| evening| night)?,?(?: at (noon|midnight|(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)",
-        r"(?:[:.]\d{2}| (?:ten|fifteen|twenty|thirty|forty|fifty|forty[ -]five))?",
+        r"(?:[:.]\d{2}| (?:ten|fifteen|twenty|thirty|forty[ -]five|forty|fifty))?",
         r"(?:\s?(?:[ap]\.?m\b\.?|o['\u{2019}]?clock))?)(?: (?:in the |at )(morning|afternoon|evening|night))?)?",
         r"[,:.\u{2026}]*(?:\s+(?:then )?(\S.*))?$"
     ))
@@ -168,8 +168,11 @@ impl TryFrom<String> for Times {
     type Error = String;
 
     fn try_from(said: String) -> Result<Times, String> {
-        let times = heard(&said).and_then(|(times, _)| times);
-        times.ok_or(format!("{said:?} is no time like \"every weekday at 9:00\""))
+        // "except Monday" must not be lost.
+        let times = heard(&said).filter(|(_, rest)| rest.is_empty());
+        times
+            .and_then(|(times, _)| times)
+            .ok_or(format!("{said:?} is no time like \"every weekday at 9:00\""))
     }
 }
 
@@ -264,13 +267,14 @@ pub fn clear() -> Result<usize, String> {
 
 /// The next one whose time has come today. It counts as done before it begins, so
 /// it never runs twice.
-pub fn take_due(all: &[Entry], now: &Now) -> Result<Option<Entry>, String> {
+pub fn take_due(now: &Now) -> Result<Option<Entry>, String> {
+    let _one = DONE.lock().map_err(|e| e.to_string())?;
+    let all = config::load()?.repeat;
     if all.is_empty() {
         return Ok(None);
     }
-    let _one = DONE.lock().map_err(|e| e.to_string())?;
     let mut done = read_done()?;
-    let Some(entry) = first_due(all, &mut done, now) else {
+    let Some(entry) = first_due(&all, &mut done, now) else {
         return Ok(None);
     };
     done.retain(|name, _| all.iter().any(|e| e.name() == *name));
@@ -311,6 +315,7 @@ mod tests {
             ("every Monday to Friday at 9 in the morning,", "Every weekday at 9:00"),
             ("every day at 6 in the evening", "Every day at 18:00"),
             ("every night at 12", "Every day at 0:00"),
+            ("every day at nine forty five pm", "Every day at 21:45"),
             ("every evening at 12", "Every day at 0:00"),
             ("every afternoon at 12", "Every day at 12:00"),
             ("every day at 9\u{2026}", "Every day at 9:00"),
@@ -321,6 +326,7 @@ mod tests {
             assert_eq!(rest, start, "{said}");
             let kept = Times::try_from(want.to_string()).unwrap();
             assert_eq!(Some(kept), times, "it reads what it wrote");
+            assert!(Times::try_from(format!("{want} except Monday")).is_err());
         }
         for unclear in [
             "every morning",
