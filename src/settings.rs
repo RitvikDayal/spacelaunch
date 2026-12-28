@@ -1320,7 +1320,7 @@ impl Window {
         }
         ui.add_space(12.0);
         for say in [
-            "Sent only when nobody has used the mouse or keyboard for two minutes after it happened, or 20 seconds for a question.",
+            "Sent only when nobody has used the mouse or keyboard for two minutes after it happened, or 20 seconds when SpaceLaunch asks for your yes.",
             "It says only that something happened: never what you asked, what was answered, or any name.",
             "The message server can read it, and so can anyone who knows the address. SpaceLaunch must be open.",
         ] {

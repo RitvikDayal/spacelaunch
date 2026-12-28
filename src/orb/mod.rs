@@ -144,9 +144,13 @@ impl Orders {
 
     /// One came back. False: the user stopped it meanwhile, so nothing may come of it.
     fn end(&mut self, begun: u64) -> bool {
-        let counts = begun == self.stops.load(Ordering::SeqCst);
+        let counts = self.counts(begun);
         self.open -= usize::from(counts);
         counts
+    }
+
+    fn counts(&self, begun: u64) -> bool {
+        begun == self.stops.load(Ordering::SeqCst)
     }
 
     fn stop(&mut self) {
@@ -1122,6 +1126,10 @@ impl Orb {
             if matches!(c, Crew::Answer(..)) && !self.is_ai_busy() {
                 self.phone.only_began();
             }
+            // The user counts on it, and it will not happen.
+            if matches!(&c, Crew::Answer(begun, Err(_)) if self.orders.counts(*begun)) {
+                self.phone.news("");
+            }
             match c {
                 Crew::News(n) => {
                     self.phone.news(&n);
@@ -1187,9 +1195,9 @@ impl Orb {
     /// A message on the phone for what the user is not here to see.
     fn tell_phone(&mut self) {
         let end = match self.state {
-            _ if self.is_asked() => "The AI has a question for you.",
-            State::Stopped => "Your request was stopped before it was done.",
-            _ => "Your request is done.",
+            _ if self.is_asked() => phone::ASKED,
+            State::Stopped => phone::STOPPED,
+            _ => phone::DONE,
         };
         let asks = self.questions.front().map(|q| q.since);
         // What waits for an answer stands still.

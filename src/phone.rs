@@ -11,10 +11,13 @@ const SERVER: &str = "https://ntfy.sh";
 /// A question counts as no soon, so it goes out sooner.
 const ASKS: Duration = Duration::from_secs(20);
 const TELLS: Duration = Duration::from_secs(120);
-/// What is over sooner than this, the user has seen.
+/// What is done sooner than this, the user has seen.
 const SHORT: Duration = Duration::from_secs(5);
 
 // Only sentences of ours go out. What was asked, answered or shown never does.
+pub const DONE: &str = "Your request is done.";
+pub const STOPPED: &str = "Your request was stopped before it was done.";
+pub const ASKED: &str = "The AI has a question for you.";
 const QUESTION: &str = "A question waits for you at the computer. Without an answer it counts as no.";
 const NEEDS_YOU: &str = "An AI session needs you.";
 const NEWS: &str = "There is news from an AI session or a window you wait for.";
@@ -102,8 +105,11 @@ pub struct Watch {
 impl Watch {
     /// The orb has news to tell. Its words stay here.
     pub fn news(&mut self, told: &str) {
-        let needs = told.contains(" needs you") || self.news.is_some_and(|(n, _)| n == NEEDS_YOU);
-        self.news = Some((if needs { NEEDS_YOU } else { NEWS }, Instant::now()));
+        let (before, since) = self.news.unwrap_or((NEWS, Instant::now()));
+        let mut after = told.split(" needs you").skip(1);
+        let needs = before == NEEDS_YOU || after.any(|rest| !rest.starts_with('r'));
+        // From the first on, or many of them would put it off for ever.
+        self.news = Some((if needs { NEEDS_YOU } else { NEWS }, since));
     }
 
     /// Look at what the orb does. `asks`: since when a question waits. `end`: how the
@@ -115,7 +121,7 @@ impl Watch {
         if works {
             self.end = None;
             self.began.get_or_insert_with(Instant::now);
-        } else if self.began.take().is_some_and(|b| b.elapsed() >= SHORT) {
+        } else if self.began.take().is_some_and(|b| end != DONE || b.elapsed() >= SHORT) {
             self.end = Some((end, Instant::now()));
         }
     }
@@ -206,18 +212,21 @@ mod tests {
     fn work_that_goes_on_or_was_short_has_no_end() {
         let mut w = Watch::default();
         w.see(None, true, "");
-        w.see(None, false, "done");
+        w.see(None, false, DONE);
         assert_eq!(w.end, None, "short");
+        w.see(None, true, "");
+        w.see(None, false, ASKED);
+        assert_eq!(w.end.unwrap().0, ASKED, "a quick question still waits");
 
         w.began = Some(ago(60));
-        w.see(None, false, "done");
-        assert_eq!(w.end.unwrap().0, "done");
+        w.see(None, false, DONE);
+        assert_eq!(w.end.unwrap().0, DONE);
         w.see(None, true, "");
         assert_eq!(w.end, None, "it works again");
 
         w.began = Some(ago(60));
         w.only_began();
-        w.see(None, false, "done");
+        w.see(None, false, DONE);
         assert_eq!(w.end, None, "it was only lined up");
     }
 
@@ -241,7 +250,12 @@ mod tests {
         let mut w = Watch::default();
         w.news("web: fix the login is done. It said: the password is 1234");
         assert_eq!(w.news.unwrap().0, NEWS);
+        w.news("It said: this needs your key");
+        assert_eq!(w.news.unwrap().0, NEWS);
+        let first = ago(60);
+        w.news = Some((NEWS, first));
         w.news("web needs you: may I read secrets.txt?");
+        assert_eq!(w.news, Some((NEEDS_YOU, first)), "more news does not put it off");
         w.news("api is done");
         assert_eq!(w.news.unwrap().0, NEEDS_YOU);
     }
