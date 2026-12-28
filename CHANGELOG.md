@@ -4,7 +4,8 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
-**Fixed** ||  goto :error
+**Fixed**
+- With several browser windows open, it uses the one you mean and stays in it: the front one, or the one whose title fits your request. Pages in hidden tabs no longer count as visible (Windows).
 
 ## 0.12.0 (2026-12-28)
 
