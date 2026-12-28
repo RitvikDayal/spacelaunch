@@ -4,6 +4,10 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+## 0.11.1 (2026-12-28)
+
+Filling in a form takes less time.
+
 **Faster**
 - Several steps in one go take less time: a form with four fields and a button went from 1.34 to 0.90 seconds in our test in Edge on one Windows PC. It still makes sure that typed text stays in its field before it goes on.
 
