@@ -14,8 +14,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GA_ROOT, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetWindow,
-    GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -206,23 +207,38 @@ fn raw_window(h: HWND) -> RawWindow {
     }
 }
 
-/// Windows that are not used, because another one of their app is.
-static ASIDE: Mutex<Vec<isize>> = Mutex::new(Vec::new());
-
-/// Leave these windows out of `windows` from now on, and only these.
-pub fn set_aside(windows: Vec<isize>) {
-    *ASIDE.lock().unwrap_or_else(PoisonError::into_inner) = windows;
+/// The one window of an app that is used, when it has several.
+struct One {
+    window: isize,
+    pid: u32,
+    /// Those there were then, also of another process of that app.
+    others: Vec<isize>,
 }
 
-/// Whether this window, or the one it is in or belongs to, is set aside.
+static ONE: Mutex<Option<One>> = Mutex::new(None);
+
+/// Leave the other windows of its app out of `windows` from now on. None: use all.
+pub fn use_only(window: Option<(isize, Vec<isize>)>) {
+    *ONE.lock().unwrap_or_else(PoisonError::into_inner) = window.map(|(window, others)| One {
+        window,
+        pid: pid_of(hwnd(window)),
+        others,
+    });
+}
+
+/// Whether this window, or the one it is in or belongs to, is not to be used.
 pub fn is_aside(h: HWND) -> bool {
-    let aside = ASIDE.lock().unwrap_or_else(PoisonError::into_inner);
-    if aside.is_empty() {
+    let one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(one) = &*one else { return false };
+    // SAFETY: plain queries; null for a stale handle.
+    let [root, owner] = [GA_ROOT, GA_ROOTOWNER].map(|r| unsafe { GetAncestor(h, r) });
+    if [root, owner].iter().any(|r| r.0 as isize == one.window) {
         return false;
     }
-    // SAFETY: plain queries; null for a stale handle.
-    let roots = [GA_ROOT, GA_ROOTOWNER].map(|r| unsafe { GetAncestor(h, r) }.0 as isize);
-    roots.iter().any(|r| aside.contains(r))
+    // A menu has no title. One with a title that opened since then is a window of its own.
+    // SAFETY: a plain question about a window handle.
+    let is_new = || pid_of(owner) == one.pid && unsafe { GetWindowTextLengthW(owner) } > 0;
+    [root, owner].iter().any(|r| one.others.contains(&(r.0 as isize))) || is_new()
 }
 
 /// Visible top-level windows with their app instance, topmost first.
