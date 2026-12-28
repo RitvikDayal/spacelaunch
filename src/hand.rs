@@ -361,10 +361,10 @@ fn by_name(raw: &str) -> Option<(String, Do)> {
     }
 }
 
-/// The text of `check "text"`.
+/// The text of `check "text"`. A longer value is cut at 200, so it would prove nothing.
 pub fn checked(raw: &str) -> Option<String> {
     let text: String = serde_json::from_str(raw.trim().strip_prefix("check ")?.trim()).ok()?;
-    (!text.trim().is_empty()).then_some(text)
+    (1..200).contains(&text.trim().chars().count()).then_some(text)
 }
 
 /// N of `double #N`.
