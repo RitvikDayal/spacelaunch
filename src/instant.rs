@@ -68,6 +68,7 @@ static YES: LazyLock<Regex> = LazyLock::new(|| {
         r"^(?:(?:yes|yeah|yep|yup|sure|okay|ok|allow|allow it|do it|do that|go ahead|send it)(?:[\s,.!]+(?:please\W*)?|$))+$",
     )
 });
+static STOP: LazyLock<Regex> = LazyLock::new(|| re(r"^stop(?:[,.!]? stop)*$"));
 static NO: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:no|nope|don't|do not|cancel|stop|never)\b"));
 /// The same button is called differently from app to app.
 static BUTTONS: LazyLock<[(Regex, &[&str]); 4]> = LazyLock::new(|| {
@@ -165,6 +166,8 @@ pub fn is_clear(said: &str) -> bool {
 #[derive(Debug, PartialEq)]
 pub enum Overheard {
     StopListening,
+    /// End the work that is going on.
+    Stop,
     No,
     Request,
 }
@@ -174,6 +177,10 @@ pub enum Overheard {
 pub fn overheard(said: &str, asked: bool) -> Option<Overheard> {
     if plain(said).eq_ignore_ascii_case("stop listening") {
         return Some(Overheard::StopListening);
+    }
+    // Only when it is all that was said: "stop the music" is a request.
+    if STOP.is_match(&plain(said)) {
+        return Some(Overheard::Stop);
     }
     if asked {
         return (yes_or_no(said) == Some(false)).then_some(Overheard::No);
@@ -675,6 +682,12 @@ mod tests {
         assert_eq!(overheard("No.", true), Some(Overheard::No));
         for asked in [true, false] {
             assert_eq!(overheard("Stop listening.", asked), Some(Overheard::StopListening));
+            for said in ["Stop.", "stop!", "Stop, stop.", "Please stop."] {
+                assert_eq!(overheard(said, asked), Some(Overheard::Stop), "{said}");
+            }
+        }
+        for said in ["Stop the music.", "stop it", "don't stop", "the last stop"] {
+            assert_ne!(overheard(said, false), Some(Overheard::Stop), "{said}");
         }
         assert_eq!(overheard("So.", false), None);
         assert_eq!(overheard("open the report", false), Some(Overheard::Request));

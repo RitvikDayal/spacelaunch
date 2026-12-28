@@ -824,7 +824,9 @@ impl Orb {
             Heard::Text(t) if self.over_answer(&t) => {}
             Heard::Text(t) => match instant::overheard(&t, !self.questions.is_empty()) {
                 Some(Overheard::StopListening) => self.flip_hands_free(),
-                Some(Overheard::No) => self.answer(false),
+                Some(Overheard::Stop) if self.working() => self.halt(),
+                Some(Overheard::Stop) if self.questions.is_empty() => {}
+                Some(Overheard::Stop | Overheard::No) => self.answer(false),
                 Some(Overheard::Request) => {
                     let _ = self.order(&t, true) || self.submit(&t);
                 }
@@ -845,8 +847,10 @@ impl Orb {
         }
         self.cut = converse::cut_note(self.speaker.heard());
         self.speaker.hush();
-        if instant::overheard(said, false) == Some(Overheard::StopListening) {
-            return false;
+        match instant::overheard(said, false) {
+            Some(Overheard::StopListening) => return false,
+            Some(Overheard::Stop) if self.working() => return false,
+            _ => {}
         }
         // A question on show is not answered by what was said over the answer.
         if !self.questions.is_empty() {
@@ -1482,6 +1486,11 @@ impl Orb {
         if self.talk.stop() || listened {
             self.voice.cancel();
         }
+        self.halt();
+    }
+
+    /// End the work, but go on listening when hands-free.
+    fn halt(&mut self) {
         self.orders.stop();
         // Dropping it ends it, and with it the sharing.
         (self.brain, self.doing, self.untouched) = (None, None, None);
