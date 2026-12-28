@@ -1,0 +1,173 @@
+{
+ "date": "2026-12-28",
+ "version": "0.11.2",
+ "sha256": "449f9fc9f2077a253d0b78eed4286e0bb5b46e7b66d1150a58cc90c3d7dba4b9",
+ "windows": "10.0.26300",
+ "cpu": "Intel(R) Core(TM) Ultra 9 275HX",
+ "runs": {
+  "short": [
+   {
+    "ok": true,
+    "ms": 900
+   },
+   {
+    "ok": true,
+    "ms": 680
+   },
+   {
+    "ok": true,
+    "ms": 731
+   },
+   {
+    "ok": true,
+    "ms": 692
+   },
+   {
+    "ok": true,
+    "ms": 737
+   },
+   {
+    "ok": true,
+    "ms": 774
+   },
+   {
+    "ok": true,
+    "ms": 728
+   },
+   {
+    "ok": true,
+    "ms": 688
+   },
+   {
+    "ok": true,
+    "ms": 649
+   },
+   {
+    "ok": true,
+    "ms": 664
+   },
+   {
+    "ok": true,
+    "ms": 682
+   },
+   {
+    "ok": true,
+    "ms": 647
+   },
+   {
+    "ok": true,
+    "ms": 743
+   },
+   {
+    "ok": true,
+    "ms": 745
+   },
+   {
+    "ok": true,
+    "ms": 720
+   },
+   {
+    "ok": true,
+    "ms": 608
+   },
+   {
+    "ok": true,
+    "ms": 732
+   },
+   {
+    "ok": true,
+    "ms": 701
+   },
+   {
+    "ok": true,
+    "ms": 679
+   },
+   {
+    "ok": true,
+    "ms": 693
+   }
+  ],
+  "long": [
+   {
+    "ok": true,
+    "ms": 1110
+   },
+   {
+    "ok": true,
+    "ms": 1019
+   },
+   {
+    "ok": true,
+    "ms": 1313
+   },
+   {
+    "ok": true,
+    "ms": 1204
+   },
+   {
+    "ok": true,
+    "ms": 1196
+   },
+   {
+    "ok": true,
+    "ms": 1227
+   },
+   {
+    "ok": true,
+    "ms": 1125
+   },
+   {
+    "ok": true,
+    "ms": 1136
+   },
+   {
+    "ok": true,
+    "ms": 1113
+   },
+   {
+    "ok": true,
+    "ms": 1152
+   },
+   {
+    "ok": true,
+    "ms": 1135
+   },
+   {
+    "ok": true,
+    "ms": 1118
+   },
+   {
+    "ok": true,
+    "ms": 1148
+   },
+   {
+    "ok": true,
+    "ms": 1260
+   },
+   {
+    "ok": true,
+    "ms": 1106
+   },
+   {
+    "ok": true,
+    "ms": 1106
+   },
+   {
+    "ok": true,
+    "ms": 1117
+   },
+   {
+    "ok": true,
+    "ms": 1118
+   },
+   {
+    "ok": true,
+    "ms": 1108
+   },
+   {
+    "ok": true,
+    "ms": 1103
+   }
+  ]
+ }
+}
