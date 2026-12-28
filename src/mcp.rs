@@ -592,7 +592,11 @@ fn act(
         Err(e) if new => e,
         done => done?,
     };
-    let mut out = vec![text(done + &std::mem::take(&mut s.others))];
+    let elsewhere = match platform::is_elsewhere(hand.app()) {
+        true => "\nThe user is in another window of this app by now. If their request is about that one, attach again.",
+        false => "",
+    };
+    let mut out = vec![text(done + elsewhere + &std::mem::take(&mut s.others))];
     match hand.look() {
         Ok(look) => out.extend(shown(look, images)),
         Err(e) => out.push(text(format!("no new screenshot: {e}"))),
