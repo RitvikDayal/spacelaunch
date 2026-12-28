@@ -13,8 +13,9 @@ use cpal::{FromSample, SampleFormat, SizedSample};
 use sha2::{Digest, Sha256};
 use sherpa_onnx::{OfflineRecognizer, OfflineRecognizerConfig};
 
+use super::words;
 use crate::agent::{Model, check_url};
-use crate::instant;
+use crate::{config, instant};
 
 pub enum Heard {
     /// The microphone is running: speak now.
@@ -122,6 +123,25 @@ const OLD_FILES: [&str; 3] = [
     "base.en-tokens.txt",
 ];
 
+/// The model on this computer, once it is needed, and the user's own words.
+#[derive(Default)]
+struct Ears {
+    words: Vec<String>,
+    /// With the words as the model writes them.
+    model: Option<(OfflineRecognizer, String)>,
+}
+
+impl Ears {
+    /// Take the words from the settings, where they may have changed.
+    fn learn(&mut self) {
+        if let Ok(c) = config::load()
+            && c.words != self.words
+        {
+            (self.words, self.model) = (c.words, None);
+        }
+    }
+}
+
 #[derive(PartialEq)]
 enum Hold {
     /// The number of the take.
@@ -153,10 +173,11 @@ impl Voice {
         let deaf = Arc::new(AtomicBool::new(false));
         let is_deaf = deaf.clone();
         std::thread::spawn(move || {
-            let mut model = None;
+            let mut ears = Ears::default();
             loop {
                 match holds.recv_timeout(KEEP_MODEL) {
                     Ok(Hold::On(take)) => {
+                        ears.learn();
                         let say = |h| {
                             let _ = tx.send((take, h));
                             wake();
@@ -166,7 +187,7 @@ impl Voice {
                             online.as_ref().ok_or(local),
                             mic.as_deref(),
                             parts,
-                            &mut model,
+                            &mut ears,
                             &loud,
                             &say,
                         ) {
@@ -187,18 +208,19 @@ impl Voice {
                         }
                     }
                     Ok(Hold::Open(take)) => {
+                        ears.learn();
                         let say = |h| {
                             let _ = tx.send((take, h));
                             wake();
                         };
                         let by = online.as_ref().ok_or(local);
-                        let done = stay_open(&holds, by, mic.as_deref(), &mut model, &loud, &is_deaf, &say);
+                        let done = stay_open(&holds, by, mic.as_deref(), &mut ears, &loud, &is_deaf, &say);
                         if let Err(e) = done {
                             say(Heard::Failed(e));
                         }
                     }
                     Ok(_) => {}
-                    Err(RecvTimeoutError::Timeout) => model = None,
+                    Err(RecvTimeoutError::Timeout) => ears.model = None,
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
             }
@@ -214,7 +236,7 @@ impl Voice {
     /// What the model on this computer hears in a recording.
     #[cfg(test)]
     pub fn text_of(local: &Speech, samples: &[f32], rate: usize) -> Result<String, String> {
-        read(local, &mut None, samples, rate)
+        read(local, &mut Ears::default(), samples, rate)
     }
 
     pub fn start_take(&self, take: u64) {
@@ -257,7 +279,7 @@ fn request(
     by: Result<&Model, &Speech>,
     mic: Option<&str>,
     parts: bool,
-    model: &mut Option<OfflineRecognizer>,
+    ears: &mut Ears,
     level: &Arc<AtomicU32>,
     say: &impl Fn(Heard),
 ) -> Result<Option<String>, String> {
@@ -272,7 +294,7 @@ fn request(
     let mut now = |samples: &[f32], rate, long| {
         let text = match by {
             Ok(_) => return false,
-            Err(local) => read(local, model, samples, rate).unwrap_or_default(),
+            Err(local) => read(local, ears, samples, rate).unwrap_or_default(),
         };
         // One word is more often a breath or a "so" than a request.
         let whole = parts && long && text.split_whitespace().nth(1).is_some();
@@ -297,8 +319,8 @@ fn request(
         ));
     }
     let text = match by {
-        Ok(service) => ask_service(service, &samples, rate)?,
-        Err(local) => read(local, model, &samples, rate)?,
+        Ok(service) => ask_service(service, &ears.words, &samples, rate)?,
+        Err(local) => read(local, ears, &samples, rate)?,
     };
     match text.trim() {
         "" if done == 0 => Err("I did not catch that.".into()),
@@ -311,7 +333,7 @@ fn stay_open(
     holds: &Receiver<Hold>,
     by: Result<&Model, &Speech>,
     mic: Option<&str>,
-    model: &mut Option<OfflineRecognizer>,
+    ears: &mut Ears,
     level: &Arc<AtomicU32>,
     deaf: &Arc<AtomicBool>,
     say: &impl Fn(Heard),
@@ -324,9 +346,10 @@ fn stay_open(
     let (device, _) = microphone(mic)?;
     let mut now = |samples: &[f32], rate, long| {
         if long {
+            ears.learn();
             let text = match by {
-                Ok(service) => ask_service(service, samples, rate),
-                Err(local) => read(local, model, samples, rate),
+                Ok(service) => ask_service(service, &ears.words, samples, rate),
+                Err(local) => read(local, ears, samples, rate),
             };
             match text {
                 Ok(t) if t.trim().is_empty() => {}
@@ -666,13 +689,8 @@ fn fetch(dir: &Path, from: &str, name: &str, size: u64, hash: &str, mut more: im
     std::fs::rename(&part.0, dir.join(name)).map_err(|e| e.to_string())
 }
 
-fn read(
-    speech: &Speech,
-    model: &mut Option<OfflineRecognizer>,
-    samples: &[f32],
-    rate: usize,
-) -> Result<String, String> {
-    if model.is_none() {
+fn read(speech: &Speech, ears: &mut Ears, samples: &[f32], rate: usize) -> Result<String, String> {
+    if ears.model.is_none() {
         let dir = model_dir(speech)?;
         let file = |i: usize| Some(dir.join(speech.files[i].0).to_string_lossy().into_owned());
         let mut c = OfflineRecognizerConfig::default();
@@ -682,12 +700,26 @@ fn read(
         c.model_config.tokens = file(3);
         c.model_config.model_type = Some("nemo_transducer".into());
         c.model_config.num_threads = std::thread::available_parallelism().map_or(2, |n| n.get().min(8)) as i32 / 2 + 1;
-        *model = OfflineRecognizer::create(&c);
+        let tokens = std::fs::read_to_string(dir.join(speech.files[3].0)).unwrap_or_default();
+        let hints = words::hints(&ears.words, &tokens);
+        if !hints.is_empty() {
+            c.decoding_method = Some("modified_beam_search".into());
+            c.hotwords_score = words::STRENGTH;
+        }
+        ears.model = OfflineRecognizer::create(&c).map(|m| (m, hints));
     }
-    let m = model.as_ref().ok_or("The speech model could not be opened.")?;
+    let (m, hints) = ears.model.as_ref().ok_or("The speech model could not be opened.")?;
     // shortcut: a word on the 28-second edge can be cut; look for a pause there if long requests matter.
     let piece = |s: &[f32]| {
-        let stream = m.create_stream();
+        let stream = match &**hints {
+            "" => m.create_stream(),
+            own => {
+                let stream = m.create_stream_with_hotwords(own);
+                // Without this it can leave out whole sentences.
+                stream.set_option("length_reward", "0.5");
+                stream
+            }
+        };
         stream.accept_waveform(rate as i32, s);
         m.decode(&stream);
         stream.get_result().map(|r| r.text.trim().to_string())
@@ -715,7 +747,7 @@ fn wav(samples: &[f32], rate: usize) -> Vec<u8> {
 }
 
 /// An OpenAI-style `/audio/transcriptions` service.
-fn ask_service(m: &Model, samples: &[f32], rate: usize) -> Result<String, String> {
+fn ask_service(m: &Model, words: &[String], samples: &[f32], rate: usize) -> Result<String, String> {
     const EDGE: &str = "spacelaunch-3f1c9a7e52d84b60";
     check_url(&m.url)?;
     let mut body = format!(
@@ -724,6 +756,10 @@ fn ask_service(m: &Model, samples: &[f32], rate: usize) -> Result<String, String
     )
     .into_bytes();
     body.extend(wav(samples, rate));
+    if !words.is_empty() {
+        let own = words.join(", ");
+        body.extend(format!("\r\n--{EDGE}\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n{own}").bytes());
+    }
     body.extend(format!("\r\n--{EDGE}--\r\n").bytes());
     let mut call = ureq::post(format!("{}/audio/transcriptions", m.url.trim_end_matches('/')))
         .config()
@@ -870,7 +906,11 @@ mod tests {
         if !have_model(local).unwrap() {
             fetch_model(local, &|_| ()).unwrap();
         }
-        let mut m = None;
+        let own = std::env::var("SPACELAUNCH_WORDS").unwrap_or_default();
+        let mut m = Ears {
+            words: own.split(',').filter(|w| !w.is_empty()).map(String::from).collect(),
+            model: None,
+        };
         for file in std::fs::read_dir(std::env::var("SPACELAUNCH_WAVS").unwrap()).unwrap() {
             let file = file.unwrap().path();
             let b = std::fs::read(&file).unwrap();

@@ -805,7 +805,7 @@ impl Hand {
     /// Whether the app can still be seen. The model keeps the screen it has:
     /// a new one here would give its #N to other controls.
     pub fn is_there(&mut self) -> bool {
-        let view = self.view().ok();
+        let view = self.read().ok();
         self.peeked = view.map(|v| (v, Instant::now()));
         self.peeked.is_some()
     }
@@ -837,9 +837,21 @@ impl Hand {
     }
 
     fn view(&mut self) -> Result<View, String> {
+        self.see(true)
+    }
+
+    /// The controls alone, as a picture takes a third of the time of a look.
+    fn read(&mut self) -> Result<View, String> {
+        self.see(false)
+    }
+
+    fn see(&mut self, picture: bool) -> Result<View, String> {
         self.peeked = None;
         self.check_stop()?;
-        let there = self.client.capture_once()?;
+        let there = match picture {
+            true => self.client.capture_once()?,
+            false => self.client.read_once()?,
+        };
         self.check_stop()?;
         if !there {
             let why = self.client.log.drain(..).next_back().unwrap_or_default();
@@ -866,7 +878,7 @@ impl Hand {
     fn now(&mut self) -> Result<View, String> {
         match &self.seen {
             Some(seen) if self.looked.is_some_and(|t| t.elapsed() < YOUNG) => Ok(seen.clone()),
-            _ => self.view(),
+            _ => self.read(),
         }
     }
 
@@ -1173,7 +1185,7 @@ impl Hand {
     fn check(&mut self, text: &str) -> Result<(), String> {
         let until = Instant::now() + ENTER_WORKS;
         loop {
-            let now = self.view()?;
+            let now = self.read()?;
             // The value of a tab or a checkbox is only its mark.
             let said = |e: &AxElement| {
                 let value = e.value.clone().filter(|_| e.role == "cell");
@@ -1204,7 +1216,7 @@ impl Hand {
         let mut last = before.clone();
         while Instant::now() < until {
             std::thread::sleep(SOON);
-            let now = match self.view() {
+            let now = match self.read() {
                 Ok(now) => now,
                 Err(_) if self.client.stopped() => return,
                 Err(_) => continue,
@@ -1231,7 +1243,7 @@ impl Hand {
             let peeked = self.peeked.take().filter(|(_, at)| at.elapsed() < YOUNG);
             let (view, at) = match peeked {
                 Some(peeked) => peeked,
-                None => (self.view()?, Instant::now()),
+                None => (self.read()?, Instant::now()),
             };
             let found = view.named(&name, matches!(what, Do::Fill(_) | Do::Type(_)));
             let below = view.further_down(&name).map(|e| (e.x + e.w / 2, e.y + e.h / 2));
@@ -1487,7 +1499,7 @@ impl Hand {
     }
 
     fn values(&mut self) -> Result<Vec<String>, String> {
-        Ok(self.view()?.values())
+        Ok(self.read()?.values())
     }
 
     /// Whether typed text shows up in the app. Apps can accept input and drop
@@ -1687,7 +1699,7 @@ impl Hand {
     fn has_keyboard(&mut self) -> Result<(), String> {
         let typed = self.typed.clone();
         for _ in 0..5 {
-            let now = self.view()?;
+            let now = self.read()?;
             let held = now.holding(&typed);
             if held.is_empty() || held.iter().any(|e| e.focused) {
                 return Ok(());
@@ -1705,7 +1717,7 @@ impl Hand {
     fn surroundings(&mut self, line: &Line) -> Result<Vec<String>, String> {
         let after_typing = self.just_typed && matches!(line, Line::Press { .. });
         let typed = self.typed.clone();
-        let now = self.view()?;
+        let now = self.read()?;
         let field = after_typing.then(|| now.around(&typed)).flatten();
         Ok(field.unwrap_or_else(|| now.outline()))
     }
@@ -1825,7 +1837,7 @@ impl Hand {
                     None
                 }
             }
-            Line::Type { .. } if !self.in_text && !self.view()?.has_cursor() => {
+            Line::Type { .. } if !self.in_text && !self.read()?.has_cursor() => {
                 Some((what, "it is not clear where the text would go".into()))
             }
             Line::Press { .. } => {
@@ -1836,7 +1848,7 @@ impl Hand {
                 }
                 if keys == ["return"] && self.just_typed {
                     let typed = self.typed.clone();
-                    let now = self.view()?;
+                    let now = self.read()?;
                     let held = now.holding(&typed);
                     // Return goes to the field with the keyboard, which can be another one.
                     if held.iter().any(|e| e.focused) && held.iter().all(|e| risk::is_search(e)) {

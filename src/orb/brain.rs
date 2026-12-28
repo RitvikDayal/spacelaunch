@@ -24,6 +24,8 @@ pub struct Brain {
     pub busy: bool,
     /// It takes in what is said while it works, and says when.
     pub steers: bool,
+    /// It also gets the parts of a request that is still being spoken.
+    pub hears_parts: bool,
     asked: u32,
     /// Its service does not answer at the moment.
     away: Arc<AtomicBool>,
@@ -124,6 +126,7 @@ impl Brain {
             id,
             busy: false,
             steers: false,
+            hears_parts: false,
             asked: 0,
             away,
             presumed,

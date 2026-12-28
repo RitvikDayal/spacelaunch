@@ -54,6 +54,10 @@ pub struct Config {
     pub speech: Option<Model>,
     /// The model on this computer that turns speech into text.
     pub local_speech: &'static voice::Speech,
+    /// Names and terms the user says, as they are written.
+    pub words: Vec<String>,
+    /// Sessions that start again and again.
+    pub repeat: Vec<crate::timetable::Entry>,
     /// What the user wants every AI to know or do.
     pub instructions: String,
     /// Part of the microphone's name; None is the system's default.
@@ -186,6 +190,7 @@ pub fn is_changed_by_others() -> bool {
 /// The user has seen these settings and wants them.
 pub fn accept(seen: &Value) -> Result<(), String> {
     let path = path().ok_or("no settings folder")?;
+    let _one = lock(&path)?;
     let text = text_of(&path)?;
     if read(&text)? != *seen {
         return Err("They changed again. Close this window and open it once more.".into());
@@ -212,8 +217,33 @@ pub fn in_words(v: &Value) -> String {
 
 /// Change the settings; what would not load again is not written.
 pub fn change(edit: impl FnOnce(&mut Value)) -> Result<(), String> {
-    let path = path().ok_or("no settings folder")?;
-    let (before, ours) = look(&path)?;
+    change_in(&path().ok_or("no settings folder")?, edit)
+}
+
+/// `config.json` and `lock` make `config.json.lock`, which is never the file itself.
+pub fn beside(path: &Path, what: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".");
+    name.push(what);
+    name.into()
+}
+
+/// The orb and the settings window can write at the same moment. Dropping it unlocks.
+pub fn lock(path: &Path) -> Result<std::fs::File, String> {
+    path.parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::File::create(beside(path, "lock")))
+        .and_then(|f| match f.lock() {
+            // Some network folders have no locks.
+            Err(e) if e.kind() != std::io::ErrorKind::Unsupported => Err(e),
+            _ => Ok(f),
+        })
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn change_in(path: &Path, edit: impl FnOnce(&mut Value)) -> Result<(), String> {
+    let _one = lock(path)?;
+    let (before, ours) = look(path)?;
     let ours = ours && is_marked();
     let mut v = read(&before)?;
     edit(&mut v);
@@ -224,11 +254,9 @@ pub fn change(edit: impl FnOnce(&mut Value)) -> Result<(), String> {
     if ours {
         keys::set_mark(&file, &format!("{},{}", print_of(&text), print_of(&before)))?;
     }
-    let new = path.with_extension("json.new");
-    path.parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(&new, &text))
-        .and_then(|()| std::fs::rename(&new, &path))
+    let new = beside(path, "new");
+    std::fs::write(&new, &text)
+        .and_then(|()| std::fs::rename(&new, path))
         .map_err(|e| format!("{}: {e}", path.display()))?;
     if ours {
         keys::set_mark(&file, &print_of(&text))?;
@@ -308,6 +336,8 @@ pub(crate) fn parse(text: &str) -> Result<Config, String> {
         "shrink",
         "speech",
         "languages",
+        "words",
+        crate::timetable::KEY,
         "instructions",
         "mic",
         "skills",
@@ -391,6 +421,14 @@ pub(crate) fn parse(text: &str) -> Result<Config, String> {
             _ => return Err("\"languages\" must be \"english\" or \"european\"".into()),
         },
     };
+    let own = words(&v["words"], "words")?;
+    let is_word = |w: &String| w.chars().count() <= 50 && !w.contains(|c: char| c.is_control() || "/,".contains(c));
+    if own.len() > crate::orb::words::MOST || !own.iter().all(is_word) {
+        return Err(format!(
+            "\"words\" takes up to {} words or names of up to 50 letters, without / and commas",
+            crate::orb::words::MOST
+        ));
+    }
     let instructions = match &v["instructions"] {
         Value::Null => "",
         i => i.as_str().ok_or("\"instructions\" must be text")?,
@@ -438,6 +476,8 @@ pub(crate) fn parse(text: &str) -> Result<Config, String> {
         look,
         speech,
         local_speech,
+        words: own,
+        repeat: crate::timetable::read(&v[crate::timetable::KEY])?,
         instructions: instructions.into(),
         mic,
         hotkey: (hotkey.into(), key),
@@ -684,7 +724,7 @@ pub fn assistant(name: &str, agent: &Agent, instructions: &str) -> Result<Option
         Ok(c)
     };
     let (mut c, steers) = match agent {
-        Agent::Model { .. } => (through_us()?, false),
+        Agent::Model { .. } => (through_us()?, true),
         Agent::App { acp, .. } if acp.first().is_some_and(|p| find_program(p).is_some()) => (through_us()?, false),
         Agent::App { run, .. } => {
             let (program, args) = run.split_first().ok_or("no command")?;
@@ -833,6 +873,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn two_that_change_the_settings_at_once_both_count() {
+        let dir = std::env::temp_dir().join(format!("sl-change-{}", std::process::id()));
+        let file = dir.join("settings.lock"); // a name that must not be taken for the lock
+        std::thread::scope(|s| {
+            for n in 0..8 {
+                let file = &file;
+                s.spawn(move || change_in(file, |v| v["agents"][format!("a{n}")] = json!({ "run": ["x"] })).unwrap());
+            }
+        });
+        let v = read(&text_of(&file).unwrap()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(v["agents"].as_object().unwrap().len(), 8);
+    }
+
+    #[test]
     fn a_file_somebody_else_wrote_does_not_fit_the_mark() {
         let (mine, theirs) = (r#"{"never_apps":["Bank"]}"#, r#"{"mode":"no-ask"}"#);
         assert!(fits(mine, None), "no mark");
@@ -915,7 +970,9 @@ mod tests {
 
     #[test]
     fn reads_the_languages_and_instructions() {
-        let c = parse(r#"{"languages":"european","instructions":"Call me Sam."}"#).unwrap();
+        let c =
+            parse(r#"{"languages":"european","words":["Priya","New Delhi"],"instructions":"Call me Sam."}"#).unwrap();
+        assert_eq!(c.words, ["Priya", "New Delhi"]);
         assert!(std::ptr::eq(c.local_speech, &voice::EUROPEAN) && c.instructions == "Call me Sam.");
         assert!(std::ptr::eq(parse("{}").unwrap().local_speech, &voice::ENGLISH));
     }
@@ -976,6 +1033,9 @@ mod tests {
             r#"{"notes":"relative/folder"}"#,
             r#"{"hotkey":"banana"}"#,
             r#"{"languages":"klingon"}"#,
+            r#"{"words":"Priya"}"#,
+            r#"{"words":["and/or"]}"#,
+            r#"{"words":["a\nb"]}"#,
             r#"{"instructions":["a"]}"#,
             r#"{"hotkey":"Ctrl+Home"}"#,
             r#"{"agents":{"a":{"url":"http://x","model":"m","key_env":5}}}"#,

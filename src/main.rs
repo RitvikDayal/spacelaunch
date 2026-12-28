@@ -110,7 +110,7 @@ fn main() {
         ["sessions"] if settings.projects.is_empty() => or_fail(Err(crew::OFF.into())),
         ["sessions"] => return println!("{}", crew::table(&crew::all())),
         ["sessions", order] => match crew::heard(order, &settings) {
-            Some(crew::Order::After(..) | crew::Order::In(..) | crew::Order::Forget) => Err("only the orb can wait. Tell it there".into()),
+            Some(crew::Order::After(..) | crew::Order::In(..) | crew::Order::Every(..) | crew::Order::Forget | crew::Order::ForgetEvery) => Err("only the orb can wait. Tell it there".into()),
             Some(order) => match crew::look_up(&order, &settings, false) {
                 Ok(Some(deed)) => deed.act(&settings, consent, &|| true),
                 Ok(None) => Err("No session is called that.".into()),
@@ -122,16 +122,17 @@ fn main() {
         ["work", id] => return or_fail(crew::work(id)),
         ["talk", name] => {
             let (_, chosen) = or_fail(settings.agent(name));
-            let (input, output) = (std::io::stdin().lock(), std::io::stdout().lock());
+            let output = std::io::stdout().lock();
             let (model, images) = match chosen {
                 Agent::App { acp, .. } => {
+                    let input = std::io::stdin().lock();
                     return or_fail(acp::talk(input, output, name, &acp, &settings.instructions));
                 }
                 Agent::Model { model, images } => (model, images),
             };
             or_fail(platform::init());
             return or_fail(agent::talk(
-                input,
+                std::io::BufReader::new(std::io::stdin()),
                 output,
                 images,
                 &model,

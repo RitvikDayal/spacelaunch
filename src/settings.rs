@@ -202,6 +202,7 @@ struct Window {
     settings: Value,
     ask: String,
     never: String,
+    own: String,
     hotkey: String,
     instructions: String,
     /// A project folder that is being typed.
@@ -408,6 +409,7 @@ impl Window {
             glad: None,
             ask: list(&settings["always_ask"]),
             never: list(&settings["never_apps"]),
+            own: list(&settings["words"]),
             hotkey: settings["hotkey"].as_str().unwrap_or("Ctrl+Space").into(),
             instructions: settings["instructions"].as_str().unwrap_or_default().into(),
             folder: String::new(),
@@ -918,6 +920,13 @@ impl Window {
         if online.is_empty() {
             let how = "To use OpenAI's, save a ChatGPT key on the AIs page first.";
             line(ui, WIDE_LABEL, "", |ui| soft(ui, how));
+        }
+        let hint = "names it gets wrong, with commas between";
+        let r = line(ui, WIDE_LABEL, "Your words", |ui| {
+            ui.add(field(&mut self.own).hint_text(faint(hint)))
+        });
+        if r.lost_focus() {
+            self.set("words", json!(words(&self.own)));
         }
     }
 
