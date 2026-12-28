@@ -194,13 +194,11 @@ pub fn choose(app: &str, part: Option<&str>) -> Chosen {
         own.iter()
             .position(|(_, title, _)| title.to_lowercase().contains(&part))
     });
-    // SAFETY: only asks which window is in front.
-    let front = unsafe { GetForegroundWindow() }.0 as isize;
+    // Not the foreground window: a request can have waited, and the user gone elsewhere.
     let first = |is: &dyn Fn(isize) -> bool| own.iter().position(|(h, _, on_screen)| *on_screen && is(*h));
-    let one = named
-        .or_else(|| first(&|h| h == front))
-        .or_else(|| first(&|h| !floats(h)))
-        .or_else(|| first(&|_| true));
+    let one = named.or_else(|| first(&|h| !floats(h))).or_else(|| first(&|_| true));
+    // They can all be minimized.
+    let one = one.or_else(|| (!own.is_empty()).then_some(0));
     let Some((window, title, _)) = one.map(|i| own.remove(i)) else {
         probe::set_aside(Vec::new());
         return Chosen::default();
