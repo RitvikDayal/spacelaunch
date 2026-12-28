@@ -211,6 +211,7 @@ struct Window {
     folder: String,
     /// Whether there is a phone address, and whether it is on show.
     phone: (bool, bool),
+    sends: Option<Receiver<Result<(), String>>>,
     own_phone: String,
     mics: Vec<String>,
     /// Read when they are first shown, because macOS needs a program for it.
@@ -419,6 +420,7 @@ impl Window {
             instructions: settings["instructions"].as_str().unwrap_or_default().into(),
             folder: String::new(),
             phone: (phone::address().is_some(), false),
+            sends: None,
             own_phone: String::new(),
             mics: orb::microphones(),
             #[cfg(any(windows, target_os = "macos"))]
@@ -501,6 +503,13 @@ impl Window {
     }
 
     fn hear(&mut self) {
+        if let Some(sent) = self.sends.as_ref().and_then(|s| s.try_recv().ok()) {
+            self.sends = None;
+            self.note = match sent {
+                Ok(()) => (GOOD, "Sent. Look at your phone.".into()),
+                Err(e) => (BAD, e),
+            };
+        }
         while let Ok((i, answer)) = self.rx.try_recv() {
             self.rows[i].waits = false;
             let failed = answer.as_ref().err().cloned();
@@ -1291,8 +1300,18 @@ impl Window {
             );
             ui.add_space(12.0);
             ui.horizontal(|ui| {
-                if ui.button("Send a test").clicked() {
-                    did = Some(phone::send("It works.").map(|()| "Sent. Look at your phone."));
+                if ui
+                    .add_enabled(self.sends.is_none(), Button::new("Send a test"))
+                    .clicked()
+                {
+                    let (tx, rx) = channel();
+                    self.sends = Some(rx);
+                    self.note = (SOFT, "Sending\u{2026}".into());
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(phone::send("It works."));
+                        ctx.request_repaint();
+                    });
                 }
                 if ui.button("Turn off").clicked() {
                     did = Some(phone::remove().map(|()| "Off. You can remove the topic in the app too."));
@@ -1302,7 +1321,7 @@ impl Window {
         ui.add_space(12.0);
         for say in [
             "Sent only when nobody has used the mouse or keyboard for two minutes after it happened, or 20 seconds for a question.",
-            "Requests and answers are not in the message. News of AI sessions and of windows you wait for is, with their names.",
+            "It says only that something happened: never what you asked, what was answered, or any name.",
             "The message server can read it, and so can anyone who knows the address. SpaceLaunch must be open.",
         ] {
             soft(ui, say);

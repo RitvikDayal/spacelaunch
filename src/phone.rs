@@ -11,7 +11,13 @@ const SERVER: &str = "https://ntfy.sh";
 /// A question counts as no soon, so it goes out sooner.
 const ASKS: Duration = Duration::from_secs(20);
 const TELLS: Duration = Duration::from_secs(120);
-const LONGEST: usize = 300;
+/// What is over sooner than this, the user has seen.
+const SHORT: Duration = Duration::from_secs(5);
+
+// Only sentences of ours go out. What was asked, answered or shown never does.
+const QUESTION: &str = "A question waits for you at the computer. Without an answer it counts as no.";
+const NEEDS_YOU: &str = "An AI session needs you.";
+const NEWS: &str = "There is news from an AI session or a window you wait for.";
 
 /// Each settings file has its own, so a test never writes to the user's phone.
 fn place() -> Option<String> {
@@ -25,7 +31,8 @@ pub fn address() -> Option<String> {
 /// Why this is no address, or the address as it is used.
 fn check(address: &str) -> Result<String, String> {
     let address = address.trim().trim_end_matches('/');
-    check_url(address)?;
+    // Its own words repeat the address, and that is a secret.
+    check_url(address).map_err(|_| "That is no address like https://ntfy.sh/my-secret-words.")?;
     let topic = address.splitn(4, '/').nth(3).unwrap_or_default();
     let is_ok = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
     match topic {
@@ -72,7 +79,6 @@ pub fn send(text: &str) -> Result<(), String> {
         config = config.proxy(None);
     }
     let agent: ureq::Agent = config.build().into();
-    let text: String = text.chars().take(LONGEST).collect();
     // The address is a secret, so no error may repeat it.
     let answer = agent.post(&to).header("Title", "SpaceLaunch").send(text);
     match answer.map(|a| a.status().as_u16()) {
@@ -87,45 +93,54 @@ pub fn send(text: &str) -> Result<(), String> {
 #[derive(Default)]
 pub struct Watch {
     asked: Option<Instant>,
-    worked: bool,
-    waits: Vec<(String, Instant, Duration)>,
+    began: Option<Instant>,
+    question: Option<Instant>,
+    end: Option<(&'static str, Instant)>,
+    news: Option<(&'static str, Instant)>,
 }
 
 impl Watch {
-    pub fn news(&mut self, text: &str) {
-        self.waits.push((text.into(), Instant::now(), TELLS));
+    /// The orb has news to tell. Its words stay here.
+    pub fn news(&mut self, told: &str) {
+        let needs = told.contains(" needs you") || self.news.is_some_and(|(n, _)| n == NEEDS_YOU);
+        self.news = Some((if needs { NEEDS_YOU } else { NEWS }, Instant::now()));
     }
 
     /// Look at what the orb does. `asks`: since when a question waits. `end`: how the
     /// work would be said to have ended.
-    pub fn see(&mut self, asks: Option<Instant>, works: bool, end: &str) {
-        if let Some(since) = asks.filter(|a| self.asked != Some(*a)) {
-            let text = "A question waits for you at the computer. Without an answer it counts as no.";
-            self.waits.push((text.into(), since, ASKS));
+    pub fn see(&mut self, asks: Option<Instant>, works: bool, end: &'static str) {
+        if asks != self.asked {
+            (self.asked, self.question) = (asks, asks);
         }
-        if self.asked.is_some() && asks.is_none() {
-            self.waits.retain(|(.., wait)| *wait != ASKS);
+        if works {
+            self.end = None;
+            self.began.get_or_insert_with(Instant::now);
+        } else if self.began.take().is_some_and(|b| b.elapsed() >= SHORT) {
+            self.end = Some((end, Instant::now()));
         }
-        self.asked = asks;
-        if std::mem::replace(&mut self.worked, works) && !works {
-            self.news(end);
-        }
+    }
+
+    /// The work was only to start something or to line it up.
+    pub fn only_began(&mut self) {
+        self.began = None;
     }
 
     /// What is to be sent now. `idle`: how long nobody has used the computer.
     pub fn due(&mut self, idle: Duration) -> Option<String> {
         // The work can end with a mouse or key of its own, a moment after it is over.
-        self.waits
-            .retain(|(_, since, _)| idle + Duration::from_secs(3) >= since.elapsed());
-        let is_due = |(_, since, wait): &(String, Instant, Duration)| since.elapsed() >= *wait;
-        if !self.waits.iter().any(is_due) {
-            return None;
-        }
-        let texts: Vec<String> = std::mem::take(&mut self.waits)
-            .into_iter()
-            .map(|(text, ..)| text)
-            .collect();
-        Some(texts.join("\n"))
+        // shortcut: real mouse and keys of SpaceLaunch count as the user, so news that
+        // comes just before those is lost; tell them apart when someone misses one.
+        let is_away = |since: Instant| idle + Duration::from_secs(3) >= since.elapsed();
+        self.question = self.question.filter(|s| is_away(*s));
+        self.end = self.end.filter(|(_, s)| is_away(*s));
+        self.news = self.news.filter(|(_, s)| is_away(*s));
+        let texts = [
+            self.question.take_if(|s| s.elapsed() >= ASKS).map(|_| QUESTION),
+            self.end.take_if(|(_, s)| s.elapsed() >= TELLS).map(|(text, _)| text),
+            self.news.take_if(|(_, s)| s.elapsed() >= TELLS).map(|(text, _)| text),
+        ];
+        let texts: Vec<&str> = texts.into_iter().flatten().collect();
+        (!texts.is_empty()).then(|| texts.join("\n"))
     }
 }
 
@@ -156,36 +171,78 @@ mod tests {
         }
     }
 
-    #[test]
-    fn only_someone_who_is_away_gets_a_message() {
-        let away = Duration::from_secs(600);
-        let mut w = Watch::default();
-        w.waits.push(("done".into(), ago(121), TELLS));
-        assert_eq!(w.due(Duration::from_secs(5)), None, "used since then");
-        assert_eq!(w.due(away), None, "and not later either");
+    const AWAY: Duration = Duration::from_secs(600);
 
-        w.waits.push(("done".into(), ago(60), TELLS));
-        assert_eq!(w.due(away), None, "too soon");
-        w.waits.push(("web needs you".into(), ago(121), TELLS));
-        assert_eq!(w.due(away).as_deref(), Some("done\nweb needs you"));
-        assert_eq!(w.due(away), None, "only once");
+    #[test]
+    fn an_error_never_repeats_the_address() {
+        for bad in [
+            "ntfy.sh/hidden-1234567",
+            "http://a.example/hidden-1234567",
+            "https://a.example/hidden-1234567/x",
+            "https://a.example/hidden",
+        ] {
+            assert!(!check(bad).unwrap_err().contains("hidden"), "{bad}");
+        }
     }
 
     #[test]
-    fn a_question_and_the_end_of_work_are_told_once() {
-        let away = Duration::from_secs(600);
+    fn only_someone_who_is_away_gets_a_message() {
+        let mut w = Watch {
+            end: Some(("done", ago(121))),
+            ..Default::default()
+        };
+        assert_eq!(w.due(Duration::from_secs(117)), None, "used since then");
+        assert_eq!(w.due(AWAY), None, "and not later either");
+
+        w.end = Some(("done", ago(60)));
+        assert_eq!(w.due(AWAY), None, "too soon");
+        w.end = Some(("done", ago(121)));
+        // The last key was the orb's own, just after the end.
+        assert_eq!(w.due(Duration::from_secs(119)).as_deref(), Some("done"));
+        assert_eq!(w.due(AWAY), None, "only once");
+    }
+
+    #[test]
+    fn work_that_goes_on_or_was_short_has_no_end() {
+        let mut w = Watch::default();
+        w.see(None, true, "");
+        w.see(None, false, "done");
+        assert_eq!(w.end, None, "short");
+
+        w.began = Some(ago(60));
+        w.see(None, false, "done");
+        assert_eq!(w.end.unwrap().0, "done");
+        w.see(None, true, "");
+        assert_eq!(w.end, None, "it works again");
+
+        w.began = Some(ago(60));
+        w.only_began();
+        w.see(None, false, "done");
+        assert_eq!(w.end, None, "it was only lined up");
+    }
+
+    #[test]
+    fn a_question_is_told_once_and_not_after_its_answer() {
         let mut w = Watch::default();
         let asked = ago(25);
         w.see(Some(asked), true, "");
         w.see(Some(asked), true, "");
-        assert!(w.due(away).unwrap().starts_with("A question waits"));
-        assert_eq!(w.due(away), None);
+        assert_eq!(w.due(AWAY).as_deref(), Some(QUESTION));
+        w.see(Some(asked), true, "");
+        assert_eq!(w.due(AWAY), None);
 
-        w.see(Some(ago(10)), true, "");
+        w.see(Some(ago(30)), true, "");
         w.see(None, true, "");
-        assert!(w.waits.is_empty(), "it was answered");
-        w.see(None, false, "Your request is done.");
-        w.see(None, false, "Your request is done.");
-        assert_eq!(w.waits.len(), 1);
+        assert_eq!(w.due(AWAY), None, "it was answered");
+    }
+
+    #[test]
+    fn the_words_of_news_stay_here() {
+        let mut w = Watch::default();
+        w.news("web: fix the login is done. It said: the password is 1234");
+        assert_eq!(w.news.unwrap().0, NEWS);
+        w.news("web needs you: may I read secrets.txt?");
+        w.news("api is done");
+        assert_eq!(w.news.unwrap().0, NEEDS_YOU);
     }
 }

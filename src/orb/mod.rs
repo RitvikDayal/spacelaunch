@@ -758,7 +758,11 @@ impl Orb {
     }
 
     fn working(&self) -> bool {
-        self.orders.open > 0 || [&self.brain, &self.quick].into_iter().flatten().any(|b| b.busy)
+        self.orders.open > 0 || self.is_ai_busy()
+    }
+
+    fn is_ai_busy(&self) -> bool {
+        [&self.brain, &self.quick].into_iter().flatten().any(|b| b.busy)
     }
 
     /// Something runs, or will as soon as it can.
@@ -1114,13 +1118,17 @@ impl Orb {
     /// Show what came from the other sessions, and never over something else.
     fn hear_crew(&mut self) {
         while let Ok(c) = self.crew.1.try_recv() {
+            // An order is over once it is given, not when the work it began is done.
+            if matches!(c, Crew::Answer(..)) && !self.is_ai_busy() {
+                self.phone.only_began();
+            }
             match c {
-                // An answer is not for the phone: it can hold what a session wrote.
                 Crew::News(n) => {
                     self.phone.news(&n);
                     self.crew_news.push_back(n);
                 }
                 Crew::Then(n, next) => {
+                    self.phone.news(&n);
                     self.crew_news.push_back(n);
                     self.next.push_back(next);
                 }
@@ -1184,7 +1192,9 @@ impl Orb {
             _ => "Your request is done.",
         };
         let asks = self.questions.front().map(|q| q.since);
-        self.phone.see(asks, self.has_work(), end);
+        // What waits for an answer stands still.
+        let works = self.working() || !self.next.is_empty() && !self.is_asked();
+        self.phone.see(asks, works, end);
         let Some(text) = self.phone.due(platform::idle().unwrap_or_default()) else {
             return;
         };
@@ -1595,6 +1605,7 @@ impl Orb {
     /// End the work, but go on listening when hands-free.
     fn halt(&mut self) {
         self.orders.stop();
+        self.phone = phone::Watch::default();
         // Dropping it ends it, and with it the sharing.
         (self.brain, self.doing, self.untouched) = (None, None, None);
         self.given_up = None;
