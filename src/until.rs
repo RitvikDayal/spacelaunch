@@ -73,9 +73,32 @@ static SHOWS: LazyLock<Regex> = LazyLock::new(|| {
         r#"(?:(?:it|this|the page|the window) (?:says|shows)(?: that)?[\s,:]+|you see[\s,:]+["\u{201c}])(\S.*)$"#
     ))
 });
+/// "When this is done, mail it to Anna". A sign or "then" has to part the two:
+/// "when it's ready to ship" is not over after "ready".
+static THEN: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"^(?:when|once|as soon as|after)[,.:\u{2026}]*\s+(?:(?:this|that|it|(the (?:\S+ ){0,3}?\S+?))",
+        r"(?:'s|\u{2019}s| is| are| has| have)?(?: been)? (?:done|finished|finishes|ready|complete|completes|completed|through)",
+        r#"|(?:it|this|the page|the window) (?:says|shows)(?: that)?[\s,:]+(["\u{201c}][^"\u{201d}]+["\u{201d}]|\S.*?))"#,
+        r"(?:[,.:;\u{2026}]+(?: and)?(?: then)?| then),?\s+(\S.*)$"
+    ))
+});
+/// "Once it's finished, where do I find it?" asks now.
+static ASKS: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"^(?:(?:what|where|who|whose|which|why|how)\b",
+        r"|(?:do|does|did|should|can|could|will|would|is|are|may) (?:i|we|it|this|that|the|they|he|she|there)\b)"
+    ))
+});
+/// All there is to do then is to say so.
+static TELL: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:tell me|let me know|notify me|ping me|say so)$"));
 /// Its beginning, while the rest is still to be said.
-static BEGINS: LazyLock<Regex> =
-    LazyLock::new(|| re(r"^(?:tell me|let me know|notify me|ping me|say so) (?:when|once|as soon as)\b"));
+static BEGINS: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"^(?:(?:tell me|let me know|notify me|ping me|say so) (?:when|once|as soon as)\b",
+        r"|(?:when|once|as soon as|after) (?:this|that|it|the)\b)"
+    ))
+});
 static UP: LazyLock<Regex> = LazyLock::new(|| re(r"^up(?: (?:in|on|at|here|there)\b.*)?$"));
 /// Those are other AI sessions (crew.rs).
 static SESSION: LazyLock<Regex> = LazyLock::new(|| re(r"\bsessions?\b"));
@@ -102,6 +125,34 @@ pub fn heard(said: &str) -> Option<Wait> {
     Some(Wait::Done {
         named: c.get(1).is_some(),
     })
+}
+
+/// What to wait for, and what to do then besides saying so.
+pub fn heard_then(said: &str) -> Option<(Wait, Option<String>)> {
+    if let Some(wait) = heard(said) {
+        return Some((wait, None));
+    }
+    let said = plain(said);
+    let c = THEN.captures(&said)?;
+    let then = c[3].to_string();
+    if SESSION.is_match(&said[..c.get(3)?.start()]) || ASKS.is_match(&then) {
+        return None;
+    }
+    let wait = match c.get(2) {
+        Some(words) => {
+            let words = words.as_str();
+            // Cut in the middle of what was quoted.
+            if words.starts_with(['"', '\u{201c}']) && !words.ends_with(['"', '\u{201d}']) {
+                return None;
+            }
+            let words = words.trim_matches(['"', '\u{201c}', '\u{201d}', '\'', ' ']);
+            Wait::Shows(Some(words).filter(|w| !w.is_empty() && !UP.is_match(w))?.into())
+        }
+        None => Wait::Done {
+            named: c.get(1).is_some(),
+        },
+    };
+    Some((wait, (!TELL.is_match(&then)).then_some(then)))
 }
 
 /// Whether what is being said is, or may become, one of these.
@@ -268,14 +319,14 @@ pub fn begin() -> Result<u64, String> {
 }
 
 /// Find out what to wait for, and wait for it on a thread of its own. Says what
-/// it waits for; `news` comes later. `window` is the one the user was in.
+/// it waits for; `news` comes later, with whether it happened. `window` is the one the user was in.
 /// None: it seems to be about something else.
 pub fn start(
     id: u64,
     wait: Wait,
     window: isize,
     never: &[String],
-    news: impl FnOnce(String) + Send + 'static,
+    news: impl FnOnce(String, bool) + Send + 'static,
 ) -> Result<Option<String>, String> {
     let said = find(id, wait, window, never, news);
     if !waits(id) {
@@ -292,7 +343,7 @@ fn find(
     wait: Wait,
     window: isize,
     never: &[String],
-    news: impl FnOnce(String) + Send + 'static,
+    news: impl FnOnce(String, bool) + Send + 'static,
 ) -> Result<Option<String>, String> {
     let app =
         platform::app_of(window).ok_or("I cannot see which window you mean. Click it once and say that again.")?;
@@ -345,6 +396,10 @@ fn find(
             (Some(pick), said)
         }
     };
+    let said = match is_browser {
+        true => said + " Leave a part of that window in view: a page that is covered stands still for me.",
+        false => said,
+    };
     // Dropped in the meantime: `start` says so.
     let mut waiting = WAITING.lock().map_err(|e| e.to_string())?;
     match waiting.iter_mut().find(|(i, _)| *i == id) {
@@ -370,15 +425,17 @@ fn find(
             // shortcut: a page that changes its title in the moment it is done is not noticed
             _ => !is_browser || key(&w.title) == title,
         };
-        let word = watch(look, is_over, id, first.owner).map(|end| match end {
-            End::Over => done,
-            End::Closed => format!("The window of {app} was closed, so I stopped waiting."),
-            End::Unseen(why) => format!("I can no longer see {app}, so I stopped waiting: {why}"),
-            End::Late => format!("{app} was not done after 12 hours, so I stopped waiting."),
-        });
+        let end = watch(look, is_over, id, first.owner);
         leave(id);
-        if let Some(word) = word {
-            news(word);
+        match end {
+            Some(End::Over) => news(done, true),
+            Some(End::Closed) => news(format!("The window of {app} was closed, so I stopped waiting."), false),
+            Some(End::Unseen(why)) => news(format!("I can no longer see {app}, so I stopped waiting: {why}"), false),
+            Some(End::Late) => news(
+                format!("{app} was not done after 12 hours, so I stopped waiting."),
+                false,
+            ),
+            None => {}
         }
     });
     Ok(Some(said))
@@ -507,6 +564,53 @@ mod tests {
     }
 
     #[test]
+    fn hears_what_to_do_then() {
+        let done = |named, then: &str| Some((Wait::Done { named }, Some(then.to_string())));
+        for (said, named, then) in [
+            ("When this is done, mail it to Anna.", false, "mail it to Anna"),
+            ("once it's finished then close the tab", false, "close the tab"),
+            (
+                "When the export is done. Then open the folder.",
+                true,
+                "open the folder",
+            ),
+            ("after that is complete, and then, press Next", false, "press Next"),
+        ] {
+            assert_eq!(heard_then(said), done(named, then), "{said}");
+        }
+        assert_eq!(
+            heard_then("when it says \"Build succeeded\", run the tests"),
+            Some((Wait::Shows("Build succeeded".into()), Some("run the tests".into())))
+        );
+        assert_eq!(
+            heard_then("when it says \"Done, all good\", run the tests"),
+            Some((Wait::Shows("Done, all good".into()), Some("run the tests".into())))
+        );
+        assert!(heard_then("when this is done, can you mail it to Anna?").is_some());
+        assert_eq!(
+            heard_then("when this is done, tell me"),
+            Some((Wait::Done { named: false }, None))
+        );
+        assert_eq!(
+            heard_then("tell me when this is done"),
+            Some((Wait::Done { named: false }, None))
+        );
+        for said in [
+            "when it's ready to ship, tell Anna",
+            "once it's finished, where do I find the file?",
+            "when this is done, is it safe to close the window?",
+            "when it says \"Done, all good\" run the tests",
+            "when the web session is done, tell it to run the tests",
+            "when is this done?",
+            "when it shows up, open it",
+            "when this is done",
+        ] {
+            assert_eq!(heard_then(said), None, "{said}");
+        }
+        assert!(!cfg!(windows) || may_begin("When this is") && !may_begin("open the page when"));
+    }
+
+    #[test]
     fn finds_what_shows_that_it_works() {
         let button = |n| sign(Kind::Button, n);
         let bar = |p| sign(Kind::Bar(p), "");
@@ -566,9 +670,13 @@ mod tests {
         let window = std::env::var("WINDOW").unwrap().parse().unwrap();
         let (to, news) = std::sync::mpsc::channel();
         let begun = Instant::now();
-        let said = start(begin().unwrap(), Wait::Done { named: false }, window, &[], move |n| {
-            to.send(n).unwrap()
-        });
+        let said = start(
+            begin().unwrap(),
+            Wait::Done { named: false },
+            window,
+            &[],
+            move |n, _| to.send(n).unwrap(),
+        );
         println!("{said:?} after {:?}", begun.elapsed());
         said.unwrap();
         let word = news.recv_timeout(Duration::from_secs(60)).unwrap();

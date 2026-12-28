@@ -18,9 +18,10 @@ mod os {
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, HWND_TOP, IsIconic, IsWindow,
-        SPI_GETCLIENTAREAANIMATION, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SetForegroundWindow, SetWindowPos, ShowWindow, SystemParametersInfoW,
+        FindWindowW, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId,
+        HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindow, SPI_GETCLIENTAREAANIMATION, SW_SHOWNOACTIVATE,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow,
+        SystemParametersInfoW, WS_EX_TOPMOST,
     };
     use windows::core::{HSTRING, w};
 
@@ -123,7 +124,11 @@ mod os {
             if IsIconic(h).as_bool() {
                 let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
             }
-            IsWindow(Some(h)).as_bool() && SetWindowPos(h, Some(HWND_TOP), 0, 0, 0, 0, flags).is_ok()
+            let stays = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+            // "On top" alone is ignored while another app is in use; above all and back again is not.
+            IsWindow(Some(h)).as_bool()
+                && SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, flags).is_ok()
+                && (stays || SetWindowPos(h, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags).is_ok())
         }
     }
 

@@ -5,6 +5,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 ## Unreleased
 
 **New**
+- "When this is done, mail it to Anna": it waits for a window without an AI, and then does what you said (Windows).
 - Point while you speak: "move this one below that one". The AI hears what your pointer rested on, in order (Windows, in no-ask mode).
 
 **Fixed**
