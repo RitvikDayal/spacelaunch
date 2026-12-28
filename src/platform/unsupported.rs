@@ -53,6 +53,19 @@ pub fn under(_: [f32; 2]) -> Option<(String, String)> {
     None
 }
 
+/// shortcut: only Windows can tell from the browser's buttons that a page is loading.
+pub struct Bar;
+
+impl Bar {
+    pub fn is_changed(&self) -> bool {
+        false
+    }
+}
+
+pub fn bar(_: &str) -> Option<Bar> {
+    None
+}
+
 /// shortcut: Windows only so far; elsewhere the AI gets the window in front.
 pub fn choose(_: &str, part: Option<&str>) -> super::Chosen {
     super::Chosen {
