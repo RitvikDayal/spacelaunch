@@ -148,6 +148,8 @@ pub struct Session {
     others: String,
     /// The window in use, where an app has several.
     chosen: Option<isize>,
+    /// The process that the hand is for.
+    process: u32,
     /// The last `share` ended up in another window of the same app.
     moved: bool,
 }
@@ -452,7 +454,10 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
     let title = one.title.clone().or_else(|| platform::title(app)).unwrap_or_default();
     s.window = window.filter(|_| !one.is_missing).map(String::from);
     s.chosen = one.window;
-    s.moved = was.is_some() && was != s.chosen;
+    // A failed try before this one took the old window away, and that still has to be told.
+    if was.is_some() {
+        s.moved = was != s.chosen;
+    }
     platform::find(app)?;
     s.check_stop()?;
     link::tell(State::Thinking, &format!("Opening {app}"), None);
@@ -481,7 +486,8 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
     }
     let opened = platform::open(app)?;
     // An app can answer to several names; the settings may use another.
-    let names = platform::names(opened.target.pid);
+    s.process = opened.target.pid;
+    let names = platform::names(s.process);
     ruled_out(&s.never, &names)?;
     names.iter().try_for_each(|n| not_us(n))?;
     let mut h = Hand::new(app, opened, Box::new(link::ask), s.consent)?;
@@ -636,6 +642,8 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
                 s.hand = None;
             }
             let new = share(s, args)?;
+            // It asked for a window itself, and sees which one it got.
+            s.moved = false;
             let hand = s.hand.as_mut().ok_or(NOT_ATTACHED)?;
             if new {
                 hand.wait_ready();
@@ -661,7 +669,12 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
                     std::thread::sleep(Duration::from_millis(1500));
                     // The page can be in another window than the one in use.
                     if let Some(app) = front.filter(|a| is_browser(a)) {
-                        (s.chosen, s.window) = (platform::choose(&app, None).window, None);
+                        let one = platform::choose(&app, None);
+                        // The hand holds on to one process of the browser.
+                        if one.process.is_some_and(|p| p != s.process) {
+                            s.hand = None;
+                        }
+                        (s.chosen, s.window) = (one.window, None);
                     }
                     done += &format!(
                         " It is in the browser. Open apps now:\n{}",
@@ -709,6 +722,7 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
         }
         "detach" => {
             s.hand = None;
+            s.moved = false;
             Ok(vec![text("detached")])
         }
         "learn" => Ok(vec![text(learn(s, args)?)]),
