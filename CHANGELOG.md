@@ -5,7 +5,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 ## Unreleased
 
 **Faster**
-- Between the steps of one go it reads only the app's controls, and takes a picture when the window has moved, when it draws or drags, and for your AI at the end.
+- Steps that press, fill in or check something by its name read only the app's controls and no longer take a picture each. Your AI still gets a new one after each go.
 
 ## 0.11.1 (2026-12-28)
 

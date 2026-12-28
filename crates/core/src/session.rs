@@ -356,7 +356,8 @@ impl<T: Transport> Client<T> {
         self.capture(true)
     }
 
-    /// The same without a new picture, while the window is where the last one showed it.
+    /// The same, but it only takes a picture when the captured area is another than
+    /// last time. True: the controls are up to date.
     pub fn read_once(&mut self) -> Result<bool, String> {
         self.capture(false)
     }
