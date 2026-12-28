@@ -118,10 +118,10 @@ impl Converse {
         Some(Do::Pause)
     }
 
-    /// Words were heard while `answer` was read. False: they are its own.
-    pub fn is_user(&mut self, words: &str, answer: &str) -> bool {
+    /// Words came while `answer` was read, `heard` of it so far. False: they are its own.
+    pub fn is_user(&mut self, words: &str, answer: &str, heard: &str) -> bool {
         self.paused = None;
-        let is_echo = is_echo(words, answer);
+        let is_echo = !is_asking(answer, heard) && is_echo(words, answer);
         if is_echo {
             // So the microphone does hear it; measure again.
             (self.headset, self.spoiled) = (None, true);
@@ -140,11 +140,18 @@ fn words(s: &str) -> Vec<String> {
     s.split_whitespace().map(bare).filter(|w| !w.is_empty()).collect()
 }
 
-/// Most of it is in the answer, in the same order. One or two words prove
-/// nothing: "stop" can be in the answer too.
+/// It has come to the question at its end. Whoever answers that uses its words.
+fn is_asking(answer: &str, heard: &str) -> bool {
+    let answer = answer.trim_end();
+    let before = answer.trim_end_matches('?');
+    before.len() < answer.len() && heard.len() >= before.rfind(['.', '!', '?']).map_or(0, |i| i + 1)
+}
+
+/// Nearly all of it is in the answer, in the same order. A few words prove
+/// nothing: whoever replies to an answer takes them from it.
 fn is_echo(heard: &str, answer: &str) -> bool {
     let (heard, answer) = (words(heard), words(answer));
-    if heard.len() < 3 {
+    if heard.len() < 6 {
         return false;
     }
     // The longest row of words that both have in this order.
@@ -157,7 +164,7 @@ fn is_echo(heard: &str, answer: &str) -> bool {
             before = up;
         }
     }
-    row[answer.len()] * 10 >= heard.len() * 6
+    row[answer.len()] * 10 >= heard.len() * 8
 }
 
 /// For the AI, after the user spoke over its answer.
@@ -314,7 +321,7 @@ mod tests {
         let mut r = Run::with_headset();
         r.hear(0.5, 0.5);
         // As the speech model really heard it.
-        assert!(!r.0.is_user("table by reference and the best region was west.", ANSWER));
+        assert!(!r.0.is_user("table by reference and the best region was west.", ANSWER, ""));
         assert!(!r.hears(), "it does hear the speaker");
         for said in [
             "Stop.",
@@ -322,8 +329,29 @@ mod tests {
             "No, sort it by units.",
             "Wait, make it a pie chart instead.",
         ] {
-            assert!(Run::with_headset().0.is_user(said, ANSWER), "{said}");
+            assert!(Run::with_headset().0.is_user(said, ANSWER, ""), "{said}");
         }
+    }
+
+    #[test]
+    fn a_reply_in_its_own_words_is_the_user() {
+        let two = "I found the draft and the final report. Which one should I open?";
+        for (answer, said) in [
+            ("Should I sort it by revenue or by units?", "sort it by units"),
+            (two, "open the final report"),
+            ("Should I send it to Anna or to Bob?", "to Bob please"),
+            ("Shall I use Word or Excel for this list?", "use Excel for this list"),
+        ] {
+            assert!(Run::with_headset().0.is_user(said, answer, ""), "{said}");
+        }
+        // Six words of it: its own while it reads them, a reply once it asks.
+        let said = "the draft and the final report";
+        assert!(!Run::with_headset().0.is_user(said, two, ""));
+        assert!(
+            Run::with_headset()
+                .0
+                .is_user(said, two, "I found the draft and the final report.")
+        );
     }
 
     #[test]

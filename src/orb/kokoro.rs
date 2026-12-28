@@ -124,7 +124,10 @@ impl Reader {
     /// Returns at once; a new text replaces the one being read.
     pub fn say(&self, text: String, voice: i32, speed: f32) {
         let ticket = self.turn.last.fetch_add(1, Relaxed) + 1;
+        // The old text ends first, so that it adds nothing to the new one.
+        self.turn.now.store(0, Relaxed);
         self.hold(false);
+        self.turn.sounds.store(false, Relaxed);
         self.turn.played.store(0, Relaxed);
         if let Ok(mut ends) = self.turn.ends.lock() {
             ends.clear();

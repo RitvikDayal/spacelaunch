@@ -5,7 +5,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 ## Unreleased
 
 **New**
-- Hands-free with a headset: talk while an answer is read aloud. It falls silent at once, takes what you say as your next request, and tells the AI how much of its answer you heard. "Stop" just ends the reading. With speakers it still listens only after the answer. Only with a natural voice; it finds out by itself, during the first seconds of an answer, whether the microphone hears that voice.
+- Hands-free with a headset and a natural voice: talk while an answer is read aloud. It falls silent at once, takes what you say as your next request, and tells the AI how much of its answer you heard. "Stop" ends only the reading, not the work. With speakers it still listens only after the answer. Voices of the system cannot do this. It finds out by itself, during the first seconds of an answer, whether the microphone hears that voice.
 
 ## 0.11.1 (2026-12-28)
 

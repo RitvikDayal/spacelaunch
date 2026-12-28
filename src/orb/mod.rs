@@ -839,24 +839,36 @@ impl Orb {
         let Some((answer, ..)) = self.speaker.natural() else {
             return false;
         };
-        if !self.converse.is_user(said, answer) {
+        if !self.converse.is_user(said, answer, self.speaker.heard()) {
             self.speaker.hold(false);
             return true;
         }
         self.cut = converse::cut_note(self.speaker.heard());
         self.speaker.hush();
-        // A question on show is not answered by what was said over the answer.
-        let is_over = converse::only_quiet(said) || !self.questions.is_empty();
-        if is_over && !self.working() {
-            self.show(State::Idle, "");
+        if instant::overheard(said, false) == Some(Overheard::StopListening) {
+            return false;
         }
-        is_over
+        // A question on show is not answered by what was said over the answer.
+        if !self.questions.is_empty() {
+            return true;
+        }
+        if !converse::only_quiet(said) {
+            return false;
+        }
+        // It ends the reading, not the work, and the user has to know that.
+        match self.working() {
+            true => self.show(State::Thinking, STILL_WORKING),
+            false => self.show(State::Idle, ""),
+        }
+        true
     }
 
     /// Fall silent when the user speaks while an answer is read, and go on when it was nothing.
     fn give_way(&mut self) {
         let Some((_, output, sounds)) = self.speaker.natural().filter(|_| self.hands_free.is_some()) else {
             self.converse.begin();
+            // Hands-free may have been turned off while it was silent for the user.
+            self.speaker.hold(false);
             return self.voice.set_deaf(self.speaker.is_speaking());
         };
         match self.converse.step(Instant::now(), &output, sounds, self.voice.level()) {
