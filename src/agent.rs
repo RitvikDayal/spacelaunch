@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 use std::io::{BufRead, BufReader, Write};
+use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -308,7 +309,7 @@ fn use_it(session: &mut Session, images: bool, what: Use) -> Result<Vec<Value>, 
 pub fn run(
     messages: &mut Vec<Value>,
     images: bool,
-    chat: impl FnMut(&Value) -> Result<Reply, String>,
+    chat: impl FnMut(&mut Vec<Value>) -> Result<Reply, String>,
     mut tool: impl FnMut(Use) -> Result<Vec<Value>, String>,
 ) -> Result<String, String> {
     let mut acted = false;
@@ -330,11 +331,16 @@ pub fn run(
 /// What goes with a screenshot. It is a message of its own, which some models
 /// take for a new request, so it says what they are still doing.
 fn now(messages: &[Value], acted: bool) -> String {
-    let asked = requests(messages).pop().and_then(|i| messages[i]["content"].as_str());
-    let asked = asked.map(|a| said_in(a).map_or(a, |(_, said, _)| said));
+    let start = requests(messages).pop().unwrap_or(messages.len());
+    let texts = messages[start..].iter().filter(|m| m["role"] == "user");
+    let asked: Vec<_> = texts
+        .filter_map(|m| m["content"].as_str())
+        .map(|a| said_in(a).map_or(a, |(_, said, _)| said))
+        .map(|said| format!("{said:?}"))
+        .collect();
     format!(
-        "The app now. The request was: {:?}. {}",
-        asked.unwrap_or_default(),
+        "The app now. The request was: {}. {}",
+        asked.join(", then "),
         match acted {
             true =>
                 "If it is not done yet, send the next lines with `act`, other ones if the last failed. If it is done, say so.",
@@ -357,7 +363,7 @@ fn failure(result: &Result<Vec<Value>, String>) -> Option<String> {
 fn work(
     messages: &mut Vec<Value>,
     images: bool,
-    mut chat: impl FnMut(&Value) -> Result<Reply, String>,
+    mut chat: impl FnMut(&mut Vec<Value>) -> Result<Reply, String>,
     mut tool: impl FnMut(Use) -> Result<Vec<Value>, String>,
 ) -> Result<String, String> {
     let mut last = (Value::Null, 0);
@@ -365,7 +371,7 @@ fn work(
     let mut acted = false;
     let mut unsaved = 0;
     for _ in 0..MAX_STEPS {
-        let mut reply = chat(&json!(messages))?;
+        let mut reply = chat(messages)?;
         let mut results = Vec::new();
         let (mut only_learned, mut only_lessons) = (true, true);
         while let Some(name) = reply.call(results.len())? {
@@ -471,15 +477,42 @@ pub fn start(task: &str, images: bool, model: &Model, mut session: Session) -> R
     run(
         &mut messages,
         images.get(),
-        chat(model, &images, session.sessions)?,
+        asks(chat(model, &images, session.sessions)?),
         |what| use_it(&mut session, images.get(), what),
     )
 }
 
-/// Where each request starts; screenshots are user messages too, but not text.
+/// Where each request starts. Screenshots are user messages too, but not text, and
+/// what the user added meanwhile comes after a result, a screenshot or a request.
 fn requests(messages: &[Value]) -> Vec<usize> {
     let asked = |m: &Value| m["role"] == "user" && m["content"].is_string();
-    (0..messages.len()).filter(|i| asked(&messages[*i])).collect()
+    let is_new = |i: usize| {
+        i == 0
+            || ["system", "assistant"]
+                .map(Value::from)
+                .contains(&messages[i - 1]["role"])
+    };
+    (0..messages.len())
+        .filter(|i| asked(&messages[*i]) && is_new(*i))
+        .collect()
+}
+
+fn asks(mut chat: impl FnMut(&Value) -> Result<Reply, String>) -> impl FnMut(&mut Vec<Value>) -> Result<Reply, String> {
+    move |messages| chat(&json!(messages))
+}
+
+/// The user's words in a line of the orb's.
+fn said_on(line: &str) -> Result<String, String> {
+    let m: Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
+    Ok(m["message"]["content"].as_str().unwrap_or_default().into())
+}
+
+/// Give the model what the user said, and tell the orb so.
+fn take_in(messages: &mut Vec<Value>, output: &mut impl Write, said: &str) -> Result<(), String> {
+    messages.push(json!({ "role": "user", "content": said }));
+    writeln!(output, "{}", json!({ "type": "user", "isReplay": true }))
+        .and_then(|()| output.flush())
+        .map_err(|e| e.to_string())
 }
 
 /// Forget the last request and all that came of it.
@@ -517,7 +550,7 @@ fn front_app(message: &str) -> Option<&str> {
 /// `spacelaunch talk`: the AI behind the orb, for a model without a program of
 /// its own. Speaks the part of Claude Code's stream-json the orb uses.
 pub fn talk(
-    input: impl BufRead,
+    input: impl BufRead + Send + 'static,
     mut output: impl Write,
     images: bool,
     model: &Model,
@@ -529,17 +562,31 @@ pub fn talk(
     let mut chat = chat(model, &images, session.sessions)?;
     let mut messages = vec![json!({ "role": "system", "content": computer_use(instructions) })];
     let mut asked = false;
-    for line in input.lines() {
-        let line = line.map_err(|e| e.to_string())?;
-        let m: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-        messages.push(json!({ "role": "user", "content": m["message"]["content"] }));
-        let mut first = front_app(m["message"]["content"].as_str().unwrap_or_default());
-        let mut ask = |messages: &Value| match first.take() {
+    let (tx, said) = channel();
+    std::thread::spawn(move || {
+        for line in input.lines() {
+            let text = line.map_err(|e| e.to_string()).and_then(|l| said_on(&l));
+            if tx.send(text).is_err() {
+                return;
+            }
+        }
+    });
+    while let Ok(text) = said.recv() {
+        let text = text?;
+        take_in(&mut messages, &mut output, &text)?;
+        let mut first = front_app(&text);
+        let mut ask = |messages: &mut Vec<Value>| match first.take() {
             Some(app) => Ok(Reply::whole(
                 json!({ "tool_calls": [{ "id": "front", "function": { "name": "attach", "arguments": { "app": app } } }] }),
                 &Value::Null,
             )),
-            None => chat(messages),
+            None => {
+                // What the user added while it worked.
+                while let Ok(text) = said.try_recv() {
+                    take_in(messages, &mut output, &text?)?;
+                }
+                chat(&json!(messages))
+            }
         };
         session.go_on();
         let (mut acted, mut learned) = (false, false);
@@ -565,7 +612,7 @@ pub fn talk(
         // The user has the answer already, so this does not keep them waiting.
         if asked && acted && !learned && !failed {
             messages.push(json!({ "role": "user", "content": LEARN_IT }));
-            let _ = run(&mut messages, images.get(), &mut chat, |what| match what {
+            let _ = run(&mut messages, images.get(), asks(&mut chat), |what| match what {
                 Use::Tool("learn", args) => call(&mut session, images.get(), "learn", args),
                 _ => Err("only `learn` now".into()),
             });
@@ -748,6 +795,95 @@ mod tests {
             panic!("no server, yet an answer")
         };
         assert!(e.contains("Is the model's program running"), "{e}");
+    }
+
+    /// Hands over the second line once the model was asked, and says when it was read.
+    struct Speaker {
+        lines: Vec<String>,
+        asked: std::sync::mpsc::Receiver<()>,
+        heard: std::sync::mpsc::Sender<()>,
+    }
+
+    impl std::io::Read for Speaker {
+        fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+            if self.lines.len() == 1 {
+                self.asked.recv().unwrap();
+            }
+            let Some(line) = self.lines.pop() else {
+                self.heard.send(()).unwrap();
+                return Ok(0);
+            };
+            to[..line.len()].copy_from_slice(line.as_bytes());
+            Ok(line.len())
+        }
+    }
+
+    #[test]
+    fn what_the_user_adds_reaches_a_model_at_work() {
+        use std::io::Read;
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let model = Model {
+            url: format!("http://{}/v1", server.local_addr().unwrap()),
+            name: "m".into(),
+            key: None,
+            think: false,
+            thousandths: false,
+        };
+        let ((ask, asked), (hear, heard)) = (channel(), channel());
+        let serving = std::thread::spawn(move || {
+            let call = r#"{"choices":[{"message":{"content":null,"tool_calls":[{"id":"1","function":{"name":"nothing","arguments":"{}"}}]}}]}"#;
+            let done = r#"{"choices":[{"message":{"content":"both done"}}]}"#;
+            [call, done].map(|body| {
+                let (mut c, _) = server.accept().unwrap();
+                let (mut got, mut part) = (vec![], [0; 4096]);
+                while serde_json::from_slice::<Value>(got.split(|b| *b == b'\n').next_back().unwrap()).is_err() {
+                    let n = c.read(&mut part).unwrap();
+                    got.extend_from_slice(&part[..n]);
+                }
+                if body == call {
+                    ask.send(()).unwrap();
+                    heard.recv().unwrap();
+                }
+                let size = body.len();
+                let head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length:";
+                write!(c, "{head} {size}\r\n\r\n{body}").unwrap();
+                String::from_utf8(got).unwrap()
+            })
+        });
+        let line = |said: &str| format!("{}\n", json!({ "type": "user", "message": { "content": said } }));
+        let input = Speaker {
+            lines: vec![line("and make it blue"), line("draw a house")],
+            asked,
+            heard: hear,
+        };
+        let mut out = vec![];
+        talk(BufReader::new(input), &mut out, false, &model, "", Session::default()).unwrap();
+        let [first, second] = serving.join().unwrap();
+        assert!(!first.contains("blue") && second.contains("draw a house"));
+        let (work, added) = (second.find("\"tool\"").unwrap(), second.find("make it blue").unwrap());
+        assert!(work < added, "after the results, where every service takes it");
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(out.matches("isReplay").count(), 2, "{out}");
+        assert_eq!(out.matches("both done").count(), 1, "one answer for both: {out}");
+    }
+
+    #[test]
+    fn what_was_added_belongs_to_the_request_before() {
+        let user = |said: &str| json!({ "role": "user", "content": said });
+        let mut m = vec![
+            json!({ "role": "system" }),
+            user("one"),
+            json!({ "role": "assistant", "content": "ok" }),
+            user("draw a house"),
+            json!({ "role": "assistant", "tool_calls": [] }),
+            json!({ "role": "tool", "content": "drawn" }),
+            user("make it blue"),
+            user("and big"),
+        ];
+        assert_eq!(requests(&m), [1, 3]);
+        assert!(now(&m, true).contains(r#""draw a house", then "make it blue", then "and big""#));
+        drop_last(&mut m);
+        assert_eq!(m.len(), 3, "a failed one goes as a whole");
     }
 
     #[test]
@@ -963,7 +1099,7 @@ mod tests {
     fn after_esc_twice_nothing_more_is_done() {
         let act = |id: &str| json!({ "id": id, "function": { "name": "act", "arguments": { "app": "x", "lines": ["wait 1"] } } });
         let mut asked = 0;
-        let chat = |_: &Value| {
+        let chat = |_: &mut Vec<Value>| {
             asked += 1;
             says(json!({ "tool_calls": [act("1"), act("2")] }))
         };
@@ -995,7 +1131,7 @@ mod tests {
     #[test]
     fn the_same_step_does_not_run_three_times() {
         let mut turn = 0;
-        let chat = |_: &Value| {
+        let chat = |_: &mut Vec<Value>| {
             turn += 1;
             says(match turn {
                 1..=4 => {
@@ -1018,7 +1154,7 @@ mod tests {
     fn runs_tools_and_keeps_only_the_newest_screen() {
         let mut turn = 0;
         let mut sent = Vec::new();
-        let chat = |m: &Value| {
+        let chat = |m: &mut Vec<Value>| {
             sent.push(m.clone());
             turn += 1;
             says(match turn {
@@ -1053,9 +1189,9 @@ mod tests {
                 ("act".into(), json!({ "lines": ["wait 1"] }))
             ]
         );
-        let third = sent[2].to_string();
+        let third = json!(sent[2]).to_string();
         assert_eq!(third.matches("image_url\":{").count(), 1, "one screenshot");
         assert_eq!(third.matches(&"y".repeat(900)).count(), 1, "one full control list");
-        assert!(sent[3].to_string().contains("not JSON"));
+        assert!(json!(sent[3]).to_string().contains("not JSON"));
     }
 }
