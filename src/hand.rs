@@ -217,7 +217,7 @@ impl View {
         let same = |o: &AxElement| {
             (&o.title, o.x, o.y, o.w, o.h) == (&e.title, e.x, e.y, e.w, e.h)
                 // Only the one with the keyboard has its value read.
-                && (o.value == e.value || e.focused && e.role == "cell")
+                && (o.value == e.value || [o, e].iter().any(|c| c.focused && c.role == "cell"))
                 && o.enabled == e.enabled
         };
         named && rank(e).is_some() && self.elements.iter().any(|o| rank(o) > rank(e) && same(o))
