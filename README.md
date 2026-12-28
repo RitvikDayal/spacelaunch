@@ -285,3 +285,5 @@ Of the services in Settings only OpenAI was used with a real key. Behind the orb
 MIT, see `LICENSE` and `NOTICE`. Not affiliated with OpenAI, Anthropic or any AI named here.
 
 [![As seen on Open Source Alternatives](https://www.opensourcealternatives.to/badge-osa.svg)](https://www.opensourcealternatives.to)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-ritvikdayal-spacelaunch-bbdf96a3/badge.svg)](https://www.tensorblock.co/mcp/servers/github-ritvikdayal-spacelaunch-bbdf96a3)
+
