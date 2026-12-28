@@ -4,6 +4,9 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**Faster**
+- Between the steps of one go it reads only the app's controls, and takes a picture when the window has moved, when it draws or drags, and for your AI at the end.
+
 ## 0.11.1 (2026-12-28)
 
 Filling in a form takes less time.

@@ -1306,3 +1306,27 @@ fn a_step_goes_on_from_a_look_that_was_just_taken() {
     assert!(r.hand.is_there());
     assert_eq!(reads(&mut r), alone - 1);
 }
+
+#[test]
+fn steps_read_the_controls_without_a_new_picture() {
+    let mut r = rig(false);
+    let taken = |r: &Rig| *r.fake.grabs.borrow();
+    let before = taken(&r);
+    act(&mut r, &[r#"press "Bold""#, r#"press "Bold""#]).unwrap();
+    assert_eq!(taken(&r), before);
+    // The AI sees the app as it is.
+    r.hand.look().unwrap();
+    assert_eq!(taken(&r), before + 1);
+    // Places in the old picture mean nothing once the window is elsewhere.
+    r.window.set([300.0, 150.0, 800.0, 500.0]);
+    act(&mut r, &[r#"press "Bold""#]).unwrap();
+    assert_eq!(taken(&r), before + 2);
+}
+
+#[test]
+fn without_a_picture_an_app_that_ended_is_still_noticed() {
+    let mut r = rig(false);
+    r.fake.alive.borrow_mut().clear();
+    let out = act(&mut r, &[r#"press "Bold""#]).unwrap();
+    assert!(out.contains("FAILED") && r.fake.acted.borrow().is_empty(), "{out}");
+}

@@ -805,7 +805,7 @@ impl Hand {
     /// Whether the app can still be seen. The model keeps the screen it has:
     /// a new one here would give its #N to other controls.
     pub fn is_there(&mut self) -> bool {
-        let view = self.view().ok();
+        let view = self.read().ok();
         self.peeked = view.map(|v| (v, Instant::now()));
         self.peeked.is_some()
     }
@@ -837,9 +837,21 @@ impl Hand {
     }
 
     fn view(&mut self) -> Result<View, String> {
+        self.see(true)
+    }
+
+    /// The controls alone, as a picture takes a third of the time of a look.
+    fn read(&mut self) -> Result<View, String> {
+        self.see(false)
+    }
+
+    fn see(&mut self, picture: bool) -> Result<View, String> {
         self.peeked = None;
         self.check_stop()?;
-        let there = self.client.capture_once()?;
+        let there = match picture {
+            true => self.client.capture_once()?,
+            false => self.client.read_once()?,
+        };
         self.check_stop()?;
         if !there {
             let why = self.client.log.drain(..).next_back().unwrap_or_default();
@@ -866,7 +878,7 @@ impl Hand {
     fn now(&mut self) -> Result<View, String> {
         match &self.seen {
             Some(seen) if self.looked.is_some_and(|t| t.elapsed() < YOUNG) => Ok(seen.clone()),
-            _ => self.view(),
+            _ => self.read(),
         }
     }
 
@@ -1231,7 +1243,7 @@ impl Hand {
             let peeked = self.peeked.take().filter(|(_, at)| at.elapsed() < YOUNG);
             let (view, at) = match peeked {
                 Some(peeked) => peeked,
-                None => (self.view()?, Instant::now()),
+                None => (self.read()?, Instant::now()),
             };
             let found = view.named(&name, matches!(what, Do::Fill(_) | Do::Type(_)));
             let below = view.further_down(&name).map(|e| (e.x + e.w / 2, e.y + e.h / 2));
