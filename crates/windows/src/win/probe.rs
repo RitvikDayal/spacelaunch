@@ -13,7 +13,7 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GA_ROOT, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetWindow,
+    EnumChildWindows, EnumWindows, GA_ROOT, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetWindow,
     GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
     IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
@@ -210,6 +210,7 @@ fn raw_window(h: HWND) -> RawWindow {
 struct One {
     window: isize,
     pid: u32,
+    path: Option<String>,
     /// Those there were then, also of another process of that app.
     others: Vec<isize>,
 }
@@ -218,10 +219,14 @@ static ONE: Mutex<Option<One>> = Mutex::new(None);
 
 /// Leave the other windows of its app out of `windows` from now on. None: use all.
 pub fn use_only(window: Option<(isize, Vec<isize>)>) {
-    *ONE.lock().unwrap_or_else(PoisonError::into_inner) = window.map(|(window, others)| One {
-        window,
-        pid: pid_of(hwnd(window)),
-        others,
+    *ONE.lock().unwrap_or_else(PoisonError::into_inner) = window.map(|(window, others)| {
+        let pid = pid_of(hwnd(window));
+        One {
+            window,
+            pid,
+            path: image_path(pid),
+            others,
+        }
     });
 }
 
@@ -232,15 +237,28 @@ pub fn is_aside(h: HWND) -> bool {
 }
 
 fn is_beside(one: &One, h: HWND) -> bool {
-    // SAFETY: plain queries; null for a stale handle.
-    let [root, owner] = [GA_ROOT, GA_ROOTOWNER].map(|r| unsafe { GetAncestor(h, r) });
-    if [root, owner].iter().any(|r| r.0 as isize == one.window) {
-        return false;
+    // SAFETY: a plain query; null for a stale handle.
+    let mut top = unsafe { GetAncestor(h, GA_ROOT) };
+    // Owner by owner: GA_ROOTOWNER stops at a dialog without WS_POPUP, as WPF makes them.
+    for _ in 0..16 {
+        if top.0 as isize == one.window {
+            return false;
+        }
+        if one.others.contains(&(top.0 as isize)) {
+            return true;
+        }
+        // SAFETY: a plain question about a window handle; none is an error.
+        match unsafe { GetWindow(top, GW_OWNER) } {
+            Ok(owner) if !owner.is_invalid() => top = owner,
+            _ => break,
+        }
     }
-    // One that opened since then. What a browser opens for its window belongs to it;
-    // a classic menu does not say so.
-    let is_new = || pid_of(owner) == one.pid && class_name(owner) != "#32768";
-    [root, owner].iter().any(|r| one.others.contains(&(r.0 as isize))) || is_new()
+    // One that opened since then. Classic menus and lists do not say whose they are.
+    // shortcut: nor do the lists of web pages in older Chromium, as in some desktop
+    // apps; let those through when someone needs them.
+    let pid = pid_of(top);
+    let of_app = pid == one.pid || one.path.is_some() && image_path(pid) == one.path;
+    of_app && !matches!(class_name(top).as_str(), "#32768" | "ComboLBox")
 }
 
 /// Visible top-level windows with their app instance, topmost first.
@@ -280,19 +298,19 @@ impl ProcessProbe for WinProbe {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
+    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_CAPTION, WS_POPUP};
     use windows::core::{HSTRING, w};
 
     #[test]
     fn a_window_that_opens_later_is_left_out_unless_it_belongs_to_the_chosen_one() {
         // Never shown: only their handles count here.
         // SAFETY: plain calls; the windows are closed at the end by this same thread.
-        let open = |title: &str, owner: Option<HWND>| unsafe {
+        let open = |title: &str, style, owner: Option<HWND>| unsafe {
             CreateWindowExW(
                 Default::default(),
                 w!("STATIC"),
                 &HSTRING::from(title),
-                WS_POPUP,
+                style,
                 0,
                 0,
                 9,
@@ -304,17 +322,18 @@ mod tests {
             )
             .unwrap()
         };
-        let chosen = open("chosen", None);
+        let chosen = open("chosen", WS_POPUP, None);
         let one = One {
             window: chosen.0 as isize,
             pid: std::process::id(),
+            path: None,
             others: Vec::new(),
         };
         let later = [
-            open("a list", Some(chosen)),
-            open("", Some(chosen)),
-            open("other", None),
-            open("", None),
+            open("", WS_POPUP, Some(chosen)),
+            open("a dialog", WS_CAPTION, Some(chosen)),
+            open("other", WS_POPUP, None),
+            open("", WS_POPUP, None),
         ];
         assert_eq!(later.map(|h| is_beside(&one, h)), [false, false, true, true]);
         assert!(!is_beside(&one, chosen));
