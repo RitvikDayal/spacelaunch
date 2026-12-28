@@ -20,6 +20,27 @@ NOTES = {
 }
 
 
+ESC = threading.Event()
+
+
+def watch_esc(down=lambda: u.GetAsyncKeyState(0x1B) & 0x8000):
+    """Also hears Esc twice while SpaceLaunch is not running."""
+    last, before = -9.0, False
+    while not ESC.is_set():
+        now = bool(down())
+        if now and not before:
+            if time.monotonic() - last < 1:
+                ESC.set()
+            last = time.monotonic()
+        before = now
+        time.sleep(0.01)
+
+
+def go_on():
+    if ESC.is_set():
+        raise RuntimeError("the user pressed Esc twice")
+
+
 def title(window):
     b = ctypes.create_unicode_buffer(1000)
     u.GetWindowTextW(P(window), b, 1000)
@@ -49,13 +70,15 @@ def open_form(profile, name):
     subprocess.Popen([edge(), "--app=" + FORM + "#" + name[3:], "--user-data-dir=" + profile, "--no-first-run"])
     end = time.time() + 15
     while not windows(name + " "):
+        go_on()
         if time.time() > end:
-            sys.exit("Edge did not open the form.")
+            raise RuntimeError("Edge did not open the form.")
         time.sleep(0.1)
     window = windows(name + " ")[0]
     time.sleep(1.5)
     u.MoveWindow(P(window), 200, 60, 1100, 900, True)
     for _ in range(20):
+        go_on()
         # Windows lets a program bring a window to the front only after a key; F24 does nothing.
         u.keybd_event(0x87, 0, 0, 0)
         u.keybd_event(0x87, 0, 2, 0)
@@ -64,7 +87,7 @@ def open_form(profile, name):
         if u.GetForegroundWindow() == window:
             break
     else:
-        sys.exit("The form does not come to the front.")
+        raise RuntimeError("The form does not come to the front.")
     time.sleep(0.8)
     return window
 
@@ -123,8 +146,9 @@ class SpaceLaunch:
 
 def one_run(exe, config, profile, note):
     name = "SL " + uuid.uuid4().hex[:8]
-    window, app = open_form(profile, name), None
+    app = None
     try:
+        window = open_form(profile, name)
         app = SpaceLaunch(exe, config)
         app.call("attach", app="msedge")
         saved = []
@@ -139,6 +163,7 @@ def one_run(exe, config, profile, note):
         watcher = threading.Thread(target=watch, daemon=True)
         watcher.start()
         steps = ['fill "Name" "Asha Rao"', 'fill "City" "Pune"', 'press "Gift wrap"', f'fill "Note" "{note}"', 'press "Save draft"']
+        go_on()
         start = time.perf_counter()
         app.call("act", app="msedge", lines=steps)
         watcher.join(2)
@@ -150,7 +175,8 @@ def one_run(exe, config, profile, note):
     finally:
         if app:
             app.close()
-        close(window)
+        for window in windows(name):
+            close(window)
 
 
 def stopped(run):
@@ -182,6 +208,7 @@ def main():
         digest = hashlib.sha256(f.read()).hexdigest()
     cpu = winreg.QueryValueEx(winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"), "ProcessorNameString")[0]
     result = {"date": time.strftime("%Y-%m-%d"), "version": None, "sha256": digest, "windows": platform.version(), "cpu": cpu.strip(), "runs": {k: [] for k in NOTES}}
+    threading.Thread(target=watch_esc, daemon=True).start()
     for i in range(many):
         for kind, note in NOTES.items():
             version, run = one_run(exe, config, os.path.join(home, "edge"), note)
@@ -190,7 +217,7 @@ def main():
             print(i + 1, kind, run, flush=True)
             with open(out, "w", encoding="utf-8", newline="\n") as f:
                 json.dump(result, f, indent=1)
-            if stopped(run):
+            if stopped(run) or ESC.is_set():
                 sys.exit("Stopped, because Esc was pressed twice.")
     print(table(result))
 
@@ -209,13 +236,21 @@ def check():
 
     class Refused(SpaceLaunch):
         ask = lambda *_: {}["result"]
-        close = lambda self: (closed.append(1), SpaceLaunch.close(self))
+        close = lambda self: (closed.append(self.process), SpaceLaunch.close(self))
 
     try:
         Refused(sys.executable, "")
         raise AssertionError("a refused start passed")
     except KeyError:
         assert closed, "a refused start stays open"
+        closed[0].wait(5)
+    presses = iter([0, 1, 1, 0, 1])
+    watch_esc(lambda: next(presses))
+    real, globals()["open_form"] = open_form, lambda *_: go_on()
+    _, run = one_run("", "", "", "")
+    globals()["open_form"] = real
+    ESC.clear()
+    assert stopped(run), run
     runs = {"short": [{"ok": True, "ms": 900}, {"ok": False, "ms": 100}, {"ok": True, "ms": 1100}], "long": [{"ok": False, "ms": None}]}
     lines = table({"runs": runs}).splitlines()
     assert lines[2] == "| short | 2 of 3 | 1.00 s | 0.90 s | 1.10 s |", lines[2]
