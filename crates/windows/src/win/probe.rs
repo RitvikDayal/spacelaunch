@@ -217,6 +217,9 @@ pub fn set_aside(windows: Vec<isize>) {
 /// Whether this window, or the one it is in or belongs to, is set aside.
 pub fn is_aside(h: HWND) -> bool {
     let aside = ASIDE.lock().unwrap_or_else(PoisonError::into_inner);
+    if aside.is_empty() {
+        return false;
+    }
     // SAFETY: plain queries; null for a stale handle.
     let roots = [GA_ROOT, GA_ROOTOWNER].map(|r| unsafe { GetAncestor(h, r) }.0 as isize);
     roots.iter().any(|r| aside.contains(r))
@@ -230,8 +233,7 @@ pub fn all_windows() -> Vec<(isize, WindowInfo)> {
 /// Those that may be used: `all_windows` without the ones set aside.
 pub fn windows() -> Vec<(isize, WindowInfo)> {
     let mut all = all_windows();
-    let aside = ASIDE.lock().unwrap_or_else(PoisonError::into_inner);
-    all.retain(|(h, _)| !aside.contains(h));
+    all.retain(|(h, _)| !is_aside(hwnd(*h)));
     all
 }
 

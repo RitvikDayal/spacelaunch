@@ -45,9 +45,13 @@ fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("input: {what}: {e}")
 }
 
-/// The window is the bound instance's (same pid, same start time).
+/// The window is the bound instance's (same pid, same start time), and no
+/// other one of it was chosen.
 fn owned_by(h: HWND, target: TargetBinding) -> bool {
-    !h.0.is_null() && probe::pid_of(h) == target.pid && probe::start_time(target.pid) == Some(target.start_time)
+    !h.0.is_null()
+        && probe::pid_of(h) == target.pid
+        && probe::start_time(target.pid) == Some(target.start_time)
+        && !probe::is_aside(h)
 }
 
 /// The target's control that takes keys: the thread's focus window; when
@@ -117,7 +121,7 @@ fn window_at(x: f64, y: f64, target: TargetBinding) -> Result<(HWND, POINT), Str
     };
     // SAFETY: a plain query; the result is checked before use.
     let h = unsafe { WindowFromPoint(screen) };
-    if !owned_by(h, target) || probe::is_aside(h) {
+    if !owned_by(h, target) {
         return Err("off_target_window".into());
     }
     Ok((h, screen))
