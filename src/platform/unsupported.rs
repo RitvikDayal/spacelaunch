@@ -48,6 +48,11 @@ pub fn title(_: &str) -> Option<String> {
     None
 }
 
+/// shortcut: Windows only so far; elsewhere "this one" needs a name.
+pub fn under(_: [f32; 2]) -> Option<(String, String)> {
+    None
+}
+
 /// shortcut: only Windows can tell from the browser's buttons that a page is loading.
 pub struct Bar;
 
