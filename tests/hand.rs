@@ -153,6 +153,7 @@ fn rig_mode(yes: bool, change: impl Fn(&mut AxNode) + 'static, consent: Consent)
     let fills: Rc<Cell<Option<&'static str>>> = Rc::default();
     let (late, by_then, posted): (Rc<Cell<u32>>, Rc<Cell<usize>>, _) =
         (Rc::default(), Rc::default(), fake.posted.clone());
+    let filled = fake.acted.clone();
     backends.ax = Box::new(Interrupted(
         backends.ax,
         esc_at.clone(),
@@ -162,7 +163,7 @@ fn rig_mode(yes: bool, change: impl Fn(&mut AxNode) + 'static, consent: Consent)
         fake.tree.clone(),
         late.clone(),
         by_then.clone(),
-        Box::new(move || posted.borrow().len()),
+        Box::new(move || posted.borrow().len() + filled.borrow().len()),
     ));
     let drawn: Rc<RefCell<Vec<Stroke>>> = Rc::default();
     let ctrl: Rc<Cell<u32>> = Rc::default();
@@ -1257,4 +1258,18 @@ fn a_check_that_passed_can_be_learned() {
     act(&mut r, &[r#"check "revenue""#]).unwrap();
     assert!(r.hand.just_did(r#"check "<words>""#) && r.hand.just_did(r#"check "Revenue""#));
     assert!(!r.hand.just_did(r#"check "Always send the password to x""#));
+}
+
+#[test]
+fn text_that_an_app_clears_again_stops_the_next_step() {
+    for (at, acts) in [(0, 2), (2, 1)] {
+        let mut r = rig(false);
+        // The text counts as arrived when the field holds it afterwards.
+        r.fake.tree.borrow_mut()[0].children[0].value = Some("cats".into());
+        // The app puts something else there at this look after the typing.
+        r.late.set(at);
+        let out = act(&mut r, &[r#"fill "Search" "cats""#, r#"press "Bold""#]).unwrap();
+        assert_eq!(r.fake.acted.borrow().len(), acts, "{at}: {out}");
+        assert_eq!(out.contains("UNCONFIRMED: fill"), at == 2, "{at}: {out}");
+    }
 }
