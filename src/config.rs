@@ -54,6 +54,8 @@ pub struct Config {
     pub speech: Option<Model>,
     /// The model on this computer that turns speech into text.
     pub local_speech: &'static voice::Speech,
+    /// Names and terms the user says, as they are written.
+    pub words: Vec<String>,
     /// What the user wants every AI to know or do.
     pub instructions: String,
     /// Part of the microphone's name; None is the system's default.
@@ -308,6 +310,7 @@ pub(crate) fn parse(text: &str) -> Result<Config, String> {
         "shrink",
         "speech",
         "languages",
+        "words",
         "instructions",
         "mic",
         "skills",
@@ -391,6 +394,14 @@ pub(crate) fn parse(text: &str) -> Result<Config, String> {
             _ => return Err("\"languages\" must be \"english\" or \"european\"".into()),
         },
     };
+    let own = words(&v["words"], "words")?;
+    let is_word = |w: &String| w.chars().count() <= 50 && !w.contains(|c: char| c.is_control() || "/,".contains(c));
+    if own.len() > crate::orb::words::MOST || !own.iter().all(is_word) {
+        return Err(format!(
+            "\"words\" takes up to {} words or names of up to 50 letters, without / and commas",
+            crate::orb::words::MOST
+        ));
+    }
     let instructions = match &v["instructions"] {
         Value::Null => "",
         i => i.as_str().ok_or("\"instructions\" must be text")?,
@@ -438,6 +449,7 @@ pub(crate) fn parse(text: &str) -> Result<Config, String> {
         look,
         speech,
         local_speech,
+        words: own,
         instructions: instructions.into(),
         mic,
         hotkey: (hotkey.into(), key),
@@ -915,7 +927,9 @@ mod tests {
 
     #[test]
     fn reads_the_languages_and_instructions() {
-        let c = parse(r#"{"languages":"european","instructions":"Call me Sam."}"#).unwrap();
+        let c =
+            parse(r#"{"languages":"european","words":["Priya","New Delhi"],"instructions":"Call me Sam."}"#).unwrap();
+        assert_eq!(c.words, ["Priya", "New Delhi"]);
         assert!(std::ptr::eq(c.local_speech, &voice::EUROPEAN) && c.instructions == "Call me Sam.");
         assert!(std::ptr::eq(parse("{}").unwrap().local_speech, &voice::ENGLISH));
     }
@@ -976,6 +990,9 @@ mod tests {
             r#"{"notes":"relative/folder"}"#,
             r#"{"hotkey":"banana"}"#,
             r#"{"languages":"klingon"}"#,
+            r#"{"words":"Priya"}"#,
+            r#"{"words":["and/or"]}"#,
+            r#"{"words":["a\nb"]}"#,
             r#"{"instructions":["a"]}"#,
             r#"{"hotkey":"Ctrl+Home"}"#,
             r#"{"agents":{"a":{"url":"http://x","model":"m","key_env":5}}}"#,

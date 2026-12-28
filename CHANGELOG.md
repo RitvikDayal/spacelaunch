@@ -4,6 +4,9 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**New**
+- Your words: list the names and terms you use in the settings under Voice, and it writes them right far more often when you say them. In our test with 24 names in 144 sentences from computer voices, 119 were right instead of 47. Everyday sentences stayed as they were.
+
 ## 0.11.2 (2026-12-28)
 
 Your AI sees your apps as they are now, and forms take less time again.

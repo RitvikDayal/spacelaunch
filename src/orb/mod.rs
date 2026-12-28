@@ -13,6 +13,7 @@ pub mod kokoro;
 pub mod paint;
 pub mod speaker;
 pub mod voice;
+pub mod words;
 
 use std::collections::VecDeque;
 use std::process::Command;
