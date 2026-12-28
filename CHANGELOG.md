@@ -6,6 +6,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 **New**
 - Your words: list the names and terms you use in the settings under Voice, and it writes them right far more often when you say them. In our test with 24 names in 144 sentences from computer voices, 119 were right instead of 47. Everyday sentences stayed as they were.
+- ChatGPT, DeepSeek, local models and the others that you use with a key or an address now take in what you add while they work, before their next step. Until now that worked with Claude only, and they finished the old request first.
 
 ## 0.11.2 (2026-12-28)
 

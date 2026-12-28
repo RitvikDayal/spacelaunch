@@ -1195,6 +1195,8 @@ impl Orb {
         let wake = move || ctx.request_repaint();
         let mut brain = Brain::start(name, self.brains, program, self.answers.0.clone(), wake)?;
         brain.steers = steers;
+        // Each part is a turn, which small models do too much in and services charge for.
+        brain.hears_parts = steers && matches!(agent, Agent::App { .. });
         if self
             .left
             .as_ref()
@@ -1401,7 +1403,7 @@ impl Orb {
         {
             return false;
         }
-        if !self.brain.as_ref().is_some_and(|b| b.steers && !b.is_away()) {
+        if !self.brain.as_ref().is_some_and(|b| b.hears_parts && !b.is_away()) {
             return false;
         }
         self.early.live = self.hand_over(request, brain::STILL_SPEAKING).is_ok();

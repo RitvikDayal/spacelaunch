@@ -696,7 +696,7 @@ pub fn assistant(name: &str, agent: &Agent, instructions: &str) -> Result<Option
         Ok(c)
     };
     let (mut c, steers) = match agent {
-        Agent::Model { .. } => (through_us()?, false),
+        Agent::Model { .. } => (through_us()?, true),
         Agent::App { acp, .. } if acp.first().is_some_and(|p| find_program(p).is_some()) => (through_us()?, false),
         Agent::App { run, .. } => {
             let (program, args) = run.split_first().ok_or("no command")?;
