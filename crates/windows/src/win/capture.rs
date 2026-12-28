@@ -56,6 +56,9 @@ const FIRST_FRAME_WAIT: Duration = Duration::from_secs(2);
 const FRAMES: i32 = 2;
 /// The newest one comes within this time once there is room again.
 const FRESH: Duration = Duration::from_millis(100);
+/// The first one after a new size comes within this time. While the user drags an
+/// edge, each has another size.
+const RESIZED: Duration = Duration::from_millis(500);
 /// More than a first picture may take.
 const PATIENCE: Duration = Duration::from_secs(4);
 /// After no answer, windows draw themselves for this long.
@@ -246,7 +249,7 @@ impl Stream {
                         // This one is cut to the old size. With only new buffers, the next
                         // would come when the app draws again; a new capture has one at once.
                         *self = Stream::sized(d3d, self.item.clone(), content)?;
-                        (is_old, patience) = (true, FIRST_FRAME_WAIT);
+                        (is_old, patience) = (true, RESIZED);
                     }
                     self.last = Some(img?);
                 }
@@ -293,6 +296,16 @@ impl Kept {
         // Pictures of one device cannot be read with another.
         self.streams.clear();
         Ok(self.d3d.insert(D3d::new()?).clone())
+    }
+
+    /// After an error the next look starts with a new one.
+    fn latest(&mut self, key: (u64, isize), d3d: &D3d) -> Result<Bgra, String> {
+        let stream = self.streams.get_mut(&key).ok_or("capture: no stream")?;
+        let image = stream.latest(d3d).cloned();
+        if image.is_err() {
+            self.streams.remove(&key);
+        }
+        image
     }
 }
 
@@ -403,8 +416,7 @@ fn window_stream(kept: &mut Kept, owner: u64, hwnd: isize) -> Result<Picture, St
         };
         free.insert(Stream::open(&d3d, item)?);
     }
-    let image = kept.streams.get_mut(&key).unwrap().latest(&d3d)?;
-    Ok(Picture::Taken(image.clone()))
+    kept.latest(key, &d3d).map(Picture::Taken)
 }
 
 fn monitor_stream(kept: &mut Kept, owner: u64, key: isize, monitor: isize) -> Result<Bgra, String> {
@@ -416,7 +428,7 @@ fn monitor_stream(kept: &mut Kept, owner: u64, key: isize, monitor: isize) -> Re
             unsafe { interop()?.CreateForMonitor(HMONITOR(monitor as *mut _)) }.map_err(err("monitor item"))?;
         free.insert(Stream::open(&d3d, item)?);
     }
-    kept.streams.get_mut(&key).unwrap().latest(&d3d).cloned()
+    kept.latest(key, &d3d)
 }
 
 fn interop() -> Result<IGraphicsCaptureItemInterop, String> {
