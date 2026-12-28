@@ -2054,13 +2054,22 @@ pub fn is_browser(app: &str) -> bool {
     BROWSERS.contains(&app.to_lowercase().trim_end_matches(".exe"))
 }
 
+/// Chrome's list of suggestions under the address is a document too, a smaller one.
+fn page(elements: &[AxElement]) -> Option<&AxElement> {
+    elements.iter().filter(|e| e.role == "document").max_by_key(size)
+}
+
+fn size(e: &&AxElement) -> i64 {
+    e.w * e.h
+}
+
 fn page_name(elements: &[AxElement]) -> Option<&str> {
-    elements.iter().find(|e| e.role == "document")?.title.as_deref()
+    page(elements)?.title.as_deref()
 }
 
 /// The names of what is in the page.
 fn inside(elements: &[AxElement]) -> Vec<Option<&str>> {
-    let Some(page) = elements.iter().find(|e| e.role == "document") else {
+    let Some(page) = page(elements) else {
         return Vec::new();
     };
     let own = elements.iter().filter(|e| is_inside(e, page));
@@ -2068,7 +2077,7 @@ fn inside(elements: &[AxElement]) -> Vec<Option<&str>> {
 }
 
 fn above(elements: &[AxElement]) -> impl Iterator<Item = &AxElement> {
-    let page = elements.iter().find(|e| e.role == "document").map_or(0, |p| p.y);
+    let page = page(elements).map_or(0, |p| p.y);
     elements.iter().filter(move |e| e.y + e.h <= page)
 }
 
@@ -2097,7 +2106,7 @@ fn is_inside(e: &AxElement, page: &AxElement) -> bool {
 /// Whether a page is not there yet, or has nothing in it. A document with a value is a text editor.
 fn page_missing(app: &str, elements: &[AxElement]) -> bool {
     let is_page = |e: &&AxElement| e.role == "document" && e.value.is_none();
-    let Some(page) = elements.iter().find(is_page) else {
+    let Some(page) = elements.iter().filter(is_page).max_by_key(size) else {
         let editor = elements.iter().any(|e| e.role == "document");
         return !editor && is_browser(app);
     };
@@ -2386,6 +2395,10 @@ mod tests {
         };
         assert!(with(0, el("button", "Stop", None, 0)));
         assert_eq!(address(&old), [Some("a.com")]);
+        let mut list = el("document", "Suggestions", None, 40);
+        list.h = 60;
+        let shown: Vec<_> = std::iter::once(list).chain(old.to_vec()).collect();
+        assert_eq!(page_name(&shown), Some("Shop"));
         assert!(
             !with(3, el("link", "Cart (1)", None, 100)),
             "the page itself says nothing"
