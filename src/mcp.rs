@@ -306,6 +306,9 @@ fn pick_app(apps: Vec<(String, String)>, wanted: &str) -> Result<(String, String
         .collect();
     match &near[..] {
         [one] => Ok(one.clone()),
+        [] if wanted.contains("://") => Err(
+            "`open` takes a name, not an address; for that press ctrl+l in the browser, type it, press Enter".into(),
+        ),
         [] => Err("no installed app has that name".into()),
         many => {
             let names: Vec<_> = many.iter().take(10).map(|(n, _)| n.as_str()).collect();

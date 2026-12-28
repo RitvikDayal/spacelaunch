@@ -196,10 +196,14 @@ pub fn choose(app: &str, part: Option<&str>) -> Result<Vec<String>, String> {
     Ok(own.into_iter().map(|(_, title, _)| title).collect())
 }
 
-/// Executable names only: window titles can hold private text.
+/// Executable names only: window titles can hold private text. Without a
+/// title it is a helper that draws nothing for the user.
 pub fn apps() -> Result<Vec<String>, String> {
     let mut out: Vec<String> = Vec::new();
-    for (_, w) in probe::all_windows().iter().filter(|(_, w)| w.on_screen) {
+    for (_, w) in probe::all_windows()
+        .iter()
+        .filter(|(h, w)| w.on_screen && has_title(*h))
+    {
         let Some(path) = probe::image_path(w.owner.pid) else {
             continue;
         };
