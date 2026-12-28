@@ -840,7 +840,7 @@ impl Orb {
             return false;
         };
         if !self.converse.is_user(said, answer, self.speaker.heard()) {
-            self.speaker.hold(false);
+            self.speaker.dim(false);
             return true;
         }
         self.cut = converse::cut_note(self.speaker.heard());
@@ -863,17 +863,17 @@ impl Orb {
         true
     }
 
-    /// Fall silent when the user speaks while an answer is read, and go on when it was nothing.
+    /// Read on quietly when the user seems to speak, and as before when it was nothing.
     fn give_way(&mut self) {
         let Some((_, output, sounds)) = self.speaker.natural().filter(|_| self.hands_free.is_some()) else {
             self.converse.begin();
-            // Hands-free may have been turned off while it was silent for the user.
-            self.speaker.hold(false);
+            // Hands-free may have been turned off while it was quiet for the user.
+            self.speaker.dim(false);
             return self.voice.set_deaf(self.speaker.is_speaking());
         };
         match self.converse.step(Instant::now(), &output, sounds, self.voice.level()) {
-            Some(converse::Do::Pause) => self.speaker.hold(true),
-            Some(converse::Do::GoOn) => self.speaker.hold(false),
+            Some(converse::Do::Dim) => self.speaker.dim(true),
+            Some(converse::Do::GoOn) => self.speaker.dim(false),
             None => {}
         }
         self.voice.set_deaf(!self.converse.hears(&output));

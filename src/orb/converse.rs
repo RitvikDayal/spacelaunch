@@ -1,12 +1,18 @@
-//! Talking over the orb while it reads an answer aloud. It falls silent first,
+//! Talking over the orb while it reads an answer aloud. It gets quiet first,
 //! and is understood second.
 
 use std::time::{Duration, Instant};
 
 /// Louder than this is somebody speaking; the scale is that of `Voice::level`.
-const SPEECH: f32 = 0.09;
+const SPEECH: f32 = 0.04;
+/// At the start of an answer. A microphone that filters out the speakers needs a
+/// moment for it, and some of the orb's voice gets through until then.
+const SPEECH_AT_FIRST: f32 = 0.12;
+const AT_FIRST: Duration = Duration::from_secs(3);
 /// This long without a break, or it was a click.
 const LONG_ENOUGH: Duration = Duration::from_millis(90);
+/// A word has gaps this long in it.
+const GAP: Duration = Duration::from_millis(60);
 /// So much of the orb's voice has to stay out of the microphone to call it a headset.
 const MEASURE: Duration = Duration::from_secs(3);
 /// Recognised words come within this time after the last sound.
@@ -16,7 +22,7 @@ const MOST_PAUSES: u8 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Do {
-    Pause,
+    Dim,
     GoOn,
 }
 
@@ -49,7 +55,10 @@ pub struct Converse {
     silent_for: Duration,
     /// Something was in the microphone during this answer, so it measures nothing.
     spoiled: bool,
-    loud_since: Option<Instant>,
+    /// For how long this answer has sounded.
+    sounded: Duration,
+    /// When a sound began, and when it was last loud.
+    loud: Option<(Instant, Instant)>,
     /// The last sound since it fell silent for the user.
     paused: Option<Instant>,
     pauses: u8,
@@ -61,15 +70,26 @@ impl Converse {
     pub fn begin(&mut self) {
         // Without a volume, it may have been turned up in between.
         let headset = self.headset.take().filter(|h| h.volume.is_some());
+        // Short answers add up.
+        let goes_on = !self.spoiled && self.measured.volume.is_some();
+        let (measured, silent_for) = if goes_on {
+            (std::mem::take(&mut self.measured), self.silent_for)
+        } else {
+            Default::default()
+        };
         *self = Converse {
             headset,
+            measured,
+            silent_for,
             ..Default::default()
         };
     }
 
     /// Whether the microphone may stay open while an answer is read to `output`.
     pub fn hears(&self, output: &Place) -> bool {
-        self.is_headset(output) && (self.paused.is_some() || self.pauses < MOST_PAUSES)
+        self.is_headset(output)
+            && (self.sounded >= AT_FIRST || self.paused.is_some())
+            && (self.paused.is_some() || self.pauses < MOST_PAUSES)
     }
 
     fn is_headset(&self, output: &Place) -> bool {
@@ -79,7 +99,12 @@ impl Converse {
     /// Once a picture while an answer is read. `sounds`: it can be heard right now.
     pub fn step(&mut self, now: Instant, output: &Place, sounds: bool, level: f32) -> Option<Do> {
         let passed = self.last.replace(now).map_or(Duration::ZERO, |l| now - l);
-        let loud = level > SPEECH;
+        if sounds {
+            // A picture that came late proves nothing about the time before it.
+            self.sounded += passed.min(Duration::from_millis(100));
+        }
+        let at_first = self.sounded < AT_FIRST;
+        let loud = level > if at_first { SPEECH_AT_FIRST } else { SPEECH };
         if let Some(last) = &mut self.paused {
             if loud {
                 *last = now;
@@ -87,7 +112,7 @@ impl Converse {
             if now - *last < NO_WORDS {
                 return None;
             }
-            (self.paused, self.loud_since) = (None, None);
+            (self.paused, self.loud) = (None, None);
             return Some(Do::GoOn);
         }
         if !self.is_headset(output) {
@@ -96,9 +121,8 @@ impl Converse {
             }
             self.measured = output.clone();
             // Half as loud is enough to doubt it.
-            self.spoiled |= level > SPEECH / 2.0;
-            if sounds && !self.spoiled {
-                // A picture that came late proves nothing about the time before it.
+            self.spoiled |= !at_first && level > SPEECH / 2.0;
+            if sounds && !at_first && !self.spoiled {
                 self.silent_for += passed.min(Duration::from_millis(100));
                 if self.silent_for >= MEASURE {
                     self.headset = Some(output.clone());
@@ -106,16 +130,20 @@ impl Converse {
             }
             return None;
         }
-        if !loud || !self.hears(output) {
-            self.loud_since = None;
+        if self.pauses >= MOST_PAUSES {
             return None;
         }
-        if now - *self.loud_since.get_or_insert(now) < LONG_ENOUGH {
+        self.loud = match self.loud {
+            Some((since, _)) if loud => Some((since, now)),
+            None if loud => Some((now, now)),
+            still => still.filter(|(_, last)| now - *last <= GAP),
+        };
+        if self.loud.is_none_or(|(since, last)| last - since < LONG_ENOUGH) {
             return None;
         }
         self.paused = Some(now);
         self.pauses += 1;
-        Some(Do::Pause)
+        Some(Do::Dim)
     }
 
     /// Words came while `answer` was read, `heard` of it so far. False: they are its own.
@@ -224,8 +252,9 @@ mod tests {
         }
         fn with_headset() -> Run {
             let mut r = Run::new();
-            assert_eq!(r.hear(4.0, 0.01), []);
+            assert_eq!(r.hear(7.0, 0.01), []);
             r.0.begin();
+            assert_eq!(r.hear(3.1, 0.01), []);
             r
         }
     }
@@ -234,9 +263,11 @@ mod tests {
     fn listens_only_after_a_silent_answer() {
         let mut r = Run::new();
         assert!(!r.hears());
-        assert_eq!(r.hear(2.0, 0.01), []);
+        assert_eq!(r.hear(5.0, 0.01), []);
         assert!(!r.hears(), "too short to know");
-        r.hear(2.0, 0.01);
+        // The next answer counts on.
+        r.0.begin();
+        r.hear(4.5, 0.01);
         assert!(r.hears());
         assert!(
             !r.0.hears(&at("Speakers", Some(0.5))),
@@ -248,7 +279,7 @@ mod tests {
     fn a_higher_volume_is_measured_again() {
         let mut r = Run::new();
         r.2 = at("Speakers", Some(0.02));
-        r.hear(4.0, 0.01);
+        r.hear(7.0, 0.01);
         assert!(r.hears(), "nobody hears these");
         r.2.volume = Some(0.01);
         assert!(r.hears());
@@ -259,7 +290,7 @@ mod tests {
 
         // Turned up halfway: the time before that proves nothing.
         let mut r = Run::new();
-        r.hear(2.0, 0.01);
+        r.hear(5.0, 0.01);
         r.2.volume = Some(0.9);
         r.hear(2.0, 0.01);
         assert!(!r.hears());
@@ -271,25 +302,40 @@ mod tests {
     fn without_a_volume_every_answer_is_measured() {
         let mut r = Run::new();
         r.2.volume = None;
-        r.hear(4.0, 0.01);
+        r.hear(7.0, 0.01);
         assert!(r.hears());
         r.0.begin();
         assert!(!r.hears());
-        r.hear(4.0, 0.01);
+        r.hear(7.0, 0.01);
         assert!(r.hears());
     }
 
     #[test]
     fn stays_deaf_when_its_voice_is_in_the_microphone() {
         let mut r = Run::new();
-        r.hear(1.0, 0.06);
+        r.hear(4.0, 0.06);
         assert_eq!(r.hear(10.0, 0.01), []);
         assert!(!r.hears());
         // Loud speakers never pause it.
         assert_eq!(r.hear(3.0, 0.8), []);
         // The next answer counts anew.
         r.0.begin();
-        r.hear(4.0, 0.01);
+        r.hear(7.0, 0.01);
+        assert!(r.hears());
+    }
+
+    #[test]
+    fn its_first_words_are_not_the_user() {
+        // As measured on a laptop: some of its voice gets through at the start.
+        let mut r = Run::with_headset();
+        r.0.begin();
+        assert_eq!(r.hear(2.9, 0.064), []);
+        assert!(!r.hears());
+        assert_eq!(r.hear(0.5, 0.02), []);
+        assert!(r.hears());
+        // The user is much louder than that.
+        r.0.begin();
+        assert_eq!(r.hear(0.5, 0.3), [Do::Dim]);
         assert!(r.hears());
     }
 
@@ -298,7 +344,7 @@ mod tests {
         let mut r = Run::with_headset();
         assert_eq!(r.hear(0.07, 0.5), []);
         assert_eq!(r.hear(0.5, 0.01), []);
-        assert_eq!(r.hear(0.2, 0.5), [Do::Pause]);
+        assert_eq!(r.hear(0.2, 0.045), [Do::Dim], "a calm voice");
         assert!(r.0.paused.is_some());
     }
 
@@ -306,14 +352,15 @@ mod tests {
     fn goes_on_after_nothing_and_then_gives_up() {
         let mut r = Run::with_headset();
         for _ in 0..2 {
-            assert_eq!(r.hear(0.5, 0.5), [Do::Pause]);
+            assert_eq!(r.hear(0.5, 0.5), [Do::Dim]);
             assert_eq!(r.hear(3.0, 0.01), [], "words may still come");
             assert_eq!(r.hear(1.0, 0.01), [Do::GoOn]);
         }
         assert!(!r.hears());
         assert_eq!(r.hear(5.0, 0.5), [], "a television");
         r.0.begin();
-        assert_eq!(r.hear(0.5, 0.5), [Do::Pause]);
+        r.hear(3.1, 0.01);
+        assert_eq!(r.hear(0.5, 0.5), [Do::Dim]);
     }
 
     #[test]

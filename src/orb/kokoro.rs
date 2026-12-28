@@ -92,8 +92,8 @@ struct Order {
 struct Turn {
     last: AtomicU64,
     now: AtomicU64,
-    /// Silent for now, and it goes on from there.
-    held: AtomicBool,
+    /// Quiet, because the user seems to speak.
+    dim: AtomicBool,
     /// It can be heard right now.
     sounds: AtomicBool,
     /// The name of the sound output.
@@ -126,7 +126,7 @@ impl Reader {
         let ticket = self.turn.last.fetch_add(1, Relaxed) + 1;
         // The old text ends first, so that it adds nothing to the new one.
         self.turn.now.store(0, Relaxed);
-        self.hold(false);
+        self.dim(false);
         self.turn.sounds.store(false, Relaxed);
         self.turn.played.store(0, Relaxed);
         if let Ok(mut ends) = self.turn.ends.lock() {
@@ -149,9 +149,9 @@ impl Reader {
         self.turn.now.store(0, Relaxed);
     }
 
-    /// Be silent, or go on from there.
-    pub fn hold(&self, on: bool) {
-        self.turn.held.store(on, Relaxed);
+    /// Read on quietly, or as loud as before.
+    pub fn dim(&self, on: bool) {
+        self.turn.dim.store(on, Relaxed);
     }
 
     /// How far the text was read, up to the end of a sentence.
@@ -249,7 +249,7 @@ fn read(o: &Order, turn: &Arc<Turn>, model: &mut Option<Model>) -> Result<(), St
         }
     }
     match out {
-        Some(out) => out.finish(is_on, &turn.held),
+        Some(out) => out.finish(is_on),
         None => Ok(()),
     }
 }
@@ -263,6 +263,9 @@ fn ends(text: &str, parts: impl Fn(&str) -> usize) -> Vec<(usize, usize)> {
     let real = stops.filter(|&i| text[i..].is_empty() || text[i..].starts_with(char::is_whitespace));
     real.map(|i| (parts(&text[..i]), i)).collect()
 }
+
+/// How loud it reads on while the user seems to speak.
+const DIM: f32 = 0.15;
 
 struct Output {
     /// Plays for as long as it is kept.
@@ -308,7 +311,7 @@ impl Output {
     }
 
     /// Wait until all of it was played.
-    fn finish(self, is_on: impl Fn() -> bool, held: &AtomicBool) -> Result<(), String> {
+    fn finish(self, is_on: impl Fn() -> bool) -> Result<(), String> {
         let (mut left, mut stuck) = (usize::MAX, 0);
         while is_on() {
             std::thread::sleep(Duration::from_millis(50));
@@ -319,11 +322,7 @@ impl Output {
                 break;
             }
             // Headphones that were pulled out take nothing more.
-            stuck = if now == left && !held.load(Relaxed) {
-                stuck + 1
-            } else {
-                0
-            };
+            stuck = if now == left { stuck + 1 } else { 0 };
             if stuck > 40 {
                 return Err("The sound output stopped.".into());
             }
@@ -342,16 +341,20 @@ fn play<T: SizedSample + FromSample<f32>>(
     turn: Arc<Turn>,
 ) -> Result<cpal::Stream, cpal::Error> {
     let channels = config.channels.max(1) as usize;
+    // From one to the other in a 20th of a second, or it clicks.
+    let (mut loud, step) = (1.0_f32, 20.0 / config.sample_rate as f32);
     device.build_output_stream(
         config,
         move |data: &mut [T], _: &_| {
-            let is_on = turn.now.load(Relaxed) == ticket && !turn.held.load(Relaxed);
+            let is_on = turn.now.load(Relaxed) == ticket;
+            let goal = if turn.dim.load(Relaxed) { DIM } else { 1.0 };
             let mut tape = tape.lock().ok().filter(|_| is_on);
             turn.sounds.store(tape.as_ref().is_some_and(|t| !t.is_empty()), Relaxed);
             let before = tape.as_ref().map_or(0, |t| t.len());
             for frame in data.chunks_mut(channels) {
                 let sample = tape.as_mut().and_then(|t| t.pop_front()).unwrap_or(0.0);
-                frame.fill(T::from_sample_(sample));
+                loud += (goal - loud).clamp(-step, step);
+                frame.fill(T::from_sample_(sample * loud));
             }
             let after = tape.as_ref().map_or(0, |t| t.len());
             turn.played.fetch_add((before - after) as u64, Relaxed);

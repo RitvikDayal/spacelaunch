@@ -398,7 +398,10 @@ fn trim(tape: &mut Vec<f32>, parts: &mut Parts, rate: usize) -> bool {
 fn pause(samples: &[f32], rate: usize) -> Option<(usize, usize)> {
     let tenth = rate / 10;
     let loud: Vec<f32> = samples.chunks_exact(tenth).map(rms).collect();
-    let floor = (loud.iter().copied().fold(0.0, f32::max) * 0.12).max(SILENCE);
+    // Not from the loudest two: next to a tap on the desk, speech is silence.
+    let mut sorted = loud.clone();
+    sorted.sort_by(|a, b| b.total_cmp(a));
+    let floor = (sorted.get(2).copied().unwrap_or(0.0) * 0.12).max(SILENCE);
     let last = loud.iter().rposition(|l| *l > floor)?;
     // One more tenth, for the soft end of a word.
     let quiet = loud.len() - 1 - last;
@@ -766,6 +769,15 @@ mod tests {
         let mut word = vec![0.0; 16000];
         word[8000..9600].fill(0.05);
         assert!(loudest(&word, 16000) > 0.04);
+    }
+
+    #[test]
+    fn a_tap_does_not_hide_the_words_after_it() {
+        let rate = 16000;
+        let tap = [vec![0.0; rate / 2], vec![0.6; rate / 20], vec![0.0; rate / 2]].concat();
+        let words = [tap, vec![0.03; rate], vec![0.0; rate]].concat();
+        let (end, _) = pause(&words, rate).unwrap();
+        assert!(end >= rate * 2, "the words are cut off at {end}");
     }
 
     #[test]

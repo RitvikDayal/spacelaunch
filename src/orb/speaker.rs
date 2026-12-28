@@ -102,10 +102,10 @@ impl Speaker {
         self.reading.get(..end).unwrap_or_default()
     }
 
-    /// The natural voice is silent, or goes on from there.
-    pub fn hold(&self, on: bool) {
+    /// The natural voice reads on quietly, or as loud as before.
+    pub fn dim(&self, on: bool) {
         if let Some(n) = &self.natural {
-            n.hold(on);
+            n.dim(on);
         }
     }
 
