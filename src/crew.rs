@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use crate::config::{self, Agent, Config, find_program};
 use crate::hand::Consent;
 use crate::platform::Family;
-use crate::timetable::{self, Times};
+use crate::timetable::{self, Entry, Times};
 
 /// What to do with a session.
 #[derive(Clone, Debug, PartialEq)]
@@ -178,6 +178,7 @@ static IN: LazyLock<Regex> = LazyLock::new(|| {
 static IT: LazyLock<Regex> = LazyLock::new(|| re(r"^(tell|read(?: me)?|open|stop) it\b"));
 static FORGET: LazyLock<Regex> =
     LazyLock::new(|| re(r"^(?:forget|cancel|drop) what(?: waits|(?:'s| is|\u{2019}s) waiting)$"));
+static START_LATER: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:every|each) .*?\b((?:start|launch|run) .+)$"));
 static FORGET_EVERY: LazyLock<Regex> =
     LazyLock::new(|| re(r"^(?:forget|cancel|drop|stop) (?:what|everything that) repeats$"));
 static STOP: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:stop|end|cancel|quit)(?: the| my)? (.+?) session$"));
@@ -202,10 +203,18 @@ pub fn heard(said: &str, settings: &Config) -> Option<Order> {
     if FORGET_EVERY.is_match(said) {
         return Some(Order::ForgetEvery);
     }
-    if let Some((times, then)) = timetable::heard(said) {
-        // Only a new session: one that is there today can be gone tomorrow.
-        let order = heard(then, settings).filter(|o| matches!(o, Order::Start { task, .. } if !task.is_empty()))?;
-        return Some(Order::Every(times, Box::new(order)));
+    let every = timetable::heard(said);
+    let then = every.and_then(|(_, then)| heard(then, settings));
+    if let (Some((times, _)), Some(Order::Start { task, .. })) = (every, &then)
+        && !task.is_empty()
+    {
+        return Some(Order::Every(times, Box::new(then?)));
+    }
+    // Only a new session with a task can repeat. An AI would do it now, so what is
+    // not clear must not get there.
+    let start = || START_LATER.captures(said).and_then(|c| heard(&c[1], settings));
+    if let Some(order) = then.or_else(start) {
+        return Some(Order::Every(None, Box::new(order)));
     }
     if let Some(c) = IN.captures(said) {
         let order = heard(c.get(2)?.as_str(), settings)?;
@@ -685,7 +694,13 @@ impl Deed {
                     return Err(STOPPED.into());
                 }
                 let place = last_part(&folder);
-                timetable::add(times, &who, folder, &task, terminal)?;
+                timetable::add(Entry {
+                    when: times,
+                    who: who.clone(),
+                    folder,
+                    task,
+                    terminal,
+                })?;
                 Ok(format!(
                     "{times}: start {who} in {place}. SpaceLaunch has to be open then. If it is not, this happens later that day, once it is."
                 ))
@@ -777,7 +792,7 @@ pub fn look_up(order: &Order, settings: &Config, by_ai: bool) -> Result<Option<D
         },
         Order::Every(None, _) => {
             return Err(
-                "Say the days and the time first, like \"every weekday at 9\" or \"every Monday at 5 pm\".".into(),
+                "Only starting an AI with a task can repeat. Say the days and the time first: \"every weekday at 9, start claude in web to run the tests\".".into(),
             );
         }
         Order::Every(Some(times), then) => match look_up(then, settings, by_ai)? {
@@ -1748,11 +1763,15 @@ mod tests {
         assert!(deed.question().unwrap().1.contains("run the tests"));
         let unclear = Order::Every(None, Box::new(start));
         assert!(look_up(&unclear, &settings, false).is_err_and(|e| e.contains("days and the time")));
-        for other in [
+        for unclear in [
             "every weekday at 9 stop the web session",
             "every day at 9 start claude in web",
-            "every day at 9 scroll down",
+            "every weekday at half past nine, start claude in web to run the tests",
+            "every other day at 9, start claude in web to run the tests",
         ] {
+            assert!(matches!(hear(unclear), Some(Order::Every(None, _))), "{unclear}");
+        }
+        for other in ["every day at 9 scroll down", "every start is hard"] {
             assert_eq!(hear(other), None, "{other}");
         }
         assert_eq!(hear("forget what repeats"), Some(Order::ForgetEvery));

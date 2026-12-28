@@ -1,8 +1,9 @@
 //! What the user wants done again and again: "every weekday at 9, start claude in
 //! web to run the tests". It is kept in the settings, so it outlasts the orb.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -41,9 +42,6 @@ pub struct Entry {
     pub task: String,
     #[serde(default)]
     pub terminal: bool,
-    /// The last day that is settled, as `year-month-day`.
-    #[serde(default)]
-    done: String,
 }
 
 /// The clock on the wall, where the user is.
@@ -57,15 +55,15 @@ pub struct Now {
 /// The days, the part of the day, the time, and what to do then.
 static EVERY: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
-        r"^(?:every|each) ((?:(?:mon|tues|wednes|thurs|fri|satur|sun)days?(?:,? and |, | )?)+|day|weekday|weekend|morning|evening|afternoon|night)",
-        r"( morning| afternoon| evening| night)?(?: at (noon|midnight|\S+(?: (?:a\.?m\b\.?|p\.?m\b\.?|o'?clock))?))?",
+        r"^(?:every|each) (monday (?:to|through) friday|(?:(?:mon|tues|wednes|thurs|fri|satur|sun)days?(?:,? and |, | )?)+|day|weekday|weekend|morning|evening|afternoon|night)",
+        r"( morning| afternoon| evening| night)?,?(?: at (noon|midnight|(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)",
+        r"(?:[:.]\d{2}| (?:ten|fifteen|twenty|thirty|forty|fifty|forty[ -]five))?",
+        r"(?:\s?(?:[ap]\.?m\b\.?|o['\u{2019}]?clock))?)(?: (?:in the |at )(morning|afternoon|evening|night))?)?",
         r"[,:.\u{2026}]*(?:\s+(?:then )?(\S.*))?$"
     ))
 });
 static CLOCK: LazyLock<Regex> = LazyLock::new(|| {
-    re(
-        r"^(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:[:.](\d{2}))?\s?(a\.?m\.?|p\.?m\.?|o'?clock)?[,:.]*$",
-    )
+    re(r"^([a-z]+|\d{1,2})(?:[:. ](\d{2}|(?:ten|fif|twen|thir|for)\S*(?: five)?))?(?:\s?([ap])\.?m\.?|\s?o\S*clock)?$")
 });
 
 fn re(pattern: &str) -> Regex {
@@ -75,7 +73,12 @@ fn re(pattern: &str) -> Regex {
 /// When, and the words after it. None in the first: the time is missing or not clear.
 pub fn heard(said: &str) -> Option<(Option<Times>, &str)> {
     let c = EVERY.captures(said)?;
-    let part = c.get(2).map_or(&c[1], |p| p.as_str()).trim().to_lowercase();
+    let part = c
+        .get(4)
+        .or(c.get(2))
+        .map_or(&c[1], |p| p.as_str())
+        .trim()
+        .to_lowercase();
     let minute = c.get(3).and_then(|at| minute(at.as_str(), &part));
     let named = c[1].to_lowercase();
     let mut days = [true; 7];
@@ -83,35 +86,57 @@ pub fn heard(said: &str) -> Option<(Option<Times>, &str)> {
         "weekday" => days[5..].fill(false),
         "weekend" => days[..5].fill(false),
         "day" | "morning" | "afternoon" | "evening" | "night" => {}
+        some if some.contains(" to ") || some.contains(" through ") => days[5..].fill(false),
         some => days = DAYS.map(|d| some.contains(d)),
     }
-    let rest = c.get(4).map_or("", |r| r.as_str());
+    let rest = c.get(5).map_or("", |r| r.as_str());
     Some((minute.map(|minute| Times { days, minute }), rest))
 }
 
-/// "9", "nine", "9:30", "9.30 pm", "noon". An "evening at 9" is at 21:00.
+/// "9", "nine thirty", "9.30 pm", "noon". An "evening at 9" is at 21:00.
 fn minute(said: &str, part: &str) -> Option<u16> {
-    match said.to_lowercase().trim_end_matches([',', '.', ':']) {
+    let said = said.to_lowercase();
+    match said.as_str() {
         "noon" => return Some(12 * 60),
         "midnight" => return Some(0),
         _ => {}
     }
-    let c = CLOCK.captures(said)?;
-    let words = "one two three four five six seven eight nine ten eleven twelve";
-    let hour = c[1].parse().ok().or_else(|| {
-        let at = words.split(' ').position(|w| c[1].eq_ignore_ascii_case(w))?;
-        u16::try_from(at + 1).ok()
-    })?;
-    let minutes: u16 = c.get(2).map_or(Some(0), |m| m.as_str().parse().ok())?;
-    let half = c.get(3).map(|h| h.as_str().to_lowercase());
-    let hour = match half.as_deref().and_then(|h| h.chars().next()) {
-        Some('a' | 'p') if !(1..=12).contains(&hour) => return None,
-        Some('a') => hour % 12,
-        Some('p') => hour % 12 + 12,
-        _ if matches!(part, "afternoon" | "evening" | "night") && (1..12).contains(&hour) => {
-            // "Every night at 2" is after midnight.
-            hour + if part == "night" && hour < 6 { 0 } else { 12 }
-        }
+    let c = CLOCK.captures(&said)?;
+    let number = |word: &str| {
+        const WORDS: [(&str, u16); 19] = [
+            ("one", 1),
+            ("two", 2),
+            ("three", 3),
+            ("four", 4),
+            ("five", 5),
+            ("six", 6),
+            ("seven", 7),
+            ("eight", 8),
+            ("nine", 9),
+            ("ten", 10),
+            ("eleven", 11),
+            ("twelve", 12),
+            ("fifteen", 15),
+            ("twenty", 20),
+            ("thirty", 30),
+            ("forty", 40),
+            ("forty five", 45),
+            ("forty-five", 45),
+            ("fifty", 50),
+        ];
+        let named = WORDS.iter().find(|(w, _)| *w == word).map(|(_, n)| *n);
+        named.or_else(|| word.parse().ok())
+    };
+    let hour = number(&c[1])?;
+    let minutes = c.get(2).map_or(Some(0), |m| number(m.as_str()))?;
+    let hour = match (c.get(3).map(|h| h.as_str()), part) {
+        (Some(_), _) if !(1..=12).contains(&hour) => return None,
+        (Some("a"), _) => hour % 12,
+        (Some(_), _) => hour % 12 + 12,
+        // Midnight, and "every night at 2" is after it.
+        (_, "evening" | "night") if hour == 12 => 0,
+        (_, "night") if hour < 6 => hour,
+        (_, "afternoon" | "evening" | "night") if (1..12).contains(&hour) => hour + 12,
         _ => hour,
     };
     (hour < 24 && minutes < 60).then_some(hour * 60 + minutes)
@@ -150,47 +175,89 @@ impl TryFrom<String> for Times {
 
 /// The entries in the settings.
 pub fn read(v: &Value) -> Result<Vec<Entry>, String> {
-    match v {
-        Value::Null => Ok(vec![]),
-        v => serde_json::from_value(v.clone()).map_err(|e| format!("{KEY:?}: {e}")),
+    let all: Vec<Entry> = match v {
+        Value::Null => vec![],
+        v => serde_json::from_value(v.clone()).map_err(|e| format!("{KEY:?}: {e}"))?,
+    };
+    match all.iter().any(|e| e.task.trim().is_empty()) {
+        true => Err(format!("{KEY:?}: every entry needs a \"task\"")),
+        false => Ok(all),
     }
 }
 
-fn write(all: &[Entry]) -> Result<(), String> {
-    let all = serde_json::to_value(all).map_err(|e| e.to_string())?;
-    config::change(|v| v[KEY] = all)
+/// The last day each entry is settled for, as `year-month-day`. It has a file of its
+/// own: the AI behind the orb starts anew when the settings change.
+type Done = HashMap<String, String>;
+static DONE: Mutex<()> = Mutex::new(());
+
+impl Entry {
+    fn name(&self) -> String {
+        let way = if self.terminal { " in a terminal" } else { "" };
+        format!(
+            "{}: {}{way} in {}: {}",
+            self.when,
+            self.who,
+            self.folder.display(),
+            self.task
+        )
+    }
 }
 
-pub fn add(times: Times, who: &str, folder: PathBuf, task: &str, terminal: bool) -> Result<(), String> {
-    let mut all = config::load()?.repeat;
+fn done_file() -> Result<PathBuf, String> {
+    let settings = config::path().ok_or("no settings folder")?;
+    Ok(settings.with_file_name("repeated.json"))
+}
+
+fn read_done() -> Result<Done, String> {
+    let file = done_file()?;
+    match std::fs::read_to_string(&file) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Done::new()),
+        Err(e) => Err(format!("{}: {e}", file.display())),
+    }
+}
+
+fn write_done(done: &Done) -> Result<(), String> {
+    let file = done_file()?;
+    let text = serde_json::to_string_pretty(done).map_err(|e| e.to_string())?;
+    let new = file.with_extension("json.new");
+    crate::link::write_private(&new, &text)
+        .and_then(|()| std::fs::rename(&new, &file))
+        .map_err(|e| format!("{}: {e}", file.display()))
+}
+
+pub fn add(new: Entry) -> Result<(), String> {
+    let _one = DONE.lock().map_err(|e| e.to_string())?;
+    let all = config::load()?.repeat;
+    if all.contains(&new) {
+        return Err("That repeats already.".into());
+    }
     if all.len() >= MOST {
         return Err(format!(
             "{MOST} things repeat already. Say \"forget what repeats\" first."
         ));
     }
-    let now = crate::platform::clock();
+    let (now, mut done) = (crate::platform::clock(), read_done()?);
     // Today's time can be over; then it starts another day.
-    let done = if now.minute >= times.minute {
-        now.day
-    } else {
-        String::new()
+    match now.minute >= new.when.minute {
+        true => done.insert(new.name(), now.day),
+        false => done.remove(&new.name()),
     };
-    all.push(Entry {
-        when: times,
-        who: who.into(),
-        folder,
-        task: task.into(),
-        terminal,
-        done,
-    });
-    write(&all)
+    write_done(&done)?;
+    let new = serde_json::to_value(new).map_err(|e| e.to_string())?;
+    config::change(|v| match v[KEY].as_array_mut() {
+        Some(all) => all.push(new),
+        None => v[KEY] = Value::Array(vec![new]),
+    })
 }
 
 /// How many there were.
 pub fn clear() -> Result<usize, String> {
     let n = config::load()?.repeat.len();
     if n > 0 {
-        write(&[])?;
+        config::change(|v| {
+            v.as_object_mut().map(|v| v.remove(KEY));
+        })?;
     }
     Ok(n)
 }
@@ -198,18 +265,24 @@ pub fn clear() -> Result<usize, String> {
 /// The next one whose time has come today. It counts as done before it begins, so
 /// it never runs twice.
 pub fn take_due(all: &[Entry], now: &Now) -> Result<Option<Entry>, String> {
-    let mut all = all.to_vec();
-    let Some(entry) = first_due(&mut all, now) else {
+    if all.is_empty() {
+        return Ok(None);
+    }
+    let _one = DONE.lock().map_err(|e| e.to_string())?;
+    let mut done = read_done()?;
+    let Some(entry) = first_due(all, &mut done, now) else {
         return Ok(None);
     };
-    write(&all)?;
+    done.retain(|name, _| all.iter().any(|e| e.name() == *name));
+    write_done(&done)?;
     Ok(Some(entry))
 }
 
-fn first_due(all: &mut [Entry], now: &Now) -> Option<Entry> {
-    let is_due = |e: &&mut Entry| e.when.days[now.weekday] && e.when.minute <= now.minute && e.done != now.day;
-    let entry = all.iter_mut().filter(is_due).min_by_key(|e| e.when.minute)?;
-    entry.done.clone_from(&now.day);
+fn first_due(all: &[Entry], done: &mut Done, now: &Now) -> Option<Entry> {
+    let is_due =
+        |e: &&Entry| e.when.days[now.weekday] && e.when.minute <= now.minute && done.get(&e.name()) != Some(&now.day);
+    let entry = all.iter().filter(is_due).min_by_key(|e| e.when.minute)?;
+    done.insert(entry.name(), now.day.clone());
     Some(entry.clone())
 }
 
@@ -233,6 +306,14 @@ mod tests {
             ),
             ("every friday afternoon at 4, then", "Every Friday at 16:00"),
             ("every weekend at noon", "Every Saturday and Sunday at 12:00"),
+            ("every weekday at nine thirty", "Every weekday at 9:30"),
+            ("every weekday, at seven forty-five pm,", "Every weekday at 19:45"),
+            ("every Monday to Friday at 9 in the morning,", "Every weekday at 9:00"),
+            ("every day at 6 in the evening", "Every day at 18:00"),
+            ("every night at 12", "Every day at 0:00"),
+            ("every evening at 12", "Every day at 0:00"),
+            ("every afternoon at 12", "Every day at 12:00"),
+            ("every day at 9\u{2026}", "Every day at 9:00"),
         ] {
             let said = format!("{said} {start}");
             let (times, rest) = heard(&said).unwrap_or_else(|| panic!("{said}"));
@@ -248,7 +329,7 @@ mod tests {
             "every day at 9:75",
         ] {
             let said = format!("{unclear}, {start}");
-            assert_eq!(heard(&said).map(|(t, _)| t), Some(None), "{said}");
+            assert!(heard(&said).is_none_or(|(t, _)| t.is_none()), "{said}");
         }
         for other in ["everyone at 9 start", "every file in the folder", "at 9 every day"] {
             assert_eq!(heard(other), None, "{other}");
@@ -263,20 +344,20 @@ mod tests {
             minute: hour * 60,
         };
         let times = heard("every weekday at 9").unwrap().0.unwrap();
-        let mut all = [Entry {
+        let all = [Entry {
             when: times,
             who: "claude".into(),
             folder: "web".into(),
             task: "t".into(),
             terminal: false,
-            done: String::new(),
         }];
-        assert_eq!(first_due(&mut all, &at("2026-12-28", 0, 8)), None);
-        // The computer slept until 11.
-        assert!(first_due(&mut all, &at("2026-12-28", 0, 11)).is_some());
-        assert_eq!(first_due(&mut all, &at("2026-12-28", 0, 12)), None, "once a day");
-        assert_eq!(first_due(&mut all, &at("2026-12-29", 1, 8)), None, "not yesterday's");
-        assert!(first_due(&mut all, &at("2026-12-29", 1, 9)).is_some());
-        assert_eq!(first_due(&mut all, &at("2027-01-02", 5, 10)), None, "a Saturday");
+        let mut done = Done::new();
+        let mut due = |now: Now| first_due(&all, &mut done, &now).is_some();
+        assert!(!due(at("2026-12-28", 0, 8)));
+        assert!(due(at("2026-12-28", 0, 11)), "the computer slept until then");
+        assert!(!due(at("2026-12-28", 0, 12)), "once a day");
+        assert!(!due(at("2026-12-29", 1, 8)), "not yesterday's");
+        assert!(due(at("2026-12-29", 1, 9)));
+        assert!(!due(at("2027-01-02", 5, 10)), "a Saturday");
     }
 }
