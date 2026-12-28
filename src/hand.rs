@@ -1254,7 +1254,7 @@ impl Hand {
     /// the AI gets the old page, and has to look again.
     fn let_load(&mut self, before: &[AxElement]) {
         let started = Instant::now();
-        let mut last = 0;
+        let (mut last, mut was_loading) = (0, false);
         loop {
             std::thread::sleep(SOON);
             if self.client.stopped() {
@@ -1263,14 +1263,17 @@ impl Hand {
             let mut limit = PAGE_COMES;
             if let Ok(now) = self.read() {
                 let now = &now.elements;
-                let (is_on_its_way, came) = (is_loading(before, now), !page_missing(&self.app, now));
-                let is_new = page_name(now) != page_name(before) || is_on_its_way && inside(now) != inside(before);
+                let (is_loading, came) = (is_loading(before, now), !page_missing(&self.app, now));
+                was_loading |= is_loading;
+                // The old page changes too, while the new one is on its way.
+                let is_there = address(now) != address(before) || was_loading && !is_loading;
+                let is_new = page_name(now) != page_name(before) || is_there && inside(now) != inside(before);
                 if is_new && came {
                     if now.len() == last {
                         return;
                     }
                     last = now.len();
-                } else if !is_on_its_way && came {
+                } else if !is_loading && came {
                     limit = ENTER_WORKS;
                 }
             }
@@ -2060,21 +2063,25 @@ fn inside(elements: &[AxElement]) -> Vec<Option<&str>> {
     own.map(|e| e.title.as_deref()).collect()
 }
 
-/// Whether the browser says that a page is on its way: another address, or a
-/// button above the page with another name, as "Reload" becomes "Stop".
+fn above(elements: &[AxElement]) -> impl Iterator<Item = &AxElement> {
+    let page = elements.iter().find(|e| e.role == "document").map_or(0, |p| p.y);
+    elements.iter().filter(move |e| e.y + e.h <= page)
+}
+
+/// What the fields above the page say; while an address is typed it is there already.
+fn address(elements: &[AxElement]) -> Vec<Option<&str>> {
+    let fields = above(elements).filter(|e| ["textfield", "combobox"].contains(&&*e.role));
+    fields.map(|e| e.value.as_deref()).collect()
+}
+
+/// Whether the browser says that a page is on its way: a button above the page
+/// has another name, as "Reload" becomes "Stop". One that only moved has not.
 fn is_loading(before: &[AxElement], now: &[AxElement]) -> bool {
-    let Some(page) = before.iter().find(|e| e.role == "document") else {
-        return true;
-    };
-    let above = before.iter().filter(|e| e.y + e.h <= page.y);
-    above.into_iter().any(|old| {
-        let same_place = now.iter().find(|e| e.role == old.role && (e.x, e.y) == (old.x, old.y));
-        same_place.is_some_and(|new| match &*old.role {
-            "button" => new.title != old.title,
-            // While it is typed the address is there already.
-            "textfield" | "combobox" => new.value != old.value,
-            _ => false,
-        })
+    let is_button = |e: &&AxElement| e.role == "button";
+    above(before).filter(is_button).any(|old| {
+        let mut buttons = now.iter().filter(is_button);
+        let is_gone = buttons.clone().all(|e| e.title != old.title);
+        is_gone && buttons.any(|e| (e.x, e.y) == (old.x, old.y))
     })
 }
 
@@ -2373,13 +2380,16 @@ mod tests {
             now[i] = e;
             is_loading(&old, &now)
         };
-        assert!(with(0, el("button", "Stop", None, 0)) && with(1, el("textfield", "Address", Some("b.com"), 25)));
+        assert!(with(0, el("button", "Stop", None, 0)));
+        assert_eq!(address(&old), [Some("a.com")]);
         assert!(
             !with(3, el("link", "Cart (1)", None, 100)),
             "the page itself says nothing"
         );
         let mut more = old.to_vec();
-        more.push(el("button", "Downloads", None, 30));
+        // It takes the place of the other, which moves.
+        more[0].x = 100;
+        more.push(el("button", "Downloads", None, 0));
         assert!(!is_loading(&old, &more), "a download");
     }
 
