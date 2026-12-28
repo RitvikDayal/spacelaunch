@@ -68,7 +68,7 @@ static YES: LazyLock<Regex> = LazyLock::new(|| {
         r"^(?:(?:yes|yeah|yep|yup|sure|okay|ok|allow|allow it|do it|do that|go ahead|send it)(?:[\s,.!]+(?:please\W*)?|$))+$",
     )
 });
-static STOP: LazyLock<Regex> = LazyLock::new(|| re(r"^stop(?:[,.!]? stop)*$"));
+static STOP: LazyLock<Regex> = LazyLock::new(|| re(r"^stop(?:[,.!]? stop)*\?*$"));
 static NO: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:no|nope|don't|do not|cancel|stop|never)\b"));
 /// The same button is called differently from app to app.
 static BUTTONS: LazyLock<[(Regex, &[&str]); 4]> = LazyLock::new(|| {
@@ -682,7 +682,7 @@ mod tests {
         assert_eq!(overheard("No.", true), Some(Overheard::No));
         for asked in [true, false] {
             assert_eq!(overheard("Stop listening.", asked), Some(Overheard::StopListening));
-            for said in ["Stop.", "stop!", "Stop, stop.", "Please stop."] {
+            for said in ["Stop.", "stop!", "Stop?", "Stop, stop.", "Please stop."] {
                 assert_eq!(overheard(said, asked), Some(Overheard::Stop), "{said}");
             }
         }

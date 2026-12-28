@@ -6,7 +6,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 **New**
 - Hands-free with a natural voice, and a headset or quiet speakers: talk while an answer is read aloud. It gets quieter at once, stops when it understood you, takes what you say as your next request, and tells the AI how much of its answer you heard. With louder speakers it still listens only after the answer. Voices of the system cannot do this. It finds out by itself, while it reads, whether the microphone hears that voice.
-- Hands-free: say only "stop" and the running work ends, as with Esc twice, but it goes on listening.
+- Hands-free: say only "stop" and what the orb is doing ends, also what waits in line. It goes on listening.
 
 ## 0.11.1 (2026-12-28)
 
