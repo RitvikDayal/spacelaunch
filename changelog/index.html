@@ -6,10 +6,14 @@
 <meta name="description" content="Every release of SpaceLaunch, what is being built now, and what is missing.">
 <link rel="icon" href="/spacelaunch/icon-96.png">
 <link rel="canonical" href="https://ritvikdayal.github.io/spacelaunch/changelog/"><meta property="og:type" content="website"><meta property="og:title" content="What is new in SpaceLaunch"><meta property="og:description" content="Every release, and what is still missing."><meta property="og:url" content="https://ritvikdayal.github.io/spacelaunch/changelog/"><meta property="og:image" content="https://ritvikdayal.github.io/spacelaunch/card-5.png"><meta property="og:image:alt" content="Get the most out of your computer. Schedule, control, command and teach it, all in one place. A blue glass orb with four things you can say to it"><meta name="twitter:card" content="summary_large_image">
+<link rel="preload" as="font" type="font/woff2" crossorigin href="/spacelaunch/assets/mona-sans-latin-wdth-normal-BMVx8nn_.woff2">
 <style>
+/* the stand-in while the font loads takes the same room, so nothing jumps */
+@font-face{font-family:"Mona stand-in";src:local("Arial");size-adjust:106%;ascent-override:94%;descent-override:22%;line-gap-override:0%}
+
 :root{color-scheme:dark;--bg:#0d1d47;--ink:#f4f7ff;--soft:#c2cfee;--line:#3a4f8c;--blue:#b9ccff}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:400 1.0625rem/1.6 "Mona Sans Variable",system-ui,sans-serif}
+body{margin:0;background:var(--bg);color:var(--ink);font:400 1.0625rem/1.6 "Mona Sans Variable","Mona stand-in",system-ui,sans-serif}
 header,main,footer{width:min(46rem,100%);margin:auto;padding-inline:1.5rem}
 header{display:flex;justify-content:space-between;gap:1rem;padding-block:1.1rem;position:sticky;top:0;z-index:1;background:var(--bg)}html{scroll-padding-top:5rem}
 header a{font-weight:560;text-decoration:none}
@@ -27,12 +31,13 @@ h2{margin:0;font-size:1.65rem;line-height:1.3;letter-spacing:-.02em;font-weight:
 ul{margin:0;padding:0;list-style:none}ul li{margin:.7rem 0;max-width:38rem}b{font-weight:620}
 .more{margin:1.1rem 0 0}
 footer{padding-block:2rem 3rem;color:var(--soft);font-size:.95rem}
+.btn{--py:.75em;--px:calc(var(--py) + (1lh - 1cap)/2);display:inline-flex;align-items:center;gap:.6em;margin:.4rem .8rem .4rem 0;padding:var(--py) var(--px);border-radius:.9rem;background:#0b1736;box-shadow:inset 0 0 0 1px #8fa0c8;color:var(--ink);line-height:1.25;font-weight:600;text-decoration:none;white-space:nowrap}a.btn:hover{color:var(--ink);background:#1d3270}.icon{width:1lh;height:1lh;margin-left:calc((var(--py) - var(--px))/2)}a.loud,a.loud:hover{background:#ffdc4a;color:#0b1736;box-shadow:none}a.loud:hover{background:#ffe88a}header{align-items:center}header .btn{--py:.55em;margin:0;font-size:1rem;border-radius:.7rem}.name{display:inline-flex;align-items:center;gap:.5em;font-size:1.15rem}
 </style>
   <script type="module" crossorigin src="/spacelaunch/assets/modulepreload-polyfill-BnyTyFZV.js"></script>
   <link rel="stylesheet" crossorigin href="/spacelaunch/assets/wdth-CKw4Jm5H.css">
 </head>
 <body>
-<header><a href="../">SpaceLaunch</a><a href="../#get">Download</a></header>
+<header><a class="name" href="../"><img src="/spacelaunch/icon-96.png" alt="" width="28" height="28">SpaceLaunch</a><a class="btn" href="../#get">Download</a></header>
 <main>
 <h1>What is new, and what is next</h1>
 <p class="lead">The dots use the colours of the orb: blue is waiting, green is done.</p>
