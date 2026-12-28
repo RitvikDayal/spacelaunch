@@ -66,6 +66,8 @@ const SOON: Duration = Duration::from_millis(40);
 const YOUNG: Duration = Duration::from_millis(100);
 /// How long Enter may take to do something, such as a search.
 const ENTER_WORKS: Duration = Duration::from_millis(500);
+/// How long a page may take to come, once the browser is at it.
+const PAGE_COMES: Duration = Duration::from_secs(4);
 /// How long to wait for the user to let go of Ctrl and the like.
 const LET_GO: Duration = Duration::from_secs(5);
 /// How long an app may take to show that a change is undone.
@@ -1009,6 +1011,8 @@ impl Hand {
         let started = Instant::now();
         let mut steps = steps.peekable();
         let mut before_enter = None;
+        // What was there before the last line, when that can lead to another page.
+        let mut leaves: Option<Vec<AxElement>> = None;
         // Typed text that showed up once: the next look tells whether it stayed.
         let mut typed: Option<Typed> = None;
         while let Some(next) = steps.next() {
@@ -1095,7 +1099,14 @@ impl Hand {
                 true => self.now().ok(),
                 false => None,
             };
+            leaves = match &look {
+                Some(look) => Some(look.elements.clone()),
+                None => self.on_link(&line),
+            };
             let ran = allowed.and_then(|()| self.run(&sent, &line, &cmd));
+            if ran.is_err() {
+                leaves = None;
+            }
             // A short wait in between does not replace it.
             if let Some(look) = look {
                 before_enter = Some((look, Instant::now()));
@@ -1142,6 +1153,9 @@ impl Hand {
         }
         if let Some(t) = typed.take() {
             self.confirm(t, &mut out);
+        }
+        if let Some(before) = leaves.filter(|_| is_browser(&self.app)) {
+            self.let_load(&before);
         }
         std::thread::sleep(SETTLE);
         Ok(out)
@@ -1225,6 +1239,44 @@ impl Hand {
                 return;
             }
             last = now;
+        }
+    }
+
+    /// What is on the screen, when this presses a link in a browser.
+    fn on_link(&self, line: &Line) -> Option<Vec<AxElement>> {
+        let Line::PressElement { n } = line else { return None };
+        let seen = self.seen.as_ref().filter(|_| is_browser(&self.app))?;
+        let is_link = |e: &AxElement| e.n == Some(*n) && e.role == "link";
+        seen.elements.iter().any(is_link).then(|| seen.elements.clone())
+    }
+
+    /// Wait for the page that the last line leads to, if it does. Without this
+    /// the AI gets the old page, and has to look again.
+    fn let_load(&mut self, before: &[AxElement]) {
+        let started = Instant::now();
+        let (page, bar) = page_and_bar(before);
+        let mut last = 0;
+        loop {
+            std::thread::sleep(SOON);
+            if self.client.stopped() {
+                return;
+            }
+            let mut limit = PAGE_COMES;
+            if let Ok(now) = self.read() {
+                let (page_now, bar_now) = page_and_bar(&now.elements);
+                let came = page_now != page && !page_missing(&self.app, &now.elements);
+                if came && now.elements.len() == last {
+                    return;
+                }
+                last = if came { now.elements.len() } else { 0 };
+                // The address or the stop button tells that a page is on its way.
+                if !came && bar_now == bar && !page_now.is_empty() {
+                    limit = ENTER_WORKS;
+                }
+            }
+            if started.elapsed() > limit {
+                return;
+            }
         }
     }
 
@@ -1995,6 +2047,24 @@ pub fn is_browser(app: &str) -> bool {
     BROWSERS.contains(&app.to_lowercase().trim_end_matches(".exe"))
 }
 
+/// The names of the page and what is in it, and what the browser shows around it.
+type Around<'a> = Vec<(Option<&'a str>, Option<&'a str>)>;
+fn page_and_bar<'a>(elements: &'a [AxElement]) -> (Vec<Option<&'a str>>, Around<'a>) {
+    let Some(page) = elements.iter().find(|e| e.role == "document") else {
+        return Default::default();
+    };
+    let (inside, around): (Vec<_>, Vec<_>) = elements.iter().partition(|e| is_inside(e, page));
+    let names = |e: &'a AxElement| e.title.as_deref();
+    let shows = |e: &'a AxElement| (e.title.as_deref(), e.value.as_deref());
+    let around = around.into_iter().filter(|e| e.role != "document");
+    (inside.into_iter().map(names).collect(), around.map(shows).collect())
+}
+
+fn is_inside(e: &AxElement, page: &AxElement) -> bool {
+    let (x, y) = (e.x + e.w / 2, e.y + e.h / 2);
+    x > page.x && y > page.y && x < page.x + page.w && y < page.y + page.h
+}
+
 /// Whether a page is not there yet, or has nothing in it. A document with a value is a text editor.
 fn page_missing(app: &str, elements: &[AxElement]) -> bool {
     let is_page = |e: &&AxElement| e.role == "document" && e.value.is_none();
@@ -2002,11 +2072,7 @@ fn page_missing(app: &str, elements: &[AxElement]) -> bool {
         let editor = elements.iter().any(|e| e.role == "document");
         return !editor && is_browser(app);
     };
-    let inside = |e: &AxElement| {
-        let (x, y) = (e.x + e.w / 2, e.y + e.h / 2);
-        x > page.x && y > page.y && x < page.x + page.w && y < page.y + page.h
-    };
-    !elements.iter().any(|e| !is_page(&e) && inside(e))
+    !elements.iter().any(|e| !is_page(&e) && is_inside(e, page))
 }
 
 /// A question longer than the screen would push its buttons off it.
@@ -2264,6 +2330,25 @@ mod tests {
         // Only its title bar is listed.
         let bar = [el("button", None, 0, 20)];
         assert!(page_missing("msedge", &bar) && !page_missing("CalculatorApp", &bar));
+    }
+
+    #[test]
+    fn tells_the_page_from_the_browser_around_it() {
+        let el = |role: &str, title: &str, value: Option<&str>, y| -> AxElement {
+            let e = json!({ "role": role, "title": title, "value": value, "x": 0, "y": y, "w": 100, "h": 20 });
+            serde_json::from_value(e).unwrap()
+        };
+        let mut page = el("document", "Shop", None, 50);
+        page.h = 500;
+        let all = [
+            el("textfield", "Address", Some("a.com"), 0),
+            page,
+            el("link", "Cart", None, 100),
+        ];
+        let (inside, around) = page_and_bar(&all);
+        assert_eq!(inside, [Some("Shop"), Some("Cart")]);
+        assert_eq!(around, [(Some("Address"), Some("a.com"))]);
+        assert_eq!(page_and_bar(&all[..1]), Default::default());
     }
 
     #[test]
