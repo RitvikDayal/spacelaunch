@@ -4,6 +4,8 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**Fixed** ||  goto :error
+
 ## 0.12.0 (2026-12-28)
 
 AI sessions that start by themselves every day, and names it writes the way you do.
