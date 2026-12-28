@@ -12,6 +12,7 @@ mod english;
 mod guide;
 pub mod kokoro;
 pub mod paint;
+mod pointed;
 pub mod speaker;
 pub mod voice;
 pub mod words;
@@ -323,6 +324,7 @@ struct Orb {
     peeking: Option<String>,
     /// That app and its controls.
     peeked: Option<(String, String)>,
+    pointed: pointed::Pointed,
     /// Commands from a request that is still being spoken.
     early: Early,
     /// What it did that the AI has not heard of.
@@ -558,6 +560,7 @@ impl Orb {
             given: None,
             peeking: None,
             peeked: None,
+            pointed: Default::default(),
             early: Early::default(),
             untouched: None,
             given_up: None,
@@ -790,6 +793,7 @@ impl Orb {
         self.typing = None;
         self.unmark();
         self.early = Early::default();
+        self.pointed.clear();
         self.show(State::Listening, "One moment");
         self.voice.start_take(take);
         // It starts while the user speaks. What goes wrong shows with the request.
@@ -1452,6 +1456,11 @@ impl Orb {
         if let Some((_, names)) = self.peeked.take().filter(|(seen, _)| app.as_ref() == Some(seen)) {
             learned += &format!("\n{CONTROLS}\n{names}");
         }
+        let pointed = self.pointed.take();
+        // The settings can have changed while it listened.
+        if !pointed.is_empty() && pointed::may().is_some() {
+            learned += &pointed;
+        }
         let cut = std::mem::take(&mut self.cut);
         let asked = self.brain.as_mut().map(|b| {
             let said = config::Config::addressed(&said, &b.name);
@@ -1687,6 +1696,7 @@ impl Orb {
         }
         self.settle();
         self.watch_escape();
+        self.pointed.follow(self.talk.on, pointed::may);
         self.front = desk::front().or(self.front);
     }
 

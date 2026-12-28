@@ -29,12 +29,12 @@ use windows::Win32::UI::Input::Pointer::{
     POINTER_FLAG_UPDATE, POINTER_FLAGS, POINTER_INFO, POINTER_PEN_INFO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, FindWindowW, GWL_EXSTYLE, GetClassNameW, GetCursorPos, GetForegroundWindow,
-    GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST,
-    IDOK, IsIconic, MB_DEFBUTTON2, MB_ICONQUESTION, MB_OKCANCEL, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW,
-    PEN_MASK_PRESSURE, PT_PEN, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursorPos, SetForegroundWindow,
-    SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_EX_TOPMOST, WindowFromPoint,
+    ASFW_ANY, AllowSetForegroundWindow, FindWindowW, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetCursorPos,
+    GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId,
+    HWND_NOTOPMOST, HWND_TOPMOST, IDOK, IsIconic, MB_DEFBUTTON2, MB_ICONQUESTION, MB_OKCANCEL, MB_SETFOREGROUND,
+    MB_TOPMOST, MessageBoxW, PEN_MASK_PRESSURE, PT_PEN, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursorPos,
+    SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_EX_TOPMOST, WindowFromPoint,
 };
 use windows::core::{HSTRING, w};
 
@@ -152,6 +152,28 @@ pub fn title(app: &str) -> Option<String> {
     let windows = probe::windows();
     let (h, _) = windows.iter().find(|(_, w)| w.on_screen && w.owner == owner)?;
     Some(probe::title(*h)).filter(|t| !t.trim().is_empty())
+}
+
+/// How browsers mark a private window in its title.
+/// shortcut: in English only; add other languages when someone needs them.
+const PRIVATE: [&str; 3] = ["InPrivate", "Incognito", "Private Browsing"];
+
+/// The app at this place on the screen, and which of its controls is there.
+/// Never one of a password manager, a private browser window or of our own.
+pub fn under(at: [f32; 2]) -> Option<(String, String)> {
+    let point = POINT {
+        x: at[0] as i32,
+        y: at[1] as i32,
+    };
+    // SAFETY: plain questions about a place and a window handle.
+    let window = unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) };
+    let (pid, _) = probe::owner_of(window);
+    let path = probe::image_path(pid).filter(|_| pid != std::process::id())?;
+    let title = probe::title(window.0 as isize);
+    if is_password_manager(&path, &title) || PRIVATE.iter().any(|p| title.contains(p)) {
+        return None;
+    }
+    Some((short_name(&path), win::ax::under(point, pid)?))
 }
 
 /// Use one window of the app until this is called again: the one with `part`

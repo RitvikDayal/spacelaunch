@@ -48,6 +48,11 @@ pub fn title(_: &str) -> Option<String> {
     None
 }
 
+/// shortcut: Windows only so far; elsewhere "this one" needs a name.
+pub fn under(_: [f32; 2]) -> Option<(String, String)> {
+    None
+}
+
 /// shortcut: Windows only so far; elsewhere the AI gets the window in front.
 pub fn choose(_: &str, part: Option<&str>) -> Result<Vec<String>, String> {
     match part {

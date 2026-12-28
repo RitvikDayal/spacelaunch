@@ -180,6 +180,11 @@ pub(crate) fn to_front(pid: u32) -> bool {
     wait_for(Duration::from_millis(1500), there)
 }
 
+/// shortcut: Windows only so far; elsewhere "this one" needs a name.
+pub fn under(_: [f32; 2]) -> Option<(String, String)> {
+    None
+}
+
 /// shortcut: Windows only so far; elsewhere the AI gets the window in front.
 pub fn choose(_: &str, part: Option<&str>) -> Result<Vec<String>, String> {
     match part {

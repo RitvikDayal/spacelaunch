@@ -511,6 +511,31 @@ impl Accessibility for WinAx {
     }
 }
 
+/// The control at a point of this process, as `button "Save"`; the nearest one
+/// around it that has a name. Never a password field.
+pub fn under(point: POINT, pid: u32) -> Option<String> {
+    // SAFETY: plain calls on COM objects made here and live elements.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let client: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
+        let walker = client.ControlViewWalker().ok()?;
+        let mut next = client.ElementFromPoint(point).ok();
+        for _ in 0..4 {
+            let e = next.filter(|e| e.CurrentProcessId().is_ok_and(|p| p as u32 == pid))?;
+            if e.CurrentIsPassword().map_or(true, |p| p.as_bool()) {
+                return None;
+            }
+            let name: String = e.CurrentName().ok()?.to_string().chars().take(80).collect();
+            let kind = e.CurrentControlType().ok()?.0;
+            if !name.trim().is_empty() {
+                return Some(format!("{} {name:?}", uia::role(kind)));
+            }
+            next = walker.GetParentElement(&e).ok();
+        }
+        None
+    }
+}
+
 /// The element at a screen point and the ones around it, for a click or a
 /// scroll by position where posted messages do nothing ([`crate::surface`]).
 /// The buttons, texts and progress bars of one window: control type, name, and
