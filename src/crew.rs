@@ -324,11 +324,17 @@ fn minutes(said: &str) -> Option<u64> {
 
 /// The start of an order that is still being spoken: "start claude in web ...".
 pub fn may_begin(said: &str) -> bool {
+    is_open(said) || config::load().is_ok_and(|c| heard(said, &c).is_some())
+}
+
+/// Whether it is for later, and what is to be done then is still to be said or may go on.
+pub fn is_open(said: &str) -> bool {
     let said = crate::instant::plain(said);
-    let Ok(settings) = config::load() else { return false };
     let is_time = || timetable::heard(&said).is_some_and(|(_, then)| then.is_empty());
     let begins = || WHEN.is_match(&said) || IN.captures(&said).is_some_and(|c| c.get(2).is_none()) || is_time();
-    heard(&said, &settings).is_some() || !settings.projects.is_empty() && begins()
+    // Also without sessions: what follows is not for now.
+    let is_later = |o| matches!(o, Order::After(..) | Order::In(..) | Order::Every(..));
+    begins() || config::load().is_ok_and(|c| heard(&said, &c).is_some_and(is_later))
 }
 
 /// Tell what the sessions have to say, as long as somebody listens.

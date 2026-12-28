@@ -160,6 +160,11 @@ pub fn may_begin(said: &str) -> bool {
     cfg!(windows) && (BEGINS.is_match(&plain(said)) || is_forget(said))
 }
 
+/// Whether what is to be done then is still to be said, or may go on.
+pub fn is_open(said: &str) -> bool {
+    cfg!(windows) && BEGINS.is_match(&plain(said)) && heard(said).is_none()
+}
+
 pub fn is_forget(said: &str) -> bool {
     FORGET.is_match(&plain(said))
 }

@@ -246,14 +246,18 @@ impl Early {
         self.running || self.rest.is_some()
     }
 
-    /// Whether this part has to wait until all is said. `begins`: it is the start of
-    /// something for later, like "when this is done".
-    fn holds(&mut self, said: &str, begins: bool) -> bool {
-        self.later = begins || self.later && !self.left.is_empty();
-        if self.later {
+    /// Whether this part has to wait until all is said.
+    fn holds(&mut self, said: &str) -> bool {
+        let start = said.trim_start().to_lowercase();
+        let adds = start.starts_with("then ") || start.starts_with("and then ");
+        // "Tell me when this is done" is whole: what follows is another request.
+        let begins = crew::is_open(said) || until::is_open(said);
+        self.later = begins || (adds || self.later) && !self.left.is_empty();
+        let holds = self.later || crew::may_begin(said) || until::may_begin(said);
+        if holds {
             self.left.push(said.into());
         }
-        self.later
+        holds
     }
 
     /// What is left for the AI, once all commands are done and all is said.
@@ -1779,10 +1783,7 @@ impl Orb {
         while !self.early.running
             && let Some(said) = self.early.waiting.pop_front()
         {
-            if self
-                .early
-                .holds(&said, crew::may_begin(&said) || until::may_begin(&said))
-            {
+            if self.early.holds(&said) {
                 continue;
             }
             crate::platform::let_others_show();
@@ -2676,13 +2677,30 @@ mod tests {
 
     #[test]
     fn what_follows_the_words_for_later_does_not_run_now() {
-        let mut e = Early::default();
-        assert!(!e.holds("scroll down", false));
-        assert!(e.holds("when this is done", true));
-        assert!(e.holds("press Publish", false), "it would be pressed at once");
-        e.rest = Some("and close it".into());
-        assert_eq!(e.end().as_deref(), Some("when this is done press Publish and close it"));
-        assert!(!e.holds("scroll down", false), "the next request is for now");
+        let mut starts = vec!["In 2 hours.", "Every day at 9."];
+        starts.extend(cfg!(windows).then_some("When this is done."));
+        for start in starts {
+            let mut e = Early::default();
+            assert!(!e.holds("Scroll down."));
+            assert!(e.holds(start), "{start}");
+            assert!(e.holds("Press Publish."), "{start}: it would be pressed at once");
+            e.rest = Some("And close it.".into());
+            let all = e.end().unwrap();
+            assert_eq!(all, format!("{start} Press Publish. And close it."));
+            assert!(!start.starts_with("When") || until::heard_then(&all).unwrap().1.is_some());
+            assert!(!e.holds("Scroll down."), "the next request is for now");
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_whole_order_does_not_hold_back_the_next_command() {
+        for whole in ["Tell me when this is done.", "Forget what waits."] {
+            let mut e = Early::default();
+            assert!(e.holds(whole), "{whole}");
+            assert!(!e.holds("Open Notepad."), "{whole}");
+            assert!(e.holds("Then press Publish."), "{whole}: that is for later");
+        }
     }
 
     #[test]
