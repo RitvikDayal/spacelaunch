@@ -23,7 +23,7 @@ use crate::orb::paint::{Liquid, Mood, Pose};
 use crate::orb::speaker::{self, Speaker};
 #[cfg(any(windows, target_os = "macos"))]
 use crate::orb::voice;
-use crate::{agent, config, keys, orb};
+use crate::{agent, config, keys, orb, phone, platform};
 
 pub const TITLE: &str = "SpaceLaunch settings";
 const DEEP: Color32 = Color32::from_rgb(0x1c, 0x2a, 0x44);
@@ -55,16 +55,18 @@ enum Page {
     Permissions,
     Memory,
     Sessions,
+    Phone,
     About,
 }
-const PAGES: [(Page, &str, Key); 7] = [
+const PAGES: [(Page, &str, Key); 8] = [
     (Page::Ais, "AIs", Key::Num1),
     (Page::Voice, "Voice", Key::Num2),
     (Page::Orb, "Orb", Key::Num3),
     (Page::Permissions, "Permissions", Key::Num4),
     (Page::Memory, "Memory", Key::Num5),
     (Page::Sessions, "Sessions", Key::Num6),
-    (Page::About, "About", Key::Num7),
+    (Page::Phone, "Phone", Key::Num7),
+    (Page::About, "About", Key::Num8),
 ];
 
 #[derive(Clone, Copy)]
@@ -207,6 +209,9 @@ struct Window {
     instructions: String,
     /// A project folder that is being typed.
     folder: String,
+    /// Whether there is a phone address, and whether it is on show.
+    phone: (bool, bool),
+    own_phone: String,
     mics: Vec<String>,
     /// Read when they are first shown, because macOS needs a program for it.
     #[cfg(any(windows, target_os = "macos"))]
@@ -413,6 +418,8 @@ impl Window {
             hotkey: settings["hotkey"].as_str().unwrap_or("Ctrl+Space").into(),
             instructions: settings["instructions"].as_str().unwrap_or_default().into(),
             folder: String::new(),
+            phone: (phone::address().is_some(), false),
+            own_phone: String::new(),
             mics: orb::microphones(),
             #[cfg(any(windows, target_os = "macos"))]
             voices: None,
@@ -1245,6 +1252,71 @@ impl Window {
         );
     }
 
+    fn phone(&mut self, ui: &mut Ui) {
+        let what = "When you are away from the computer: a message on your phone that a question waits, a request is done, or an AI session needs you. Off until you set it up.";
+        head(ui, "Phone", what);
+        if platform::idle().is_none() {
+            return soft(ui, "On Windows only so far.");
+        }
+        let mut did = None;
+        if !self.phone.0 {
+            soft(ui, "It uses ntfy, a free and open source app for Android and iPhone.");
+            ui.hyperlink_to("Get the app", "https://ntfy.sh/#subscribe-phone");
+            ui.add_space(12.0);
+            let create = Button::new(RichText::new("Create my address").color(DEEP).strong()).fill(ON);
+            if ui.add(create).clicked() {
+                did = Some(phone::create().map(|()| "Now add it in the app on your phone."));
+            }
+            ui.add_space(12.0);
+            let own = line(ui, WIDE_LABEL, "Your own server", |ui| {
+                let r =
+                    ui.add(field(&mut self.own_phone).hint_text(faint("https://my-server.example/my-secret-topic")));
+                r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) || ui.button("Use").clicked()
+            });
+            if own && !self.own_phone.trim().is_empty() {
+                did = Some(phone::save(&self.own_phone).map(|()| "Now add it in the app on your phone."));
+            }
+        } else {
+            let shown = self.phone.1.then(phone::address).flatten();
+            line(ui, WIDE_LABEL, "Address", |ui| {
+                ui.label(shown.as_deref().unwrap_or("Saved. Keep it to yourself."));
+                let b = if shown.is_some() { "Hide" } else { "Show" };
+                if ui.button(b).clicked() {
+                    self.phone.1 = !self.phone.1;
+                }
+            });
+            soft(
+                ui,
+                "In the ntfy app: +, then type the part after the last slash as the topic. With your own server, enter that too.",
+            );
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if ui.button("Send a test").clicked() {
+                    did = Some(phone::send("It works.").map(|()| "Sent. Look at your phone."));
+                }
+                if ui.button("Turn off").clicked() {
+                    did = Some(phone::remove().map(|()| "Off. You can remove the topic in the app too."));
+                }
+            });
+        }
+        ui.add_space(12.0);
+        for say in [
+            "Sent only when nobody has used the mouse or keyboard for two minutes after it happened, or 20 seconds for a question.",
+            "Requests and answers are not in the message. News of AI sessions and of windows you wait for is, with their names.",
+            "The message server can read it, and so can anyone who knows the address. SpaceLaunch must be open.",
+        ] {
+            soft(ui, say);
+        }
+        if let Some(did) = did {
+            self.phone = (phone::address().is_some(), false);
+            self.own_phone.clear();
+            self.note = match did {
+                Ok(said) => (GOOD, said.into()),
+                Err(e) => (BAD, e),
+            };
+        }
+    }
+
     fn about(&mut self, ui: &mut Ui) {
         let title = format!("SpaceLaunch {}", env!("CARGO_PKG_VERSION"));
         let what = "Lets the AI you already use see and use your apps. Free and open source (MIT).";
@@ -1327,6 +1399,7 @@ impl eframe::App for Window {
                     Page::Permissions => self.permissions(ui),
                     Page::Memory => self.memory(ui),
                     Page::Sessions => self.sessions(ui),
+                    Page::Phone => self.phone(ui),
                     Page::About => self.about(ui),
                 }
                 ui.label(RichText::new(&self.note.1).color(self.note.0));

@@ -145,6 +145,11 @@ pub fn is_unreadable() -> bool {
     false
 }
 
+/// How long nobody has used the mouse or the keyboard. None: not known here.
+pub fn idle() -> Option<std::time::Duration> {
+    None
+}
+
 pub fn let_others_show() {}
 
 /// shortcut: only Windows finds a window by its title; elsewhere a second one opens.

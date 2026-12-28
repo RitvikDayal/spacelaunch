@@ -38,6 +38,7 @@ use crate::hand::Consent;
 use crate::instant::{self, Overheard, PEEK, Plan};
 use crate::keys;
 use crate::link::{self, News, State};
+use crate::phone;
 use crate::platform::{self, ASK_SECONDS};
 use crate::practice::{Doing, Practice};
 use crate::until;
@@ -358,6 +359,7 @@ struct Orb {
     orders: Orders,
     /// Shown once nothing else is.
     crew_news: VecDeque<String>,
+    phone: phone::Watch,
     /// What was last said about them, until the AI answers. Not `answer` itself:
     /// a question mark there has the next request taken for a reply.
     crew_said: String,
@@ -584,6 +586,7 @@ impl Orb {
             crew,
             orders: Orders::default(),
             crew_news: VecDeque::new(),
+            phone: phone::Watch::default(),
             crew_said: String::new(),
             keys,
             _manager: manager,
@@ -1112,7 +1115,11 @@ impl Orb {
     fn hear_crew(&mut self) {
         while let Ok(c) = self.crew.1.try_recv() {
             match c {
-                Crew::News(n) => self.crew_news.push_back(n),
+                // An answer is not for the phone: it can hold what a session wrote.
+                Crew::News(n) => {
+                    self.phone.news(&n);
+                    self.crew_news.push_back(n);
+                }
                 Crew::Then(n, next) => {
                     self.crew_news.push_back(n);
                     self.next.push_back(next);
@@ -1167,6 +1174,23 @@ impl Orb {
             let news: Vec<_> = self.crew_news.drain(..).collect();
             self.say(&news.join("\n"));
         }
+    }
+
+    /// A message on the phone for what the user is not here to see.
+    fn tell_phone(&mut self) {
+        let end = match self.state {
+            _ if self.is_asked() => "The AI has a question for you.",
+            State::Stopped => "Your request was stopped before it was done.",
+            _ => "Your request is done.",
+        };
+        let asks = self.questions.front().map(|q| q.since);
+        self.phone.see(asks, self.has_work(), end);
+        let Some(text) = self.phone.due(platform::idle().unwrap_or_default()) else {
+            return;
+        };
+        // Without an address this does nothing.
+        // shortcut: a message that fails is lost without a word; the settings can send a test.
+        std::thread::spawn(move || phone::send(&text));
     }
 
     fn say(&mut self, what: &str) {
@@ -2475,6 +2499,7 @@ impl eframe::App for Orb {
         self.follow_mouse();
         self.guide_on(dt);
         self.run_next();
+        self.tell_phone();
         self.restyle();
         self.give_way();
         let pace = match self.calm {

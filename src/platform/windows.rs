@@ -20,9 +20,9 @@ use windows::Win32::UI::Controls::{
     POINTER_TYPE_INFO,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, INPUT, INPUT_0, INPUT_MOUSE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_CONTROL,
-    VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, GetLastInputInfo, INPUT, INPUT_0, INPUT_MOUSE, LASTINPUTINFO, MOUSE_EVENT_FLAGS,
+    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK,
+    MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Input::Pointer::{
     InjectSyntheticPointerInput, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_UP,
@@ -365,6 +365,20 @@ pub fn raise(title: &str) -> bool {
         let _ = SetForegroundWindow(h);
     }
     true
+}
+
+/// How long nobody has used the mouse or the keyboard.
+pub fn idle() -> Option<Duration> {
+    let mut last = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: `last` outlives the call and says its size.
+    unsafe { GetLastInputInfo(&mut last) }.as_bool().then(|| {
+        // SAFETY: a plain call. Both count in 32 bits and start over together.
+        let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
+        Duration::from_millis(now.wrapping_sub(last.dwTime).into())
+    })
 }
 
 /// Let the AI's program bring an app to the front: only the program the user
