@@ -4,6 +4,8 @@ use spacelaunch_client_core::backend::Backends;
 use spacelaunch_client_core::privacy::TargetBinding;
 use spacelaunch_client_core::session::UserMonitor;
 
+use crate::timetable::Now;
+
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod os;
@@ -42,6 +44,36 @@ pub fn is_page(id: &str) -> bool {
 /// No answer is a no. Codex drops a tool call after 60 seconds, and a late
 /// yes must not act after that.
 pub const ASK_SECONDS: u64 = 40;
+
+/// The user's own date and time.
+#[cfg(windows)]
+pub fn clock() -> Now {
+    // SAFETY: it takes nothing and only returns the time.
+    let t = unsafe { ::windows::Win32::System::SystemInformation::GetLocalTime() };
+    Now {
+        day: format!("{}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay),
+        weekday: usize::from(t.wDayOfWeek + 6) % 7,
+        minute: t.wHour * 60 + t.wMinute,
+    }
+}
+
+/// The user's own date and time.
+#[cfg(unix)]
+pub fn clock() -> Now {
+    // SAFETY: both get a place of ours that is as large as they need, and all
+    // zeros are a valid value for it. A null in the first only means "return it".
+    let t = unsafe {
+        let (now, mut t) = (libc::time(std::ptr::null_mut()), std::mem::zeroed());
+        libc::localtime_r(&now, &mut t);
+        t
+    };
+    let small = |n: libc::c_int| u16::try_from(n).unwrap_or(0);
+    Now {
+        day: format!("{}-{:02}-{:02}", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday),
+        weekday: usize::from(small(t.tm_wday) + 6) % 7,
+        minute: small(t.tm_hour) * 60 + small(t.tm_min),
+    }
+}
 
 pub struct Opened {
     pub backends: Backends,
