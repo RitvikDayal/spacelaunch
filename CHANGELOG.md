@@ -5,7 +5,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 ## Unreleased
 
 **Fixed**
-- Windows: after a pause, the first picture your AI got could show the app as it was seconds before. It is the current one now.
+- Windows: after a pause, the first picture your AI got could show the app as it was seconds before. It now waits a moment for the current one.
 - Windows: after a window got bigger, your AI saw only its old area, with black around it, until the app drew something again. It sees all of it at once now.
 
 **Faster**
