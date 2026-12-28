@@ -5,6 +5,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 ## Unreleased
 
 **New**
+- AI sessions that repeat: "every weekday at 9, start claude in web to run the tests". It survives a restart. If the computer was asleep, it runs later that day, and never twice. "What's running" lists what repeats, "forget what repeats" drops it.
 - Your words: list the names and terms you use in the settings under Voice, and it writes them right far more often when you say them. In our test with 24 names in 144 sentences from computer voices, 119 were right instead of 47. Everyday sentences stayed as they were.
 
 ## 0.11.2 (2026-12-28)

@@ -56,6 +56,8 @@ pub struct Config {
     pub local_speech: &'static voice::Speech,
     /// Names and terms the user says, as they are written.
     pub words: Vec<String>,
+    /// Sessions that start again and again.
+    pub repeat: Vec<crate::timetable::Entry>,
     /// What the user wants every AI to know or do.
     pub instructions: String,
     /// Part of the microphone's name; None is the system's default.
@@ -311,6 +313,7 @@ pub(crate) fn parse(text: &str) -> Result<Config, String> {
         "speech",
         "languages",
         "words",
+        crate::timetable::KEY,
         "instructions",
         "mic",
         "skills",
@@ -450,6 +453,7 @@ pub(crate) fn parse(text: &str) -> Result<Config, String> {
         speech,
         local_speech,
         words: own,
+        repeat: crate::timetable::read(&v[crate::timetable::KEY])?,
         instructions: instructions.into(),
         mic,
         hotkey: (hotkey.into(), key),

@@ -81,6 +81,7 @@ Hold the orb or **Ctrl+Space**, say what you want, and let go. A short click ope
 | "tell the money manager session to add a test" | It goes on, and still knows the talk |
 | "when the money manager session is done, tell it to run the tests", "after the web session is done, start codex in api to update the client" | It waits for that session, also for hours, and says what it did. "What's running" lists what waits, "forget what waits" drops it. The orb has to stay open |
 | "in 2 hours, start claude in web to run the tests" | It waits that long, in minutes or hours, and then does it; good for when a limit resets. If the computer was asleep, it does it on waking. Say the time first. "Forget what waits" drops it too |
+| "every weekday at 9, start claude in web to run the tests", "every Monday and Thursday at 5 pm, ..." | It starts a new session at that time, also after a restart. If the computer was asleep or the orb closed, it does it later the same day, and never twice. "What's running" lists it, "forget what repeats" drops all of them |
 | "what did the money manager session say", "open the ... session", "stop the ... session" | Its last answer; the talk in a terminal; the end of it |
 
 None of this needs an AI of its own. Your AI can do the same for you, but only in the folders you named, and you are asked before it starts, tells, opens or stops one. It reads their answers without asking. While hands-free is on, only the questions work by voice, because a video could say the rest. Each session uses the plan or key of its own app, with that app's own rules on what it may do; without a window, Codex may only change files in its folder. Claude Code sessions that ask for a permission wait until you open them.
@@ -198,6 +199,7 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
 - `speech`: an online speech service. Leave it out to keep your voice on this computer.
 - `languages`: `english`, or `european` for 25 languages. For any other language, use `speech`.
 - `words`: up to 50 names and terms it should expect when you speak, written as you want to see them. They count from the next recording on. List a first and a last name separately. The model on this computer skips one with a sign that it cannot write, such as "+", "#", "&" or ":". A `speech` service gets all of them with every recording.
+- `repeat`: the AI sessions that start again and again, such as `{ "when": "every weekday at 9:00", "who": "claude", "folder": "...", "task": "run the tests" }`. Easier by voice, see above.
 - `instructions`: what you want every AI to know or do. They go to Claude and to models you use by key or on this computer; other AI apps have a file of their own for this.
 - `skills`: the folder for what it learned; without it, a `skills` folder beside the settings. What has worked only once is in `practice.json` beside the settings.
 - `notes`: a folder of your own notes the AI may search, for example an Obsidian vault. Without it, it has none.
