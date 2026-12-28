@@ -1089,10 +1089,14 @@ impl Hand {
             let by_name = self.in_names(&line).unwrap_or_else(|| r.clone());
             let seq = |hand: &Self| hand.wire.0.borrow().meta.as_ref().map(|m| m.seq);
             let last = seq(self);
-            let allowed = self.permit(&line, &cmd);
-            let may = allowed.is_ok();
             let enter = |k: &String| normalize_key(k, cfg!(windows)).as_deref() == Some("return");
             let is_enter = matches!(&line, Line::Press { keys } if keys.iter().any(enter));
+            // Before the check, so that nothing comes between that and the key.
+            let on_link = self.on_link(&line);
+            let leads = (is_enter || on_link.is_some()) && is_browser(&self.app);
+            let bar = leads.then(|| platform::bar(&self.app)).flatten();
+            let allowed = self.permit(&line, &cmd);
+            let may = allowed.is_ok();
             let look = match is_enter && may {
                 // Another look here would leave time for a dialog that nobody checked.
                 true if seq(self) != last => self.last_view().ok(),
@@ -1101,10 +1105,9 @@ impl Hand {
             };
             let leaves_page = match &look {
                 Some(look) => Some(look.elements.clone()),
-                None => self.on_link(&line),
+                None => on_link,
             };
-            let leads = leaves_page.filter(|_| may && is_browser(&self.app));
-            leaves = leads.map(|before| (before, platform::bar(&self.app)));
+            leaves = leaves_page.filter(|_| may && leads).map(|before| (before, bar));
             let ran = allowed.and_then(|()| self.run(&sent, &line, &cmd));
             if ran.is_err() {
                 leaves = None;
@@ -1270,7 +1273,7 @@ impl Hand {
                 let (is_loading, came) = (is_stop || is_loading(before, now), !page_missing(&self.app, now));
                 was_loading |= is_loading;
                 // The old page changes too, while the new one is on its way.
-                let is_there = address(now) != address(before) || was_loading && !is_loading;
+                let is_there = !is_loading && (was_loading || address(now) != address(before));
                 let is_new = page_name(now) != page_name(before) || is_there && inside(now) != inside(before);
                 if is_new && came {
                     if now.len() == last {
