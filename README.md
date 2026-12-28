@@ -142,7 +142,7 @@ Known names: `claude`, `chatgpt` or `codex`, `gemini`, `grok`, `cursor`, `copilo
 
 **How it looks.** In the settings under Orb: small, medium or large, with or without movement, and whether it shrinks to a small dot while idle.
 
-**More than one request.** Ask again while the orb is working: Claude Code takes it in at once, and with other AIs it waits its turn, up to five. A waiting request is about the app you were in when you said it. Esc twice drops them all, and so does one that fails, because the next can depend on it.
+**More than one request.** Ask again while the orb is working: Claude Code takes it in at once, and AIs used with a key or an address before their next step. With other apps, such as Cursor, it waits its turn, up to five. A waiting request is about the app you were in when you said it. Esc twice drops them all, and so does one that fails, because the next can depend on it.
 
 **A plan you already pay for, behind the orb.** Besides Claude Code, the orb can use any AI app that speaks the [Agent Client Protocol](https://agentclientprotocol.com). For a ChatGPT plan, run `npm install -g @agentclientprotocol/codex-acp`, sign in once with `codex login`, and say "use codex to ...". The app gets SpaceLaunch's tools only: SpaceLaunch refuses it any other tool, and closes it if it runs a command or changes a file by itself. An app that does so without a word cannot be caught. For another app, give its command: `"agents": { "mine": { "run": ["mine"], "acp": ["mine", "acp"] } }`.
 
