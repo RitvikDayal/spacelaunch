@@ -89,7 +89,7 @@ None of this needs an AI of its own. Your AI can do the same for you, but only i
 
 **It learns, whichever AI does the work.** SpaceLaunch keeps the steps that worked for a request, with what you said as a blank: "search for tides" becomes "search for ...". The next time, the AI gets them as a hint. When the same steps have worked twice, or at once when you add "and remember how to do this", they are saved in a small text file per app that you can read and change, and from then on the task runs without an AI. The orb tells you when it could not save one: that happens when a request has two different values ("replace red with blue"), goes through several apps, or uses a button named after your words. If it stops working, the AI takes over, and its new way replaces the old one once it has worked twice. On a website it does not know by name, this starts once there is a file for that site; the AI can write the first one. Requests with "this" or "again", places on the screen, and text the AI made up are not kept. When it is stuck it asks you how you do it, and remembers the answer.
 
-**Your voice** is turned into text on this computer by NVIDIA's [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) model (CC BY 4.0). It knows English; `"languages": "european"` in the settings picks the version for 25 European languages, such as French, German, Italian, Polish, Portuguese and Spanish, which hears by itself which one you speak. Commands that need no AI, such as "scroll down", are English only. The first time, it downloads about 660 MB and checks it. It takes about 800 MB of memory while you talk, and lets go of it after five minutes. The microphone is open only while you hold, on the first run's page that tries it, and while hands-free is on. With `speech` in the settings, the audio goes to the service you name instead.
+**Your voice** is turned into text on this computer by NVIDIA's [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) model (CC BY 4.0). It knows English; `"languages": "european"` in the settings picks the version for 25 European languages, such as French, German, Italian, Polish, Portuguese and Spanish, which hears by itself which one you speak. Commands that need no AI, such as "scroll down", are English only. Names it gets wrong go under "Your words" in the settings: in our test with 24 names in 144 sentences from computer voices, it got 119 right with them and 47 without. Understanding then takes up to a third longer, and in minutes of dictation a few more small words can be wrong. The first time, it downloads about 660 MB and checks it. It takes about 800 MB of memory while you talk, and lets go of it after five minutes. The microphone is open only while you hold, on the first run's page that tries it, and while hands-free is on. With `speech` in the settings, the audio goes to the service you name instead.
 
 **The voice that answers** is one of your system's, if you switch reading aloud on. On Windows and macOS you can also pick a natural one, [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (Apache 2.0). It runs on your computer and sounds much more like a person, but it downloads 360 MB, starts one to four seconds later, takes about 550 MB of memory while it reads, and knows English only. The Voice page of the settings says so before it downloads anything, and can delete it again.
 
@@ -184,6 +184,7 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
   "hotkey": "Ctrl+Space",
   "mic": "realtek",
   "languages": "english",
+  "words": ["Priya", "Grafana", "kubectl"],
   "instructions": "Call me Sam. Use Outlook for mail.",
   "speech": { "url": "https://api.openai.com/v1", "model": "MODEL", "key_env": "OPENAI_API_KEY" },
   "skills": "C:/Users/me/notes/app-skills",
@@ -196,6 +197,7 @@ The same settings are in a file: `%APPDATA%\spacelaunch\config.json` on Windows,
 - `hotkey`: held to talk. `mic`: part of a microphone's name; without it, the system's default.
 - `speech`: an online speech service. Leave it out to keep your voice on this computer.
 - `languages`: `english`, or `european` for 25 languages. For any other language, use `speech`.
+- `words`: up to 50 names and terms it should expect when you speak, written as you want to see them. They count from the next recording on. With the English model, one with a letter that English does not have, such as "ä", does nothing. A `speech` service gets them with every recording.
 - `instructions`: what you want every AI to know or do. They go to Claude and to models you use by key or on this computer; other AI apps have a file of their own for this.
 - `skills`: the folder for what it learned; without it, a `skills` folder beside the settings. What has worked only once is in `practice.json` beside the settings.
 - `notes`: a folder of your own notes the AI may search, for example an Obsidian vault. Without it, it has none.
