@@ -52,6 +52,13 @@ use crate::winlist;
 
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 const FIRST_FRAME_WAIT: Duration = Duration::from_secs(2);
+/// How many frames Windows keeps for us. When all are taken it drops the newer ones.
+const FRAMES: i32 = 2;
+/// The newest one comes within this time once there is room again.
+const FRESH: Duration = Duration::from_millis(100);
+/// The first one after a new size comes within this time. While the user drags an
+/// edge, each has another size.
+const RESIZED: Duration = Duration::from_millis(500);
 /// More than a first picture may take.
 const PATIENCE: Duration = Duration::from_secs(4);
 /// After no answer, windows draw themselves for this long.
@@ -171,6 +178,7 @@ fn drain_frames<T>(
 /// One open capture: an item (monitor or window), its frame pool and session,
 /// and the last frame (Windows only sends a frame when something changed).
 struct Stream {
+    item: GraphicsCaptureItem,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     size: SizeInt32,
@@ -180,11 +188,16 @@ struct Stream {
 impl Stream {
     fn open(d3d: &D3d, item: GraphicsCaptureItem) -> Result<Stream, String> {
         let size = item.Size().map_err(err("item size"))?;
-        let pool =
-            Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d.winrt, FORMAT, 2, size).map_err(err("frame pool"))?;
+        Stream::sized(d3d, item, size)
+    }
+
+    fn sized(d3d: &D3d, item: GraphicsCaptureItem, size: SizeInt32) -> Result<Stream, String> {
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d.winrt, FORMAT, FRAMES, size)
+            .map_err(err("frame pool"))?;
         let session = pool.CreateCaptureSession(&item).map_err(err("session"))?;
         session.StartCapture().map_err(err("start"))?;
         Ok(Stream {
+            item,
             pool,
             session,
             size,
@@ -194,23 +207,25 @@ impl Stream {
 
     /// The newest frame: drain what Windows queued, keep the last, read it
     /// back. Waits for the first frame; later, an unchanged screen reuses the
-    /// previous one.
+    /// previous one. When there was no room left, or the size changed, it waits
+    /// for the next one.
     fn latest(&mut self, d3d: &D3d) -> Result<&Bgra, String> {
-        let deadline = Instant::now()
-            + if self.last.is_none() {
-                FIRST_FRAME_WAIT
-            } else {
-                Duration::ZERO
-            };
+        let start = Instant::now();
+        let (mut is_first, mut is_old) = (true, false);
+        let mut patience = FRESH;
         loop {
+            let mut many = 0;
             let newest = drain_frames(
-                || self.pool.TryGetNextFrame(),
+                || self.pool.TryGetNextFrame().inspect(|_| many += 1),
                 |frame| {
                     let _ = frame.Close();
                 },
             )
             .inspect_err(|_| self.last = None)
             .map_err(err("next frame"))?;
+            // Whatever comes after the first time had room.
+            let was_full = std::mem::take(&mut is_first) && many >= FRAMES;
+            is_old |= was_full;
             if let Some(f) = newest {
                 // A failed read consumes the update. An empty poll afterwards
                 // must not present the previous pixels as current.
@@ -229,17 +244,21 @@ impl Stream {
                     let texture: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(err("texture"))?;
                     let img = d3d.read(&texture, content);
                     let _ = f.Close();
+                    is_old = was_full;
                     if content.Width != self.size.Width || content.Height != self.size.Height {
-                        // The window or monitor changed size: new buffers for the next frames.
-                        self.pool
-                            .Recreate(&d3d.winrt, FORMAT, 2, content)
-                            .map_err(err("recreate"))?;
-                        self.size = content;
+                        // This one is cut to the old size. With only new buffers, the next
+                        // would come when the app draws again; a new capture has one at once.
+                        *self = Stream::sized(d3d, self.item.clone(), content)?;
+                        (is_old, patience) = (true, RESIZED);
                     }
                     self.last = Some(img?);
                 }
             }
-            if self.last.is_some() || Instant::now() >= deadline {
+            let is_done = match self.last {
+                Some(_) => !is_old || start.elapsed() >= patience,
+                None => start.elapsed() >= FIRST_FRAME_WAIT,
+            };
+            if is_done {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -277,6 +296,16 @@ impl Kept {
         // Pictures of one device cannot be read with another.
         self.streams.clear();
         Ok(self.d3d.insert(D3d::new()?).clone())
+    }
+
+    /// After an error the next look starts with a new one.
+    fn latest(&mut self, key: (u64, isize), d3d: &D3d) -> Result<Bgra, String> {
+        let stream = self.streams.get_mut(&key).ok_or("capture: no stream")?;
+        let image = stream.latest(d3d).cloned();
+        if image.is_err() {
+            self.streams.remove(&key);
+        }
+        image
     }
 }
 
@@ -387,8 +416,7 @@ fn window_stream(kept: &mut Kept, owner: u64, hwnd: isize) -> Result<Picture, St
         };
         free.insert(Stream::open(&d3d, item)?);
     }
-    let image = kept.streams.get_mut(&key).unwrap().latest(&d3d)?;
-    Ok(Picture::Taken(image.clone()))
+    kept.latest(key, &d3d).map(Picture::Taken)
 }
 
 fn monitor_stream(kept: &mut Kept, owner: u64, key: isize, monitor: isize) -> Result<Bgra, String> {
@@ -400,7 +428,7 @@ fn monitor_stream(kept: &mut Kept, owner: u64, key: isize, monitor: isize) -> Re
             unsafe { interop()?.CreateForMonitor(HMONITOR(monitor as *mut _)) }.map_err(err("monitor item"))?;
         free.insert(Stream::open(&d3d, item)?);
     }
-    kept.streams.get_mut(&key).unwrap().latest(&d3d).cloned()
+    kept.latest(key, &d3d)
 }
 
 fn interop() -> Result<IGraphicsCaptureItemInterop, String> {
