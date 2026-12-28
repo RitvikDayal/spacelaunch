@@ -746,6 +746,11 @@ impl Orb {
         self.orders.open > 0 || [&self.brain, &self.quick].into_iter().flatten().any(|b| b.busy)
     }
 
+    /// Something runs, or will as soon as it can.
+    fn has_work(&self) -> bool {
+        self.working() || !self.next.is_empty()
+    }
+
     fn hold(&mut self) {
         self.speaker.hush();
         if self.in_pages() {
@@ -825,7 +830,9 @@ impl Orb {
             Heard::Text(t) if self.over_answer(&t) => {}
             Heard::Text(t) => match instant::overheard(&t, !self.questions.is_empty()) {
                 Some(Overheard::StopListening) => self.flip_hands_free(),
-                Some(Overheard::No) => self.answer(false),
+                Some(Overheard::Stop) if self.has_work() => self.halt(),
+                Some(Overheard::Stop) if self.questions.is_empty() => self.speaker.hush(),
+                Some(Overheard::Stop | Overheard::No) => self.answer(false),
                 Some(Overheard::Request) => {
                     let _ = self.order(&t, true) || self.submit(&t);
                 }
@@ -846,8 +853,10 @@ impl Orb {
         }
         self.cut = converse::cut_note(self.speaker.heard());
         self.speaker.hush();
-        if instant::overheard(said, false) == Some(Overheard::StopListening) {
-            return false;
+        match instant::overheard(said, false) {
+            Some(Overheard::StopListening) => return false,
+            Some(Overheard::Stop) if self.has_work() => return false,
+            _ => {}
         }
         // A question on show is not answered by what was said over the answer.
         if !self.questions.is_empty() {
@@ -1130,6 +1139,8 @@ impl Orb {
     /// The next request that waits, once the answer before it was there to read.
     fn run_next(&mut self) {
         let talks = self.talk.on || self.talk.reading || self.typing.is_some() || !self.questions.is_empty();
+        // A "stop" while it reads is about the answer.
+        let talks = talks || self.speaker.is_speaking();
         if talks || self.working() || self.ring.is_some() || self.state != State::Idle || !self.text.is_empty() {
             return;
         }
@@ -1485,10 +1496,16 @@ impl Orb {
         if self.talk.stop() || listened {
             self.voice.cancel();
         }
+        self.halt();
+    }
+
+    /// End the work, but go on listening when hands-free.
+    fn halt(&mut self) {
         self.orders.stop();
         // Dropping it ends it, and with it the sharing.
         (self.brain, self.doing, self.untouched) = (None, None, None);
         self.given_up = None;
+        self.cut.clear();
         self.practice.is_over();
         if self.quick.as_ref().is_some_and(|q| q.busy) {
             self.quick = None;
