@@ -79,8 +79,13 @@ pub fn heard(said: &str) -> Option<(Option<Times>, &str)> {
         .map_or(&c[1], |p| p.as_str())
         .trim()
         .to_lowercase();
-    let minute = c.get(3).and_then(|at| minute(at.as_str(), &part));
     let named = c[1].to_lowercase();
+    let is_any_day = ["day", "evening", "night"].contains(&named.as_str());
+    let minute = c
+        .get(3)
+        .and_then(|at| minute(at.as_str(), &part))
+        // "Monday night at 1" is on Tuesday.
+        .filter(|m| is_any_day || *m >= 6 * 60 || !["evening", "night"].contains(&part.as_str()));
     let mut days = [true; 7];
     match named.as_str() {
         "weekday" => days[5..].fill(false),
@@ -134,7 +139,8 @@ fn minute(said: &str, part: &str) -> Option<u16> {
         (Some("a"), _) => hour % 12,
         (Some(_), _) => hour % 12 + 12,
         // Midnight, and "every night at 2" is after it.
-        (_, "evening" | "night") if hour == 12 => 0,
+        (_, "evening" | "night" | "morning") if hour == 12 => 0,
+        (_, "evening") if hour < 4 => return None,
         (_, "night") if hour < 6 => hour,
         (_, "afternoon" | "evening" | "night") if (1..12).contains(&hour) => hour + 12,
         _ => hour,
@@ -214,7 +220,8 @@ fn done_file() -> Result<PathBuf, String> {
 fn read_done() -> Result<Done, String> {
     let file = done_file()?;
     match std::fs::read_to_string(&file) {
-        Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display())),
+        Ok(text) => serde_json::from_str(&text)
+            .map_err(|e| format!("{}: {e}. \"Forget what repeats\" lets you begin again.", file.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Done::new()),
         Err(e) => Err(format!("{}: {e}", file.display())),
     }
@@ -256,13 +263,18 @@ pub fn add(new: Entry) -> Result<(), String> {
 
 /// How many there were.
 pub fn clear() -> Result<usize, String> {
+    let _one = DONE.lock().map_err(|e| e.to_string())?;
     let n = config::load()?.repeat.len();
     if n > 0 {
         config::change(|v| {
             v.as_object_mut().map(|v| v.remove(KEY));
         })?;
     }
-    Ok(n)
+    // Also the way out when it is damaged.
+    match std::fs::remove_file(done_file()?) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
+        _ => Ok(n),
+    }
 }
 
 /// The next one whose time has come today. It counts as done before it begins, so
@@ -316,6 +328,8 @@ mod tests {
             ("every day at 6 in the evening", "Every day at 18:00"),
             ("every night at 12", "Every day at 0:00"),
             ("every day at nine forty five pm", "Every day at 21:45"),
+            ("every day at 12 in the morning", "Every day at 0:00"),
+            ("every Friday night at 11", "Every Friday at 23:00"),
             ("every evening at 12", "Every day at 0:00"),
             ("every afternoon at 12", "Every day at 12:00"),
             ("every day at 9\u{2026}", "Every day at 9:00"),
@@ -332,6 +346,9 @@ mod tests {
             "every morning",
             "every day at 25",
             "every day at 13 pm",
+            "every evening at 1",
+            "every Monday night at 12",
+            "every Friday night at 2",
             "every day at 9:75",
         ] {
             let said = format!("{unclear}, {start}");

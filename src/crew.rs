@@ -178,7 +178,14 @@ static IN: LazyLock<Regex> = LazyLock::new(|| {
 static IT: LazyLock<Regex> = LazyLock::new(|| re(r"^(tell|read(?: me)?|open|stop) it\b"));
 static FORGET: LazyLock<Regex> =
     LazyLock::new(|| re(r"^(?:forget|cancel|drop) what(?: waits|(?:'s| is|\u{2019}s) waiting)$"));
-static START_LATER: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:every|each) .*?\b((?:start|launch|run) .+)$"));
+/// Something that is to repeat, in words that `timetable` may not know.
+static START_LATER: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"^(?:(?:every|each) (?:(?:single|other|second|third|few|half|\d+\S*) )?(?:\w*days?|weekends?|weeks?|months?|mornings?|afternoons?|evenings?|nights?|noon|midnight|hours?|minutes?)\b",
+        r"|(?:daily|hourly|weekly|nightly)\b|on (?:weekends|\w+days)\b|at .{1,30}? (?:every|each|daily|on \w+days)\b)",
+        r".*?\b(?:start|launch|run|ask|tell|use|have|get|let) (.+)$"
+    ))
+});
 static FORGET_EVERY: LazyLock<Regex> =
     LazyLock::new(|| re(r"^(?:forget|cancel|drop|stop) (?:what|everything that) repeats$"));
 static STOP: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:stop|end|cancel|quit)(?: the| my)? (.+?) session$"));
@@ -212,7 +219,11 @@ pub fn heard(said: &str, settings: &Config) -> Option<Order> {
     }
     // Only a new session with a task can repeat. An AI would do it now, so what is
     // not clear must not get there.
-    let start = || START_LATER.captures(said).and_then(|c| heard(&c[1], settings));
+    let start = || {
+        START_LATER
+            .captures(said)
+            .and_then(|c| heard(&format!("start {}", &c[1]), settings))
+    };
     if let Some(order) = then.or_else(start) {
         return Some(Order::Every(None, Box::new(order)));
     }
@@ -1777,10 +1788,20 @@ mod tests {
             "every day at 9 start claude in web",
             "every weekday at half past nine, start claude in web to run the tests",
             "every other day at 9, start claude in web to run the tests",
+            "every weekday at 9, ask claude in web to run the tests",
+            "at 9 every weekday, start claude in web to run the tests",
+            "daily at 9, start claude in web to run the tests",
+            "on weekdays at 9 have claude in web to run the tests",
+            "every hour run claude in web to run the tests",
         ] {
             assert!(matches!(hear(unclear), Some(Order::Every(None, _))), "{unclear}");
         }
-        for other in ["every day at 9 scroll down", "every start is hard"] {
+        for other in [
+            "every day at 9 scroll down",
+            "every start is hard",
+            "every test fails, start claude in web to fix them",
+            "each time I run claude in web, it fails, why",
+        ] {
             assert_eq!(hear(other), None, "{other}");
         }
         assert_eq!(hear("forget what repeats"), Some(Order::ForgetEvery));

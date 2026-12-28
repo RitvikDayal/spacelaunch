@@ -190,6 +190,7 @@ pub fn is_changed_by_others() -> bool {
 /// The user has seen these settings and wants them.
 pub fn accept(seen: &Value) -> Result<(), String> {
     let path = path().ok_or("no settings folder")?;
+    let _one = lock(&path)?;
     let text = text_of(&path)?;
     if read(&text)? != *seen {
         return Err("They changed again. Close this window and open it once more.".into());
@@ -219,14 +220,21 @@ pub fn change(edit: impl FnOnce(&mut Value)) -> Result<(), String> {
     change_in(&path().ok_or("no settings folder")?, edit)
 }
 
-fn change_in(path: &Path, edit: impl FnOnce(&mut Value)) -> Result<(), String> {
-    // The orb and the settings window can write at the same moment. Dropping it unlocks.
-    let _one = path
-        .parent()
+/// The orb and the settings window can write at the same moment. Dropping it unlocks.
+fn lock(path: &Path) -> Result<std::fs::File, String> {
+    path.parent()
         .map_or(Ok(()), std::fs::create_dir_all)
         .and_then(|()| std::fs::File::create(path.with_extension("lock")))
-        .and_then(|f| f.lock().map(|()| f))
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+        .and_then(|f| match f.lock() {
+            // Some network folders have no locks.
+            Err(e) if e.kind() != std::io::ErrorKind::Unsupported => Err(e),
+            _ => Ok(f),
+        })
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn change_in(path: &Path, edit: impl FnOnce(&mut Value)) -> Result<(), String> {
+    let _one = lock(path)?;
     let (before, ours) = look(path)?;
     let ours = ours && is_marked();
     let mut v = read(&before)?;
