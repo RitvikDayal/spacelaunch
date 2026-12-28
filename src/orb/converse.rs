@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 const SPEECH: f32 = 0.04;
 /// At the start of an answer. A microphone that filters out the speakers needs a
 /// moment for it, and some of the orb's voice gets through until then.
-const SPEECH_AT_FIRST: f32 = 0.12;
+const SPEECH_AT_FIRST: f32 = 0.2;
 const AT_FIRST: Duration = Duration::from_secs(3);
 /// This long without a break, or it was a click.
 const LONG_ENOUGH: Duration = Duration::from_millis(90);
