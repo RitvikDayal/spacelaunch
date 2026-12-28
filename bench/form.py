@@ -67,6 +67,7 @@ def edge():
 
 
 def open_form(profile, name):
+    go_on()
     subprocess.Popen([edge(), "--app=" + FORM + "#" + name[3:], "--user-data-dir=" + profile, "--no-first-run"])
     end = time.time() + 15
     while not windows(name + " "):
@@ -149,6 +150,7 @@ def one_run(exe, config, profile, note):
     app = None
     try:
         window = open_form(profile, name)
+        go_on()
         app = SpaceLaunch(exe, config)
         app.call("attach", app="msedge")
         saved = []
@@ -246,11 +248,13 @@ def check():
         closed[0].wait(5)
     presses = iter([0, 1, 1, 0, 1])
     watch_esc(lambda: next(presses))
-    real, globals()["open_form"] = open_form, lambda *_: go_on()
-    _, run = one_run("", "", "", "")
+    real = open_form
+    for opened in real, lambda *_: None:
+        globals()["open_form"] = opened
+        _, run = one_run("", "", "", "")
+        assert stopped(run), run
     globals()["open_form"] = real
     ESC.clear()
-    assert stopped(run), run
     runs = {"short": [{"ok": True, "ms": 900}, {"ok": False, "ms": 100}, {"ok": True, "ms": 1100}], "long": [{"ok": False, "ms": None}]}
     lines = table({"runs": runs}).splitlines()
     assert lines[2] == "| short | 2 of 3 | 1.00 s | 0.90 s | 1.10 s |", lines[2]
