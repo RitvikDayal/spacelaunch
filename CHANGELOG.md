@@ -5,7 +5,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 ## Unreleased
 
 **New**
-- A new step, `check "text"`: a taught task goes on only when the selected cell or control says just that. For a sort in Excel, "Net revenue" is then no longer taken for "Revenue": the task stops, and your AI takes over. Only for tasks taught from now on.
+- A new step, `check "text"`: a taught task goes on only when the selected cell or control says just that. In Excel, a task with this step no longer takes "Net revenue" for "Revenue": it stops, and your AI takes over. Your AI is told to add the step to what you teach from now on; tasks you taught before stay as they are. Tried in Excel on Windows only.
 
 **Fixed**
 - "Remember how to do this" could save the place of a column, such as cell C2, instead of its name. Then the task failed for another column, or could work in the wrong one after the columns moved. The AI is now told to find what you named by its name.

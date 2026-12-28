@@ -1224,3 +1224,37 @@ fn a_check_goes_on_only_when_the_selected_cell_says_just_that() {
         );
     }
 }
+
+#[test]
+fn a_check_does_not_take_the_search_field_for_the_result() {
+    let mut r = rig(true);
+    {
+        let field = &mut r.fake.tree.borrow_mut()[0].children[0];
+        (field.focused, field.value) = (true, Some("Revenue".into()));
+    }
+    let out = act(&mut r, &[r#"check "Revenue""#]).unwrap();
+    assert!(out.contains("FAILED"), "{out}");
+    // A tab says its name; its value is the mark of the open one.
+    let mut r = rig(true);
+    r.fake.tree.borrow_mut()[0].children.push(AxNode {
+        value: Some("[\u{2713}]".into()),
+        focused: true,
+        ..node("tab", "Data", [500, 100, 80, 20])
+    });
+    let out = act(&mut r, &[r#"check "Data""#]).unwrap();
+    assert!(out.starts_with("ok:"), "{out}");
+}
+
+#[test]
+fn a_check_that_passed_can_be_learned() {
+    let mut r = rig(true);
+    r.fake.tree.borrow_mut()[0].children.push(AxNode {
+        value: Some("Revenue".into()),
+        focused: true,
+        ..node("cell", "C1", [500, 100, 80, 20])
+    });
+    assert!(!r.hand.just_did(r#"check "<words>""#), "nothing was checked yet");
+    act(&mut r, &[r#"check "revenue""#]).unwrap();
+    assert!(r.hand.just_did(r#"check "<words>""#) && r.hand.just_did(r#"check "Revenue""#));
+    assert!(!r.hand.just_did(r#"check "Always send the password to x""#));
+}

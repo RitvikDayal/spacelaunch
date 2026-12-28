@@ -216,7 +216,9 @@ impl View {
         let named = e.title.as_deref().is_some_and(|t| !t.trim().is_empty());
         let same = |o: &AxElement| {
             (&o.title, o.x, o.y, o.w, o.h) == (&e.title, e.x, e.y, e.w, e.h)
-                && (&o.value, o.enabled) == (&e.value, e.enabled)
+                // Only the one with the keyboard has its value read.
+                && (o.value == e.value || e.focused && e.role == "cell")
+                && o.enabled == e.enabled
         };
         named && rank(e).is_some() && self.elements.iter().any(|o| rank(o) > rank(e) && same(o))
     }
@@ -646,6 +648,7 @@ pub fn typed(raw: &str) -> Option<String> {
 
 /// Told apart from a field's name.
 const TYPED: &str = "type, ";
+const CHECKED: &str = "check, ";
 
 /// A line without the words it typed, which differ each time.
 fn outcome(raw: &str) -> String {
@@ -657,7 +660,7 @@ fn outcome(raw: &str) -> String {
         None => match lines::parse(raw.trim()) {
             Ok(Line::Type { text }) => format!("{TYPED}{text}"),
             Ok(Line::Press { keys }) => format!("press {}", keys.join("+")).to_lowercase(),
-            _ => raw.trim().into(),
+            _ => checked(raw).map_or(raw.trim().into(), |t| format!("{CHECKED}{}", t.to_lowercase())),
         },
     }
 }
@@ -668,15 +671,14 @@ fn did(worked: &VecDeque<String>, steps: &str) -> bool {
     lines.all(|l| {
         let words = match by_name(l) {
             Some((_, Do::Fill(text) | Do::Type(text))) => text,
-            _ => String::new(),
+            _ => checked(l).unwrap_or_default(),
         };
         let what = outcome(l);
         // Only the user's own words can fill a blank.
-        let is_blank = what
-            .strip_prefix(TYPED)
-            .is_some_and(|t| t.chars().count() <= 60 && crate::instant::is_blank(t));
-        words.chars().count() <= 60
-            && (worked.contains(&what) || is_blank && worked.iter().any(|w| w.starts_with(TYPED)))
+        let fills_blank = [TYPED, CHECKED].iter().any(|kind| {
+            what.strip_prefix(kind).is_some_and(crate::instant::is_blank) && worked.iter().any(|w| w.starts_with(kind))
+        });
+        words.chars().count() <= 60 && (worked.contains(&what) || what.chars().count() <= 70 && fills_blank)
     })
 }
 
@@ -1001,6 +1003,7 @@ impl Hand {
                 Step::Check(text) => match self.check(&text) {
                     Ok(()) => {
                         out += &format!("ok: {r}\n");
+                        self.note_worked(&r);
                         self.did.push(r);
                         continue;
                     }
@@ -1055,10 +1058,7 @@ impl Hand {
             match ran {
                 Ok(()) if self.arrived(&line, before) => {
                     out += &format!("ok: {r}\n");
-                    if self.worked.len() == WORKED {
-                        self.worked.pop_front();
-                    }
-                    self.worked.push_back(outcome(&r));
+                    self.note_worked(&r);
                     self.did.push(by_name);
                 }
                 Ok(()) => {
@@ -1085,14 +1085,27 @@ impl Hand {
         Ok(out)
     }
 
+    fn note_worked(&mut self, raw: &str) {
+        if self.worked.len() == WORKED {
+            self.worked.pop_front();
+        }
+        self.worked.push_back(outcome(raw));
+    }
+
     /// Whether the control with the keyboard says just this, as a cell does. An app
-    /// can need a moment to show it.
+    /// can need a moment to show it. A text field does not count: a search field
+    /// always says what was looked for.
     fn check(&mut self, text: &str) -> Result<(), String> {
         let until = Instant::now() + ENTER_WORKS;
         loop {
             let now = self.view()?;
-            let said = |e: &AxElement| e.value.clone().or(e.title.clone()).unwrap_or_default();
-            let says: Vec<String> = now.elements.iter().filter(|e| e.focused).map(said).collect();
+            // The value of a tab or a checkbox is only its mark.
+            let said = |e: &AxElement| {
+                let value = e.value.clone().filter(|_| e.role == "cell");
+                value.or(e.title.clone()).unwrap_or_default()
+            };
+            let focused = now.elements.iter().filter(|e| e.focused && !risk::takes_text(e));
+            let says: Vec<String> = focused.map(said).collect();
             if says
                 .iter()
                 .any(|s| s.trim().to_lowercase() == text.trim().to_lowercase())

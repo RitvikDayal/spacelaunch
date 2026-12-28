@@ -256,7 +256,8 @@ impl Practice {
                 "\nThe user wants this to run without you next time. Use controls by name or keys, not coordinates. When it works, `learn` \
                  only the steps that were needed, under exactly this task name, or the user's words will not find it: {}\n\
                  What the user named can be elsewhere next time, such as a column. Reach it by that word, for example with \
-                 the app's search, not by its place, such as cell C2, unless the user named the place.\n\
+                 the app's search, not by its place, such as cell C2, unless the user named the place. \
+                 After a search in a table, `check` that word before you go on: a search also stops at a longer name.\n\
                  If you typed something the user said, put {BLANK} in its place, in the name and in the steps.\n",
                 doing.said
             );
