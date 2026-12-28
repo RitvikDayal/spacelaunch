@@ -212,6 +212,7 @@ struct One {
     window: isize,
     pid: u32,
     path: Option<String>,
+    class: String,
     /// Those there were then, also of another process of that app.
     others: Vec<isize>,
 }
@@ -226,6 +227,7 @@ pub fn use_only(window: Option<(isize, Vec<isize>)>) {
             window,
             pid,
             path: image_path(pid),
+            class: class_name(hwnd(window)),
             others,
         }
     });
@@ -257,7 +259,8 @@ fn is_beside(one: &One, h: HWND) -> bool {
     // shortcut: the lists of web pages in older Chromium, as in some desktop apps, do
     // not say whose they are; let those through when someone needs them.
     let pid = pid_of(top);
-    pid == one.pid || one.path.is_some() && image_path(pid) == one.path
+    // The path takes a while to get, and this is asked for every open window.
+    pid == one.pid || class_name(top) == one.class && one.path.is_some() && image_path(pid) == one.path
 }
 
 /// The window that this one was opened for.
@@ -351,6 +354,7 @@ mod tests {
             window: chosen.0 as isize,
             pid: std::process::id(),
             path: None,
+            class: String::new(),
             others: Vec::new(),
         };
         let later = [
