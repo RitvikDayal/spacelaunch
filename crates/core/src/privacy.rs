@@ -513,6 +513,10 @@ pub fn element_table(roots: &[AxNode], binding: TargetBinding, frame: [u32; 2]) 
         ..Default::default()
     });
     let truncated = found.len() > MAX_ELEMENTS;
+    // The one with the keyboard stays in, wherever it is in a large sheet.
+    if let Some(i) = found.iter().skip(MAX_ELEMENTS).position(|(_, n, _)| n.focused) {
+        found.swap(MAX_ELEMENTS - 1, MAX_ELEMENTS + i);
+    }
     let table = found
         .into_iter()
         .take(MAX_ELEMENTS)
@@ -759,9 +763,11 @@ mod tests {
             assert!(!wire.contains(secret), "{secret} leaked: {wire}");
         }
         assert!(!truncated);
-        let many: Vec<AxNode> = (0..200).map(|i| node("button", "b", APP, [i, 0, 1, 1])).collect();
+        let mut many: Vec<AxNode> = (0..200).map(|i| node("button", "b", APP, [i, 0, 1, 1])).collect();
+        many[180].focused = true;
         let (table, truncated) = element_table(&many, APP, [400, 300]);
         assert_eq!((table.len(), truncated), (MAX_ELEMENTS, true));
+        assert!(table.iter().any(|e| e.focused && e.x == 180), "the focused one is kept");
     }
 
     #[test]

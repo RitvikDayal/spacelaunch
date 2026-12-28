@@ -216,7 +216,9 @@ impl View {
         let named = e.title.as_deref().is_some_and(|t| !t.trim().is_empty());
         let same = |o: &AxElement| {
             (&o.title, o.x, o.y, o.w, o.h) == (&e.title, e.x, e.y, e.w, e.h)
-                && (&o.value, o.enabled) == (&e.value, e.enabled)
+                // Only the one with the keyboard has its value read.
+                && (o.value == e.value || [o, e].iter().any(|c| c.focused && c.role == "cell"))
+                && o.enabled == e.enabled
         };
         named && rank(e).is_some() && self.elements.iter().any(|o| rank(o) > rank(e) && same(o))
     }
@@ -330,6 +332,8 @@ enum Step {
     /// Double-click #N.
     Double(u32),
     Draw(Vec<Stroke>),
+    /// Go on only when the selected control says this.
+    Check(String),
 }
 
 enum Do {
@@ -355,6 +359,12 @@ fn by_name(raw: &str) -> Option<(String, Do)> {
         ("type", name, Some(text), None) => Some((name, Do::Type(text))),
         _ => None,
     }
+}
+
+/// The text of `check "text"`. A longer value is cut at 200, so it would prove nothing.
+pub fn checked(raw: &str) -> Option<String> {
+    let text: String = serde_json::from_str(raw.trim().strip_prefix("check ")?.trim()).ok()?;
+    (1..200).contains(&text.trim().chars().count()).then_some(text)
 }
 
 /// N of `double #N`.
@@ -435,6 +445,9 @@ fn on_old_screen(line: &Line) -> bool {
 fn read(raw: &str, shown: Shown, after_name: bool, size: Option<(u32, u32)>) -> Result<Step, String> {
     if let Some((name, what)) = by_name(raw) {
         return Ok(Step::Named(name, what));
+    }
+    if let Some(text) = checked(raw) {
+        return Ok(Step::Check(text));
     }
     let fits_screen = || match (shown, after_name) {
         (Shown::Nothing, _) => Err(format!("{raw:?}: you have not seen this app yet; here it is")),
@@ -635,6 +648,7 @@ pub fn typed(raw: &str) -> Option<String> {
 
 /// Told apart from a field's name.
 const TYPED: &str = "type, ";
+const CHECKED: &str = "check, ";
 
 /// A line without the words it typed, which differ each time.
 fn outcome(raw: &str) -> String {
@@ -646,7 +660,7 @@ fn outcome(raw: &str) -> String {
         None => match lines::parse(raw.trim()) {
             Ok(Line::Type { text }) => format!("{TYPED}{text}"),
             Ok(Line::Press { keys }) => format!("press {}", keys.join("+")).to_lowercase(),
-            _ => raw.trim().into(),
+            _ => checked(raw).map_or(raw.trim().into(), |t| format!("{CHECKED}{}", t.to_lowercase())),
         },
     }
 }
@@ -657,15 +671,14 @@ fn did(worked: &VecDeque<String>, steps: &str) -> bool {
     lines.all(|l| {
         let words = match by_name(l) {
             Some((_, Do::Fill(text) | Do::Type(text))) => text,
-            _ => String::new(),
+            _ => checked(l).unwrap_or_default(),
         };
         let what = outcome(l);
         // Only the user's own words can fill a blank.
-        let is_blank = what
-            .strip_prefix(TYPED)
-            .is_some_and(|t| t.chars().count() <= 60 && crate::instant::is_blank(t));
-        words.chars().count() <= 60
-            && (worked.contains(&what) || is_blank && worked.iter().any(|w| w.starts_with(TYPED)))
+        let fills_blank = [TYPED, CHECKED].iter().any(|kind| {
+            what.strip_prefix(kind).is_some_and(crate::instant::is_blank) && worked.iter().any(|w| w.starts_with(kind))
+        });
+        words.chars().count() <= 60 && (worked.contains(&what) || what.chars().count() <= 70 && fills_blank)
     })
 }
 
@@ -987,6 +1000,18 @@ impl Hand {
                         break;
                     }
                 },
+                Step::Check(text) => match self.check(&text) {
+                    Ok(()) => {
+                        out += &format!("ok: {r}\n");
+                        self.note_worked(&r);
+                        self.did.push(r);
+                        continue;
+                    }
+                    Err(e) => {
+                        out += &format!("FAILED: {r}: {e}\nLater lines were not run.\n");
+                        break;
+                    }
+                },
                 other => other,
             };
             let (line, cmd) = match self.settle_on(step, true) {
@@ -1033,10 +1058,7 @@ impl Hand {
             match ran {
                 Ok(()) if self.arrived(&line, before) => {
                     out += &format!("ok: {r}\n");
-                    if self.worked.len() == WORKED {
-                        self.worked.pop_front();
-                    }
-                    self.worked.push_back(outcome(&r));
+                    self.note_worked(&r);
                     self.did.push(by_name);
                 }
                 Ok(()) => {
@@ -1061,6 +1083,43 @@ impl Hand {
         }
         std::thread::sleep(SETTLE);
         Ok(out)
+    }
+
+    fn note_worked(&mut self, raw: &str) {
+        if self.worked.len() == WORKED {
+            self.worked.pop_front();
+        }
+        self.worked.push_back(outcome(raw));
+    }
+
+    /// Whether the control with the keyboard says just this, as a cell does. An app
+    /// can need a moment to show it. A text field does not count: a search field
+    /// always says what was looked for.
+    fn check(&mut self, text: &str) -> Result<(), String> {
+        let until = Instant::now() + ENTER_WORKS;
+        loop {
+            let now = self.view()?;
+            // The value of a tab or a checkbox is only its mark.
+            let said = |e: &AxElement| {
+                let value = e.value.clone().filter(|_| e.role == "cell");
+                value.or(e.title.clone()).unwrap_or_default()
+            };
+            let focused = now.elements.iter().filter(|e| e.focused && !risk::takes_text(e));
+            let says: Vec<String> = focused.map(said).collect();
+            if says
+                .iter()
+                .any(|s| s.trim().to_lowercase() == text.trim().to_lowercase())
+            {
+                return Ok(());
+            }
+            if Instant::now() > until {
+                return Err(match says.last() {
+                    Some(s) => format!("what is selected says {:?}", shorten(s)),
+                    None => "the app does not tell what is selected".into(),
+                });
+            }
+            std::thread::sleep(SOON);
+        }
     }
 
     /// Wait until Enter did something and the app is quiet again. An app takes
@@ -1088,7 +1147,7 @@ impl Hand {
         let (name, what) = match step {
             Step::Line(line, cmd) => return Ok((line, cmd)),
             Step::Double(n) => return self.double(n),
-            Step::Draw(_) => return Err("drawing is not a line for the app".into()),
+            Step::Draw(_) | Step::Check(_) => return Err("not a line for the app".into()),
             Step::Named(name, what) => (name, what),
         };
         let deadline = Instant::now() + APPEARS;
@@ -1196,6 +1255,10 @@ impl Hand {
                         break;
                     }
                 }
+                continue;
+            }
+            if let Step::Check(_) = step {
+                out += &format!("would check: {raw}\n");
                 continue;
             }
             let Ok((line, cmd)) = self.settle_on(step, false) else {

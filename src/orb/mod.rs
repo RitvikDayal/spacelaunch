@@ -1725,7 +1725,7 @@ impl Orb {
             for line in &n.did {
                 let (verb, rest) = line.split_once(' ').unwrap_or((line, ""));
                 let text = match verb {
-                    "wait" | "scroll" => continue,
+                    "wait" | "scroll" | "check" => continue,
                     "type" => serde_json::from_str(rest).ok(),
                     // One step takes back one stroke, so several are for the AI.
                     "draw" | "curve" if !rest.contains('|') => Some(String::new()),

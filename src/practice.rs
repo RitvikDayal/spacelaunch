@@ -9,7 +9,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::config;
-use crate::hand::{BROWSERS, MAX_LINES, needs_no_look, typed};
+use crate::hand::{BROWSERS, MAX_LINES, checked, needs_no_look, typed};
 use crate::instant::{self, Plan};
 use crate::link::write_private;
 use crate::sites;
@@ -120,7 +120,7 @@ fn pattern(said: &str, steps: &[String], taught: bool) -> Option<(String, String
             lines.iter().map(|l| l.to_string()).collect::<Vec<_>>(),
         ),
         Some(words) => {
-            let same = |t: &str| t.eq_ignore_ascii_case(&words);
+            let same = |t: &str| t.to_lowercase() == words.to_lowercase();
             if words.trim().is_empty() || !texts.all(|t| same(&t)) {
                 return None;
             }
@@ -139,6 +139,7 @@ fn pattern(said: &str, steps: &[String], taught: bool) -> Option<(String, String
                     Some(at) => format!("{}{BLANK}{}", &l[..at], &l[at + t.len()..]),
                     None => l.to_string(),
                 },
+                None if checked(l).is_some_and(|t| same(&t)) => format!("check \"{BLANK}\""),
                 // A result that is called just what was looked for.
                 None if l.eq_ignore_ascii_case(&result) => format!("press \"{BLANK}\""),
                 None => l.to_string(),
@@ -165,7 +166,11 @@ fn pattern(said: &str, steps: &[String], taught: bool) -> Option<(String, String
     let steps = steps.join("\n");
     // It must give back just what was done.
     let again = instant::lines_for(said, &task, &steps)?;
-    let same = again.len() == lines.len() && again.iter().zip(lines).all(|(a, b)| a.eq_ignore_ascii_case(b));
+    let same = again.len() == lines.len()
+        && again
+            .iter()
+            .zip(lines)
+            .all(|(a, b)| a.to_lowercase() == b.to_lowercase());
     same.then_some((task, steps))
 }
 
@@ -255,7 +260,8 @@ impl Practice {
                 "\nThe user wants this to run without you next time. Use controls by name or keys, not coordinates. When it works, `learn` \
                  only the steps that were needed, under exactly this task name, or the user's words will not find it: {}\n\
                  What the user named can be elsewhere next time, such as a column. Reach it by that word, for example with \
-                 the app's search, not by its place, such as cell C2, unless the user named the place.\n\
+                 the app's search, not by its place, such as cell C2, unless the user named the place. \
+                 After a search in a table, `check` that word before you go on: a search also stops at a longer name.\n\
                  If you typed something the user said, put {BLANK} in its place, in the name and in the steps.\n",
                 doing.said
             );
@@ -379,6 +385,21 @@ mod tests {
 
     fn steps(l: &[&str]) -> Vec<String> {
         l.iter().map(|l| l.to_string()).collect()
+    }
+
+    #[test]
+    fn a_check_of_what_was_said_becomes_a_blank_too() {
+        let steps = [
+            "press \"Find\"",
+            "type \"état\"",
+            "press Enter",
+            "check \"État\"",
+            "press Down",
+        ]
+        .map(String::from);
+        let (task, lines) = pattern("sort the table by état, highest to lowest", &steps, true).unwrap();
+        assert_eq!(task, "sort the table by <words>, highest to lowest");
+        assert!(lines.contains("check \"<words>\""), "{lines}");
     }
 
     #[test]

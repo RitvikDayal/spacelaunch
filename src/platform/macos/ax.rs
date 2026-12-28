@@ -481,6 +481,7 @@ impl Reader<'_> {
                     .map_or(String::new(), |v| clip(&v.to_string())),
             ),
             "slider" => a.number("AXValue").map(|v| v.to_string()),
+            "cell" if node.focused => a.text("AXValue").map(|v| clip(&v)),
             _ => state(kind, a.number("AXValue")),
         };
         if kind == "text" {

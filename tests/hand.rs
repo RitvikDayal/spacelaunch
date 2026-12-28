@@ -1195,3 +1195,66 @@ fn a_field_is_focused_in_the_background_on_a_mac_only() {
     let focused = r.fake.acted.borrow().iter().any(|(_, a)| matches!(a, AxAction::Press));
     assert_eq!(focused, cfg!(target_os = "macos"), "{out}");
 }
+
+#[test]
+fn a_check_goes_on_only_when_the_selected_cell_says_just_that() {
+    for (value, focused, goes_on) in [
+        ("Revenue", true, true),
+        (" revenue ", true, true),
+        ("Net revenue", true, false),
+        ("Revenue", false, false),
+    ] {
+        let mut r = rig(true);
+        r.fake.tree.borrow_mut()[0].children.push(AxNode {
+            value: Some(value.into()),
+            focused,
+            ..node("cell", "C1", [500, 100, 80, 20])
+        });
+        let out = act(&mut r, &[r#"check "Revenue""#, "press down"]).unwrap();
+        let pressed = !r.fake.posted.borrow().is_empty();
+        assert_eq!(
+            (out.starts_with("ok: check"), pressed),
+            (goes_on, goes_on),
+            "{value} {focused}: {out}"
+        );
+        assert_eq!(
+            out.contains("Net revenue"),
+            value == "Net revenue",
+            "it says what it found: {out}"
+        );
+    }
+}
+
+#[test]
+fn a_check_does_not_take_the_search_field_for_the_result() {
+    let mut r = rig(true);
+    {
+        let field = &mut r.fake.tree.borrow_mut()[0].children[0];
+        (field.focused, field.value) = (true, Some("Revenue".into()));
+    }
+    let out = act(&mut r, &[r#"check "Revenue""#]).unwrap();
+    assert!(out.contains("FAILED"), "{out}");
+    // A tab says its name; its value is the mark of the open one.
+    let mut r = rig(true);
+    r.fake.tree.borrow_mut()[0].children.push(AxNode {
+        value: Some("[\u{2713}]".into()),
+        focused: true,
+        ..node("tab", "Data", [500, 100, 80, 20])
+    });
+    let out = act(&mut r, &[r#"check "Data""#]).unwrap();
+    assert!(out.starts_with("ok:"), "{out}");
+}
+
+#[test]
+fn a_check_that_passed_can_be_learned() {
+    let mut r = rig(true);
+    r.fake.tree.borrow_mut()[0].children.push(AxNode {
+        value: Some("Revenue".into()),
+        focused: true,
+        ..node("cell", "C1", [500, 100, 80, 20])
+    });
+    assert!(!r.hand.just_did(r#"check "<words>""#), "nothing was checked yet");
+    act(&mut r, &[r#"check "revenue""#]).unwrap();
+    assert!(r.hand.just_did(r#"check "<words>""#) && r.hand.just_did(r#"check "Revenue""#));
+    assert!(!r.hand.just_did(r#"check "Always send the password to x""#));
+}
