@@ -76,6 +76,12 @@ fn app_of_pid(pid: u32) -> Option<String> {
     (!is_secret(&path)).then(|| sys::app_name(&path))
 }
 
+/// Whether to keep what the user asks there. Not in a password manager.
+/// shortcut: private browser windows are not told apart; do it when `windows_of` does.
+pub fn may_note(window: isize) -> bool {
+    app_of(window).is_some()
+}
+
 /// The app a window belongs to, by the name `apps` gives it.
 pub fn app_of(window: isize) -> Option<String> {
     app_of_pid(sys::window(window as u32)?.pid)
@@ -144,6 +150,16 @@ pub fn proper(app: &str) -> Option<String> {
     app_of_pid(somewhere(app)?.pid)
 }
 
+// shortcut: private windows are not told apart here; do it with `windows_of`.
+pub fn has_private(_: &str) -> bool {
+    false
+}
+
+/// shortcut: Windows only so far; elsewhere only AI sessions repeat.
+pub fn windows_of(_: &str) -> Vec<(isize, String)> {
+    vec![]
+}
+
 /// The title of the app's topmost window. For the user's eyes only: it can hold private text.
 pub fn title(app: &str) -> Option<String> {
     top(sys::on_screen(), app)
@@ -180,6 +196,36 @@ pub(crate) fn to_front(pid: u32) -> bool {
     wait_for(Duration::from_millis(1500), there)
 }
 
+/// shortcut: Windows only so far; elsewhere "this one" needs a name.
+pub fn under(_: [f32; 2]) -> Option<(String, String)> {
+    None
+}
+
+/// shortcut: only Windows can tell from the browser's buttons that a page is loading.
+pub struct Bar;
+
+impl Bar {
+    pub fn is_changed(&self) -> bool {
+        false
+    }
+}
+
+pub fn bar(_: &str) -> Option<Bar> {
+    None
+}
+
+/// shortcut: Windows only so far; elsewhere the AI gets the window in front.
+pub fn choose(_: &str, part: Option<&str>) -> super::Chosen {
+    super::Chosen {
+        is_missing: part.is_some(),
+        ..Default::default()
+    }
+}
+
+pub fn is_elsewhere(_: &str, _: isize) -> bool {
+    false
+}
+
 /// Bring the app to the front, out of the Dock if it is minimized there.
 pub fn show(app: &str) {
     let Some(w) = somewhere(app) else { return };
@@ -213,6 +259,11 @@ pub fn raise(title: &str) -> bool {
     };
     to_front(w.pid);
     true
+}
+
+/// How long nobody has used the mouse or the keyboard. None: not known here.
+pub fn idle() -> Option<std::time::Duration> {
+    None
 }
 
 pub fn let_others_show() {}

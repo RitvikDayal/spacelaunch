@@ -7,6 +7,32 @@ What changed for users, newest first. A pull request that users notice adds a li
 **Fixed**
 - "Every weekday at 9, start claude in ..." is understood more often when spoken. The speech model wrote "every week they add nine" for many voices; it now listens for "weekday", also without your own words, and "at nine-start" counts as 9:00. A project name it spelled nearly right, like "Spassa Launch" for spacelaunch, now gets an answer naming the folder you probably meant, instead of going to the AI, which could start it at once. Speech takes a little longer when you have no words of your own: about a fifth in our test.
 
+## 0.14.0 (2026-12-29)
+
+It tells you on your phone when it needs you, repeats what it has learned, and shows what it did today. Scrolling works again right after you click the orb.
+
+**New**
+- "What did you do today?": a page with what you asked and the steps in apps as they were really done, without what was typed there. It is deleted the next day, or when SpaceLaunch runs again after that. What repeats is there too, and each can be removed.
+- "How much quota is left?": what is left of your Claude and Codex plans, and when they are full again. It uses none of them to find out.
+- "Every weekday at 9, refresh my report": a task it has learned in an app repeats by itself, without an AI, in the window you said it in (Windows).
+- A message on your phone when you are away: a question waits, a request is done, or an AI session needs you. It goes through ntfy, a free and open source app, or your own server. Off until you set it up under Phone in the settings (Windows).
+
+**Fixed**
+- "Scroll down", a click in the middle of the screen: these failed while your mouse was on the orb, as it is right after you click it. The orb now lets them by.
+- After a drawing in Chrome or Edge, clicks and scrolls did nothing until you moved the mouse, though the orb said they were done.
+
+## 0.13.0 (2026-12-29)
+
+It waits until something is done and then does the next step for you, and it stays in the browser window you mean.
+
+**New**
+- "When this is done, mail it to Anna": it waits for a window without an AI, and then does what you said (Windows).
+- Point while you speak: "move this one below that one". The AI hears what your pointer rested on, in order (Windows, in no-ask mode).
+
+**Fixed**
+- With several browser windows open, it uses the one you mean and stays in it: the front one, or the one whose title fits your request. Pages in hidden tabs no longer count as visible (Windows).
+- After Enter or a link, the AI gets the new page and not the old one, so it needs fewer steps. The list of open apps leaves out helpers without a window (Windows).
+
 ## 0.12.0 (2026-12-28)
 
 AI sessions that start by themselves every day, and names it writes the way you do.

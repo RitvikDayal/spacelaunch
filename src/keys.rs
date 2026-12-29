@@ -61,7 +61,7 @@ pub fn remove(url: &str) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-mod system {
+pub(crate) mod system {
     use windows::Win32::Foundation::ERROR_NOT_FOUND;
     use windows::Win32::Security::Credentials::{
         CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW, CredWriteW,
@@ -121,12 +121,12 @@ mod system {
 
 #[cfg(target_os = "macos")]
 #[path = "keys_mac.rs"]
-mod system;
+pub(crate) mod system;
 
 /// shortcut: Windows and macOS only; elsewhere a key comes from the environment until
 /// there is a tested way to the desktop's keyring.
 #[cfg(not(any(windows, target_os = "macos")))]
-mod system {
+pub(crate) mod system {
     pub fn save(_: &str, _: &str) -> Result<(), String> {
         Err("Keys can be saved on Windows and macOS only so far. Use the environment variable from the README.".into())
     }

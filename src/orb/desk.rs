@@ -2,10 +2,11 @@
 
 #[cfg(windows)]
 mod os {
-    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, POINT, RECT};
+    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Dwm::{DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND, DwmEnableBlurBehindWindow};
     use windows::Win32::Graphics::Gdi::{
         CreateRectRgn, DeleteObject, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+        ScreenToClient,
     };
     use windows::Win32::System::Console::{
         FreeConsole, GetConsoleProcessList, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
@@ -18,9 +19,10 @@ mod os {
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, HWND_TOP, IsIconic, IsWindow,
-        SPI_GETCLIENTAREAANIMATION, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SetForegroundWindow, SetWindowPos, ShowWindow, SystemParametersInfoW,
+        FindWindowW, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId,
+        HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindow, PostMessageW, SPI_GETCLIENTAREAANIMATION, SW_SHOWNOACTIVATE,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow,
+        SystemParametersInfoW, WM_MOUSEMOVE, WS_EX_TOPMOST, WindowFromPoint,
     };
     use windows::core::{HSTRING, w};
 
@@ -47,6 +49,27 @@ mod os {
         // SAFETY: writes to a local that outlives the call.
         unsafe { GetCursorPos(&mut p) }.ok()?;
         Some([p.x as f32, p.y as f32])
+    }
+
+    /// Say where the pointer is to a window that let it by: Windows only tells of
+    /// movement, and a click without a place would do nothing.
+    pub fn say_pointer(title: &str) {
+        // SAFETY: a missing window skips the call; the message carries a place by value.
+        unsafe {
+            let mut p = POINT::default();
+            let Ok(h) = FindWindowW(None, &HSTRING::from(title)) else {
+                return;
+            };
+            // Where another window covers it, Windows says at once that the pointer
+            // left, and this would go on without end.
+            if GetCursorPos(&mut p).is_ok() && WindowFromPoint(p) == h && ScreenToClient(h, &mut p).as_bool() {
+                // The same place as the last one would count for nothing.
+                for x in [p.x + 1, p.x] {
+                    let place = (p.y << 16) | (x & 0xffff);
+                    let _ = PostMessageW(Some(h), WM_MOUSEMOVE, WPARAM(0), LPARAM(place as isize));
+                }
+            }
+        }
     }
 
     /// Whether this key (a Windows key number) is held.
@@ -123,7 +146,11 @@ mod os {
             if IsIconic(h).as_bool() {
                 let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
             }
-            IsWindow(Some(h)).as_bool() && SetWindowPos(h, Some(HWND_TOP), 0, 0, 0, 0, flags).is_ok()
+            let stays = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+            // "On top" alone is ignored while another app is in use; above all and back again is not.
+            IsWindow(Some(h)).as_bool()
+                && SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, flags).is_ok()
+                && (stays || SetWindowPos(h, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags).is_ok())
         }
     }
 
@@ -270,6 +297,7 @@ mod os {
     pub fn escape_down() -> bool {
         false
     }
+    pub fn say_pointer(_: &str) {}
     pub fn button_down() -> bool {
         true // not known here, so what the window library says counts
     }

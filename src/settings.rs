@@ -15,6 +15,7 @@ use eframe::egui::{
 };
 use serde_json::{Value, json};
 
+use crate::diary::{self, Diary, What};
 use crate::link::State;
 #[cfg(any(windows, target_os = "macos"))]
 use crate::orb::kokoro::{self, KOKORO};
@@ -23,7 +24,7 @@ use crate::orb::paint::{Liquid, Mood, Pose};
 use crate::orb::speaker::{self, Speaker};
 #[cfg(any(windows, target_os = "macos"))]
 use crate::orb::voice;
-use crate::{agent, config, keys, orb};
+use crate::{agent, config, keys, orb, phone, platform, timetable};
 
 pub const TITLE: &str = "SpaceLaunch settings";
 const DEEP: Color32 = Color32::from_rgb(0x1c, 0x2a, 0x44);
@@ -55,16 +56,20 @@ enum Page {
     Permissions,
     Memory,
     Sessions,
+    Phone,
+    Activity,
     About,
 }
-const PAGES: [(Page, &str, Key); 7] = [
+const PAGES: [(Page, &str, Key); 9] = [
     (Page::Ais, "AIs", Key::Num1),
     (Page::Voice, "Voice", Key::Num2),
     (Page::Orb, "Orb", Key::Num3),
     (Page::Permissions, "Permissions", Key::Num4),
     (Page::Memory, "Memory", Key::Num5),
     (Page::Sessions, "Sessions", Key::Num6),
-    (Page::About, "About", Key::Num7),
+    (Page::Phone, "Phone", Key::Num7),
+    (Page::Activity, "Activity", Key::Num8),
+    (Page::About, "About", Key::Num9),
 ];
 
 #[derive(Clone, Copy)]
@@ -207,6 +212,12 @@ struct Window {
     instructions: String,
     /// A project folder that is being typed.
     folder: String,
+    /// Whether there is a phone address, and whether it is on show.
+    phone: (bool, bool),
+    sends: Option<Receiver<Result<(), String>>>,
+    own_phone: String,
+    /// What was done today, and when that was read.
+    diary: (Diary, Result<Vec<timetable::Entry>, String>, Instant),
     mics: Vec<String>,
     /// Read when they are first shown, because macOS needs a program for it.
     #[cfg(any(windows, target_os = "macos"))]
@@ -223,7 +234,13 @@ struct Window {
     rx: Receiver<Models>,
 }
 
-pub fn run() -> Result<(), String> {
+/// What was done today, what repeats, and when that was read.
+fn day() -> (Diary, Result<Vec<timetable::Entry>, String>, Instant) {
+    (diary::read(), config::load().map(|c| c.repeat), Instant::now())
+}
+
+/// Open the settings, on the page with this name.
+pub fn run(page: Option<&str>) -> Result<(), String> {
     if crate::platform::raise(TITLE) {
         return Ok(());
     }
@@ -248,7 +265,12 @@ pub fn run() -> Result<(), String> {
     let start = |cc: &eframe::CreationContext| {
         #[cfg(target_os = "macos")]
         orb::in_dock(true);
-        Ok(Box::new(Window::new(cc)?) as Box<dyn eframe::App>)
+        let mut window = Window::new(cc)?;
+        let named = PAGES
+            .iter()
+            .find(|(_, name, _)| page.is_some_and(|p| p.eq_ignore_ascii_case(name)));
+        window.page = named.map_or(window.page, |p| p.0);
+        Ok(Box::new(window) as Box<dyn eframe::App>)
     };
     eframe::run_native(TITLE, options, Box::new(start)).map_err(|e| e.to_string())
 }
@@ -413,6 +435,10 @@ impl Window {
             hotkey: settings["hotkey"].as_str().unwrap_or("Ctrl+Space").into(),
             instructions: settings["instructions"].as_str().unwrap_or_default().into(),
             folder: String::new(),
+            phone: (phone::address().is_some(), false),
+            sends: None,
+            own_phone: String::new(),
+            diary: day(),
             mics: orb::microphones(),
             #[cfg(any(windows, target_os = "macos"))]
             voices: None,
@@ -494,6 +520,13 @@ impl Window {
     }
 
     fn hear(&mut self) {
+        if let Some(sent) = self.sends.as_ref().and_then(|s| s.try_recv().ok()) {
+            self.sends = None;
+            self.note = match sent {
+                Ok(()) => (GOOD, "Sent. Look at your phone.".into()),
+                Err(e) => (BAD, e),
+            };
+        }
         while let Ok((i, answer)) = self.rx.try_recv() {
             self.rows[i].waits = false;
             let failed = answer.as_ref().err().cloned();
@@ -1245,6 +1278,173 @@ impl Window {
         );
     }
 
+    fn phone(&mut self, ui: &mut Ui) {
+        let what = "When you are away from the computer: a message on your phone that a question waits, a request is done, or an AI session needs you. Off until you set it up.";
+        head(ui, "Phone", what);
+        if platform::idle().is_none() {
+            return soft(ui, "On Windows only so far.");
+        }
+        let mut did = None;
+        if !self.phone.0 {
+            soft(ui, "It uses ntfy, a free and open source app for Android and iPhone.");
+            ui.hyperlink_to("Get the app", "https://ntfy.sh/#subscribe-phone");
+            ui.add_space(12.0);
+            let create = Button::new(RichText::new("Create my address").color(DEEP).strong()).fill(ON);
+            if ui.add(create).clicked() {
+                did = Some(phone::create().map(|()| "Now add it in the app on your phone."));
+            }
+            ui.add_space(12.0);
+            let own = line(ui, WIDE_LABEL, "Your own server", |ui| {
+                let r =
+                    ui.add(field(&mut self.own_phone).hint_text(faint("https://my-server.example/my-secret-topic")));
+                r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) || ui.button("Use").clicked()
+            });
+            if own && !self.own_phone.trim().is_empty() {
+                did = Some(phone::save(&self.own_phone).map(|()| "Now add it in the app on your phone."));
+            }
+        } else {
+            let shown = self.phone.1.then(phone::address).flatten();
+            line(ui, WIDE_LABEL, "Address", |ui| {
+                ui.label(shown.as_deref().unwrap_or("Saved. Keep it to yourself."));
+                let b = if shown.is_some() { "Hide" } else { "Show" };
+                if ui.button(b).clicked() {
+                    self.phone.1 = !self.phone.1;
+                }
+            });
+            soft(
+                ui,
+                "In the ntfy app: +, then type the part after the last slash as the topic. With your own server, enter that too.",
+            );
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(self.sends.is_none(), Button::new("Send a test"))
+                    .clicked()
+                {
+                    let (tx, rx) = channel();
+                    self.sends = Some(rx);
+                    self.note = (SOFT, "Sending\u{2026}".into());
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(phone::send("It works."));
+                        ctx.request_repaint();
+                    });
+                }
+                if ui.button("Turn off").clicked() {
+                    did = Some(phone::remove().map(|()| "Off. You can remove the topic in the app too."));
+                }
+            });
+        }
+        ui.add_space(12.0);
+        for say in [
+            "Sent only when nobody has used the mouse or keyboard for two minutes after it happened, or 20 seconds when SpaceLaunch asks for your yes.",
+            "It says only that something happened: never what you asked, what was answered, or any name.",
+            "The message server can read it, and so can anyone who knows the address. SpaceLaunch must be open.",
+        ] {
+            soft(ui, say);
+        }
+        if let Some(did) = did {
+            // A test still under way was for the address before.
+            self.sends = None;
+            self.phone = (phone::address().is_some(), false);
+            self.own_phone.clear();
+            self.note = match did {
+                Ok(said) => (GOOD, said.into()),
+                Err(e) => (BAD, e),
+            };
+        }
+    }
+
+    fn activity(&mut self, ui: &mut Ui) {
+        head(ui, "Activity", "What repeats, and what was done today.");
+        ui.label(RichText::new("Repeats").strong());
+        // The orb adds to both while this is open.
+        if self.diary.2.elapsed() > Duration::from_secs(2) {
+            self.diary = day();
+        }
+        ui.ctx().request_repaint_after(Duration::from_secs(2));
+        match &self.diary.1 {
+            Err(e) => _ = ui.label(RichText::new(e).color(BAD)),
+            Ok(all) if all.is_empty() => soft(ui, "Nothing yet. Say \"every weekday at 9, ...\" to the orb."),
+            Ok(_) => {}
+        }
+        for (i, e) in self.diary.1.clone().unwrap_or_default().iter().enumerate() {
+            let gone = ui.push_id(i, |ui| {
+                line(ui, WIDE_LABEL, &e.when.to_string(), |ui| {
+                    let gone = ui.button("Remove").clicked();
+                    let place = match &e.app {
+                        Some(_) => e.title.clone(),
+                        None => format!(
+                            "{} in {}",
+                            e.who,
+                            e.folder.file_name().unwrap_or_default().to_string_lossy()
+                        ),
+                    };
+                    ui.add(egui::Label::new(&e.task).truncate()).on_hover_text(place);
+                    gone
+                })
+            });
+            if gone.inner {
+                self.note = match timetable::remove(e) {
+                    Ok(()) => (GOOD, "Removed.".into()),
+                    Err(e) => (BAD, e),
+                };
+                self.diary = day();
+            }
+        }
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Today").strong());
+            if !self.diary.0.all.is_empty() && ui.button("Clear").clicked() {
+                self.note = match diary::clear() {
+                    Ok(()) => (GOOD, "Cleared.".into()),
+                    Err(e) => (BAD, e),
+                };
+                self.diary = day();
+            }
+        });
+        soft(
+            ui,
+            "Your requests in your own words, and the steps in apps as they were really done, without what was typed there. It stays on this computer and is deleted tomorrow, or the next time SpaceLaunch runs.",
+        );
+        ui.add_space(6.0);
+        if self.diary.0.all.is_empty() {
+            return soft(ui, "Nothing yet.");
+        }
+        ui.spacing_mut().interact_size.y = 20.0;
+        ui.spacing_mut().item_spacing.y = 2.0;
+        // The newest first, and what was done under what was asked for it.
+        let all = &self.diary.0.all;
+        let is_start = |i: &usize| *i == 0 || matches!(all[*i].1, What::Asked(_));
+        let starts: Vec<usize> = (0..all.len()).filter(is_start).collect();
+        for (n, &from) in starts.iter().enumerate().rev() {
+            let to = starts.get(n + 1).copied().unwrap_or(all.len());
+            let mut before = &u16::MAX;
+            for (minute, what) in &all[from..to] {
+                ui.horizontal(|ui| {
+                    ui.set_height(20.0);
+                    let at = format!("{}:{:02}", minute / 60, minute % 60);
+                    let at = RichText::new(if minute != before { at } else { String::new() }).color(SOFT);
+                    before = minute;
+                    ui.allocate_ui(egui::vec2(56.0, 20.0), |ui| {
+                        ui.set_min_width(56.0);
+                        ui.label(at);
+                    });
+                    match what {
+                        What::Asked(said) => ui.add(egui::Label::new(said).truncate()),
+                        What::Did(app, steps, by_ai) => {
+                            let by = if *by_ai { "" } else { ", without an AI" };
+                            let text = format!("{app}{by}: {}", steps.join(", "));
+                            ui.add(egui::Label::new(RichText::new(text).color(SOFT)).truncate())
+                                .on_hover_text(steps.join("\n"))
+                        }
+                    };
+                });
+            }
+            ui.add_space(10.0);
+        }
+    }
+
     fn about(&mut self, ui: &mut Ui) {
         let title = format!("SpaceLaunch {}", env!("CARGO_PKG_VERSION"));
         let what = "Lets the AI you already use see and use your apps. Free and open source (MIT).";
@@ -1327,6 +1527,8 @@ impl eframe::App for Window {
                     Page::Permissions => self.permissions(ui),
                     Page::Memory => self.memory(ui),
                     Page::Sessions => self.sessions(ui),
+                    Page::Phone => self.phone(ui),
+                    Page::Activity => self.activity(ui),
                     Page::About => self.about(ui),
                 }
                 ui.label(RichText::new(&self.note.1).color(self.note.0));

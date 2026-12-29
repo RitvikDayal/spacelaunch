@@ -30,14 +30,14 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomationElement, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
     IUIAutomationLegacyIAccessiblePattern, IUIAutomationScrollPattern, IUIAutomationSelectionItemPattern,
     IUIAutomationTextPattern, IUIAutomationTogglePattern, IUIAutomationTreeWalker, IUIAutomationValuePattern,
-    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character, TreeScope_Subtree,
-    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
-    UIA_E_TIMEOUT, UIA_ExpandCollapsePatternId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId,
-    UIA_InvokePatternId, UIA_IsDialogPropertyId, UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId,
-    UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId, UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID,
-    UIA_ProcessIdPropertyId, UIA_RangeValueMaximumPropertyId, UIA_RangeValueValuePropertyId, UIA_ScrollPatternId,
-    UIA_SelectionItemPatternId, UIA_TextPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
-    UIA_WindowIsModalPropertyId,
+    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character, TreeScope_Children,
+    TreeScope_Subtree, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId,
+    UIA_ControlTypePropertyId, UIA_E_TIMEOUT, UIA_ExpandCollapsePatternId, UIA_FullDescriptionPropertyId,
+    UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId,
+    UIA_IsEnabledPropertyId, UIA_IsPasswordPropertyId, UIA_LegacyIAccessiblePatternId, UIA_NamePropertyId,
+    UIA_NativeWindowHandlePropertyId, UIA_PROPERTY_ID, UIA_ProcessIdPropertyId, UIA_RangeValueMaximumPropertyId,
+    UIA_RangeValueValuePropertyId, UIA_ScrollPatternId, UIA_SelectionItemPatternId, UIA_TextPatternId,
+    UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETTEXTLENGTH,
@@ -62,6 +62,7 @@ const _: () = {
     assert!(UIA_IsDialogPropertyId.0 == property::IS_DIALOG);
     assert!(UIA_HasKeyboardFocusPropertyId.0 == property::HAS_KEYBOARD_FOCUS);
     assert!(UIA_NativeWindowHandlePropertyId.0 == property::NATIVE_WINDOW_HANDLE);
+    assert!(windows::Win32::UI::Accessibility::UIA_IsOffscreenPropertyId.0 == property::IS_OFFSCREEN);
 };
 
 /// Bounds of one read, so a huge app cannot stall the session.
@@ -219,6 +220,7 @@ impl WinAx {
                 process_id: e.CachedProcessId().unwrap_or(0) as u32,
                 class_name: e.CachedClassName().map(|s| s.to_string()).unwrap_or_default(),
                 is_dialog: cached_bool(e, property::IS_DIALOG),
+                is_offscreen: cached_bool(e, property::IS_OFFSCREEN),
                 is_modal: cached_bool(e, property::WINDOW_IS_MODAL),
                 toggle: cached_state(e, property::TOGGLE_STATE),
                 selected: cached_state(e, property::IS_SELECTED),
@@ -438,6 +440,7 @@ impl Accessibility for WinAx {
                 }
             };
             let mut e = self.read(&root, false, 0)?;
+            uia::drop_hidden_pages(&mut e);
             map_rects(&mut e, region, frame);
             self.last.push(e);
         }
@@ -505,6 +508,103 @@ impl Accessibility for WinAx {
             take_keyboard(&live, target);
         }
         Ok(act.via())
+    }
+}
+
+/// The control at a point of this process, as `button "Save"`; the nearest one
+/// around it that has a name. Never a password field.
+pub fn under(point: POINT, pid: u32) -> Option<String> {
+    // SAFETY: plain calls on COM objects made here and live elements.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let client: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
+        let walker = client.ControlViewWalker().ok()?;
+        let mut next = client.ElementFromPoint(point).ok();
+        // Browsers look into the page only after the first question.
+        if (next.as_ref()).is_some_and(|e| e.CurrentControlType().is_ok_and(|c| c.0 == uia::control::DOCUMENT)) {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            next = client.ElementFromPoint(point).ok();
+        }
+        for _ in 0..4 {
+            let e = next.filter(|e| e.CurrentProcessId().is_ok_and(|p| p as u32 == pid))?;
+            if e.CurrentIsPassword().map_or(true, |p| p.as_bool()) {
+                return None;
+            }
+            let name: String = e.CurrentName().ok()?.to_string().chars().take(80).collect();
+            let kind = e.CurrentControlType().ok()?.0;
+            if !name.trim().is_empty() {
+                return Some(format!("{} {name:?}", uia::role(kind)));
+            }
+            next = walker.GetParentElement(&e).ok();
+        }
+        None
+    }
+}
+
+/// The buttons around a page and what they say they do. Browsers keep the name
+/// of "Reload" while a page loads, but describe it as "Stop" then.
+pub struct Bar(Vec<(IUIAutomationElement, String)>);
+
+fn describes(e: &IUIAutomationElement) -> Option<String> {
+    // SAFETY: a plain question to a live element; a dead one is an error.
+    let said = unsafe { e.GetCurrentPropertyValue(UIA_FullDescriptionPropertyId) }.ok()?;
+    BSTR::try_from(&said).ok().map(|s| s.to_string())
+}
+
+impl Bar {
+    pub fn of(window: HWND) -> Option<Self> {
+        // Around a page there are few; this is against a window that is not a browser.
+        const MOST: usize = 400;
+        let mut bar = Vec::new();
+        // SAFETY: plain calls on COM objects made here and live elements.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
+            let all = uia.ControlViewCondition().ok()?;
+            let ask = uia.CreateCacheRequest().ok()?;
+            ask.AddProperty(UIA_ControlTypePropertyId).ok()?;
+            let (mut open, mut seen) = (vec![uia.ElementFromHandle(window).ok()?], 0);
+            while let Some(e) = open.pop() {
+                let Ok(inner) = e.FindAllBuildCache(TreeScope_Children, &all, &ask) else {
+                    continue;
+                };
+                for i in 0..inner.Length().unwrap_or(0) {
+                    let Ok(e) = inner.GetElement(i) else { continue };
+                    seen += 1;
+                    match e.CachedControlType().map_or(0, |c| c.0) {
+                        // A page can hold thousands.
+                        uia::control::DOCUMENT => {}
+                        uia::control::BUTTON => bar.extend(describes(&e).filter(|d| !d.is_empty()).map(|d| (e, d))),
+                        _ if seen < MOST => open.push(e),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Some(Self(bar))
+    }
+
+    /// Whether one of them does something else now.
+    pub fn is_changed(&self) -> bool {
+        self.0
+            .iter()
+            .any(|(e, was)| describes(e).is_some_and(|now| now != *was))
+    }
+}
+
+/// What the outermost parts of a window call themselves, which can say more
+/// than its title. None when one of them does not answer.
+pub fn names(window: HWND) -> Option<Vec<String>> {
+    // SAFETY: plain calls on COM objects made here; a closed window is an error.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
+        let (window, all) = (uia.ElementFromHandle(window).ok()?, uia.ControlViewCondition().ok()?);
+        let parts = window.FindAll(TreeScope_Children, &all).ok()?;
+        let name = |i| parts.GetElement(i).and_then(|e| e.CurrentName());
+        (0..parts.Length().ok()?)
+            .map(|i| Some(name(i).ok()?.to_string()))
+            .collect()
     }
 }
 

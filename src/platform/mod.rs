@@ -22,8 +22,9 @@ mod os;
 mod settings_pages;
 
 pub use os::{
-    Family, NAME, STOP_HINT, app_of, apps, ask, find, init, installed, is_front, is_unreadable, launch,
-    let_others_show, names, open, raise, show, signs, title, visit,
+    Bar, Family, NAME, STOP_HINT, app_of, apps, ask, bar, choose, find, has_private, idle, init, installed,
+    is_elsewhere, is_front, is_unreadable, launch, let_others_show, may_note, names, open, raise, show, signs, title,
+    under, visit, windows_of,
 };
 
 #[cfg(target_os = "macos")]
@@ -73,6 +74,18 @@ pub fn clock() -> Now {
         weekday: usize::from(small(t.tm_wday) + 6) % 7,
         minute: small(t.tm_hour) * 60 + small(t.tm_min),
     }
+}
+
+/// The window of an app that is used.
+#[derive(Default)]
+pub struct Chosen {
+    pub window: Option<isize>,
+    pub process: Option<u32>,
+    pub title: Option<String>,
+    /// The titles of the others, without private ones.
+    pub others: Vec<String>,
+    /// The words were in no title, so it is the one in front.
+    pub is_missing: bool,
 }
 
 pub struct Opened {

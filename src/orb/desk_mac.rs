@@ -28,6 +28,9 @@ pub fn is_first(name: &str) -> bool {
     first
 }
 
+/// Only winit on Windows forgets where the pointer is.
+pub fn say_pointer(_: &str) {}
+
 pub fn pointer() -> Option<[f32; 2]> {
     let (x, y) = platform::pointer();
     Some([x as f32, y as f32])
