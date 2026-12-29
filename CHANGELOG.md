@@ -4,6 +4,10 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+## 0.13.0 (2026-12-29)
+
+It waits until something is done and then does the next step for you, and it stays in the browser window you mean.
+
 **New**
 - "When this is done, mail it to Anna": it waits for a window without an AI, and then does what you said (Windows).
 - Point while you speak: "move this one below that one". The AI hears what your pointer rested on, in order (Windows, in no-ask mode).
