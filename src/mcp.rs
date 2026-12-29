@@ -436,8 +436,16 @@ fn not_refused(s: &mut Session, about: &str) -> Result<(), String> {
 /// Ask, and remember a no.
 fn ask(s: &mut Session, about: &str, question: &str) -> Result<(), String> {
     not_refused(s, about)?;
+    let was = s.consent;
     if link::ask(question) {
-        return Ok(());
+        s.follow();
+        return match s.consent == was {
+            true => Ok(()),
+            false => Err(
+                "the user changed meanwhile what you may do, so nothing was done; look again and go on from there"
+                    .into(),
+            ),
+        };
     }
     s.refused.push((about.into(), Instant::now()));
     Err("the user said no. Do not ask again; tell them what you needed it for".into())

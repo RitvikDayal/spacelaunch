@@ -364,6 +364,22 @@ fn a_control_that_changes_while_the_user_decides_is_not_pressed() {
 }
 
 #[test]
+fn a_key_does_not_go_to_a_field_that_got_the_keyboard_while_the_user_decided() {
+    let key = format!("type \"ghp_{}\"", "a1B2".repeat(10));
+    for moves in [false, true] {
+        let mut r = rig_with(true, move |w| {
+            (w.children[0].focused, w.children[1].focused) = (!moves, moves);
+        });
+        r.fake.tree.borrow_mut()[0].children[0].focused = true;
+        act(&mut r, &["click 150 110"]).unwrap();
+        let before = r.fake.posted.borrow().len();
+        let out = act(&mut r, &[&key]).unwrap_or_else(|e| e);
+        assert_eq!(out.contains("changed while"), moves, "{out}");
+        assert_eq!(r.fake.posted.borrow().len() == before, moves, "{out}");
+    }
+}
+
+#[test]
 fn what_a_step_changed_is_not_taken_for_what_the_next_one_typed() {
     let mut r = rig(true);
     r.fills.set(Some("lost"));

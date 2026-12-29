@@ -1520,7 +1520,8 @@ impl Orb {
                 Crew::Not(_, next, true) => {
                     self.begin(next);
                 }
-                Crew::Not(_, next, _) if self.talk.on || self.talk.reading => {
+                // Its turn comes after the list, and only then its window counts.
+                Crew::Not(_, next, _) if self.talk.on || self.talk.reading || !self.next.is_empty() => {
                     let shown = std::mem::take(&mut self.shown);
                     self.next.push_back(Next { shown, ..next });
                 }
