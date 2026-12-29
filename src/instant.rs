@@ -549,7 +549,14 @@ impl Runner {
         let from_home = ribbon.then(|| from_home(lines, |n| hand.count(n))).flatten();
         // The lines can open the private window, or close it.
         let before = platform::has_private(app);
-        let done = hand.act_taught(from_home.as_deref().unwrap_or(lines));
+        let done = match from_home {
+            // On its own, as a task can have all the lines that go in one call.
+            Some(all) => hand.act_taught(&all[..1]).and_then(|out| match all_ok(&out) {
+                true => hand.act_taught(&all[1..]),
+                false => Ok(out),
+            }),
+            None => hand.act_taught(lines),
+        };
         let did = std::mem::take(&mut hand.did);
         if !did.is_empty() {
             link::did(app, &did, before || platform::has_private(app));
@@ -565,9 +572,13 @@ impl Runner {
         if out.contains(SAID_NO) {
             return Ok(NOT_DONE.into());
         }
-        let ok = |l: &str| l.starts_with("ok: ") || l.starts_with("not needed: ");
-        if out.lines().all(ok) { Ok(answer) } else { Err(out) }
+        if all_ok(&out) { Ok(answer) } else { Err(out) }
     }
+}
+
+fn all_ok(out: &str) -> bool {
+    out.lines()
+        .all(|l| l.starts_with("ok: ") || l.starts_with("not needed: "))
 }
 
 /// For what repeats: use this window or none. It goes in front of what was learned.
