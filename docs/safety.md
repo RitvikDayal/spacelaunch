@@ -20,6 +20,29 @@ Screenshots go to the AI you use, and that app may keep copies.
 
 In `no-ask` mode on Windows, the names of the controls that your pointer rests on or clicks while you speak (hands-free: in the last 20 seconds) go there too, so that "move this one there" means something. Never those of password managers, password fields, `never_apps` or private browser windows (known by their English titles).
 
+## Live
+
+[Live](orb.md#live) sends your whole screen and your microphone to OpenAI or Google while it is on. You say yes to that each time. It runs in a program of its own, which is ended at the latest one and a half seconds after you stop it, and it sends nothing between the stop and its end except a goodbye.
+
+These are black in every picture:
+
+- password managers, and windows whose program cannot be found out;
+- private browser windows. A new browser window stays black for about five seconds, until it is certain that it is not private;
+- your `never_apps`, by the name of the program or a part of the window's title. So a web page with such a name in its title is black too;
+- password fields in the window in front;
+- notifications, and SpaceLaunch's own windows except the orb;
+- the taskbar and the previews of Alt+Tab while one of the hidden windows is open, because they show its name.
+
+While one of these moves, or when Windows does not say what is on the screen, no picture is sent.
+
+What it cannot do:
+
+- It knows private windows by their English titles only.
+- A password that you make visible, the web page of a password manager and a secret in any other window are in the picture. Close what nobody may see.
+- The microphone also hears other people, and what the speakers play. Tell those who are there.
+- What was sent stays with the company, under its rules. With a free Gemini key, Google may use it to improve its products.
+- A picture shows a large screen smaller than it is, so small text can be misread.
+
 ## Limits
 
 - No shortcuts that reach beyond the app, such as Win keys, Alt+Tab, Cmd+Tab or Cmd+Space. Other shortcuts need the app in front.

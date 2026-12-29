@@ -71,6 +71,27 @@ The orb starts your own Claude Code, signed in as you left it. If `ANTHROPIC_API
 
 With "Hands-free" in the settings, one press of the shortcut or a long press on the orb starts listening, and the next one stops it, as does saying "stop listening". A request ends when you pause for about a second and a half. While the microphone is open the orb is blue, or has a blue dot at its side when it shows something else. It takes what anyone near it says as a request, also in a call or a video, and single words are ignored, except "stop": alone, it ends the running work, whoever says it, and the orb goes on listening. A "no" to a question counts, but a "yes" takes a click. Esc twice also stops the listening, and so do 25 seconds without a pause. While it reads an answer aloud it does not listen, unless you use a natural voice and the microphone does not hear it, as with a headset or quiet speakers. Then you can talk over it: it gets quieter, stops once it understood you, and takes what you said as your next request. It finds out by itself, while it reads, whether the microphone hears its voice.
 
+## Live
+
+A talk with one model that sees your whole screen and hears you all the time (Windows; not tried with the real services yet). Right-click the orb, "Live", and pick one:
+
+| In the menu | Model | Key | About what a minute costs |
+|---|---|---|---|
+| ChatGPT | `gpt-realtime-2.1` | OpenAI | $0.10 while you talk, $0.35 while it works in apps |
+| ChatGPT mini, cheaper | `gpt-realtime-2.1-mini` | OpenAI | $0.03 while you talk, $0.07 while it works in apps |
+| Gemini, best in English | `gemini-live-duplex-1` | Gemini | $0.105, also in silence; nothing with a free key |
+| Gemini, over 70 languages | `gemini-live-1` | Gemini | from $0.02, more the longer you talk; nothing with a free key |
+
+The numbers for ChatGPT are an estimate from OpenAI's prices, for four short exchanges a minute. A ChatGPT subscription does not cover them: Live needs an API key, on the page AIs of the settings.
+
+**Before it starts** it says what it sends, to whom and what that costs, and nothing is sent until you say yes. It asks each time, and it is never on by itself. [What it leaves out of the picture](safety.md#live).
+
+**While it is on**, the orb has a red ring and says who sees and hears you. It gets the screen with the window in front, at most one picture a second and only when something changed. It uses apps like every other AI behind the orb: it asks before it shares an app and before risky steps, as you set it under "Before it acts". Other requests wait until Live is over.
+
+**Talk over it** and it falls silent. For that the microphone must not hear the answer, or it would interrupt itself. So while an answer sounds, only silence is sent until the orb has found out, in about six seconds of answers, that the microphone does not hear it. That is so with a headset, and with speakers that the computer filters out. With other speakers you can talk when the answer is over, or end Live with a click.
+
+**It ends** when you click the orb, press Esc twice or say "stop live" or "stop listening", or "stop" alone while it works in an app. It also ends when the computer is locked or sleeps, after 2 minutes in which nobody says a word, and after 30 minutes.
+
 ## How it looks
 
 In the settings under Orb: small, medium or large, with or without movement, and whether it shrinks to a small dot while idle.

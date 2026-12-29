@@ -25,6 +25,7 @@ Every change is a pull request to `main`, with green checks and all comments ans
 | `src/config.rs` | Settings, and picking an AI by name |
 | `src/hand.rs` | Looks at the app and acts on it |
 | `src/risk.rs` | Decides what needs your yes |
+| `src/live.rs` | Live: the talk with a model that sees the whole screen; `src/platform/screen.rs` decides what is black |
 | `src/orb/` | The orb: drawing, microphone, speech, and the AI behind it |
 | `src/instant.rs` | Requests that need no AI |
 | `src/practice.rs` | Turns steps that worked twice into a task |

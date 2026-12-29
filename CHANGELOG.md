@@ -5,6 +5,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 ## Unreleased
 
 **New**
+- Live: talk with ChatGPT or Gemini while it sees your whole screen, and let it use your apps (Windows). It is off until you start it from the orb's right-click menu and accept what is sent and what it costs. Password managers, private browser windows and the apps you never share are black in the picture. It needs an API key, and has not been tried with the real services yet.
 - "Only show me where to click": it points at the place and says what to do there, and presses, types and opens nothing. Right-click the orb, "Before it acts", to change this, or between asking, not asking and practice. AI apps that are already connected follow at their next step.
 - "Email bob@example.com, subject lunch, saying see you at noon" opens a draft in your mail app at once, without an AI. It is never sent.
 - `spacelaunch doctor` in a terminal says what is missing and how to fix it: the AI and its key, the microphone, the speech model and the permissions (on a Mac not yet the one for the microphone). It sends no picture of your screen and asks no AI anything.
