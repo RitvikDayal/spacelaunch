@@ -1092,6 +1092,9 @@ impl Orb {
         let title = own.into_iter().find(|(w, _)| Some(*w) == self.front).map(|(_, t)| t);
         let added = match (when, looked.app.zip(title)) {
             _ if overheard => Err("Click me and type that, or turn hands-free off and say it again.".into()),
+            _ if config::load().is_ok_and(|c| c.mode == Consent::Guide) => {
+                Err("You chose \"Only show me\", so nothing repeats. Right-click me to change that.".into())
+            }
             (None, _) => Err("Say the days and the time first: \"every Friday at 5 pm, ...\".".into()),
             (_, None) => Err("Say that while you are in the app it is for, and not in a private window.".into()),
             _ if !is_known => Err(format!(
@@ -1501,13 +1504,12 @@ impl Orb {
         ok
     }
 
-    /// What runs keeps the permission it began with, so it ends here.
+    /// What runs keeps the permission it began with, so it ends here, also what only waits.
     fn set_mode(&mut self, mode: &str, label: &str) {
-        if self.working() {
-            self.stop();
-        }
-        match config::change(|v| v["mode"] = mode.into()) {
-            Ok(()) => self.show(State::Done, label),
+        self.halt();
+        (self.quick, self.peeking) = (None, None);
+        match config::change(|v| v["mode"] = mode.into()).and_then(|()| config::load()) {
+            Ok(_) => self.show(State::Done, label),
             Err(e) => self.fail(&e),
         }
     }
@@ -1657,6 +1659,9 @@ impl Orb {
     /// Hand the request to the AI it names.
     fn start_ai(&mut self, request: Request) -> Result<(), String> {
         if !self.wake(&request.said)? {
+            if config::load()?.mode == Consent::Guide {
+                return Err("That AI works in a terminal, where I cannot keep it to showing. Name another one, or right-click me to change what I may do.".into());
+            }
             return config::open_window(&request.said);
         }
         let said = request.said.clone();
@@ -2367,7 +2372,9 @@ impl Orb {
                 let now = config::raw().map_or(String::new(), |v| v["mode"].as_str().unwrap_or("ask").into());
                 for (mode, label) in config::MODES {
                     if ui.radio(now == mode, label).clicked() {
-                        self.set_mode(mode, label);
+                        if now != mode {
+                            self.set_mode(mode, label);
+                        }
                         ui.close();
                     }
                 }

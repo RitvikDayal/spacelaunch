@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::hand::STOPPED;
+use crate::hand::{ONLY_SHOWS, STOPPED};
 use crate::mcp::{INSTRUCTIONS, Session, act_as_written, call, tools};
 use crate::reply::{Reply, Written};
 use crate::responses;
@@ -328,6 +328,14 @@ pub fn run(
     })
 }
 
+/// The instructions, with what the user allows now.
+fn told(instructions: &str, session: &Session) -> String {
+    match session.only_shows() {
+        true => format!("{instructions}\n\nNow {ONLY_SHOWS}."),
+        false => instructions.into(),
+    }
+}
+
 /// What goes with a screenshot. It is a message of its own, which some models
 /// take for a new request, so it says what they are still doing.
 fn now(messages: &[Value], acted: bool) -> String {
@@ -342,6 +350,11 @@ fn now(messages: &[Value], acted: bool) -> String {
         "The app now. The request was: {}. {}",
         asked.join(", then "),
         match acted {
+            _ if messages
+                .first()
+                .and_then(|m| m["content"].as_str())
+                .is_some_and(|s| s.contains(ONLY_SHOWS)) =>
+                "Show the next step with `point`, or answer when nothing is left to show.",
             true =>
                 "If it is not done yet, send the next lines with `act`, other ones if the last failed. If it is done, say so.",
             false => "Nothing has been done yet, only looked at. If it needs doing, send the lines with `act`.",
@@ -477,7 +490,7 @@ pub fn start(task: &str, images: bool, model: &Model, mut session: Session) -> R
     session.thousandths = model.thousandths;
     session.begin();
     let mut messages = vec![
-        json!({ "role": "system", "content": INSTRUCTIONS }),
+        json!({ "role": "system", "content": told(INSTRUCTIONS, &session) }),
         json!({ "role": "user", "content": task }),
     ];
     let images = Cell::new(images);
@@ -567,7 +580,7 @@ pub fn talk(
     session.thousandths = model.thousandths;
     let images = Cell::new(images);
     let mut chat = chat(model, &images, session.sessions)?;
-    let mut messages = vec![json!({ "role": "system", "content": computer_use(instructions) })];
+    let mut messages = vec![json!({ "role": "system", "content": told(&computer_use(instructions), &session) })];
     let mut asked = false;
     let (tx, said) = channel();
     std::thread::spawn(move || {

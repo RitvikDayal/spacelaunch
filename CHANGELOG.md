@@ -5,7 +5,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 ## Unreleased
 
 **New**
-- "Only show me where to click": it points at the place and says what to do there, and presses, types and opens nothing. Right-click the orb, "Before it acts", to change this, or between asking, not asking and practice.
+- "Only show me where to click": it points at the place and says what to do there, and presses, types and opens nothing. Right-click the orb, "Before it acts", to change this, or between asking, not asking and practice. AI apps that are already connected follow at their next step.
 
 ## 0.14.1 (2026-12-29)
 

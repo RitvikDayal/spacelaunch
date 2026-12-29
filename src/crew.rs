@@ -678,6 +678,14 @@ impl Deed {
         if let (Consent::DryRun, Some((_, question))) = (consent, self.question()) {
             return Ok(format!("DRY RUN: would ask: {question}"));
         }
+        // Ending or forgetting something is no work.
+        let ends = matches!(self, Deed::Stop(_) | Deed::Forget | Deed::ForgetEvery);
+        if consent == Consent::Guide && !ends && self.question().is_some() {
+            return Err(
+                "You chose \"Only show me\", so I start and tell no session anything. Right-click me to change that."
+                    .into(),
+            );
+        }
         // The user may have thought about it for a while.
         let now = |w: Worker| {
             let list = match w.kept {
@@ -2409,13 +2417,15 @@ mod tests {
     #[test]
     fn practice_starts_nothing_and_says_what_it_would() {
         let (root, settings) = projects("dry");
-        let deed = Deed::Start {
+        let deed = || Deed::Start {
             who: "nobody".into(),
-            folder: root,
+            folder: root.clone(),
             task: "add tests".into(),
             terminal: false,
         };
-        let said = deed.act(&settings, Consent::DryRun, &|| true).unwrap();
+        let refused = deed().act(&settings, Consent::Guide, &|| true).unwrap_err();
+        assert!(refused.contains("Only show me"), "{refused}");
+        let said = deed().act(&settings, Consent::DryRun, &|| true).unwrap();
         assert!(said.starts_with("DRY RUN") && said.contains("add tests"), "{said}");
     }
 

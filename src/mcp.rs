@@ -2,7 +2,7 @@
 
 use std::io::{self, BufRead, Write};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 
@@ -122,6 +122,8 @@ pub struct Session {
     /// Apps the settings rule out.
     never: Vec<String>,
     consent: Consent,
+    /// When the settings were last looked at for `consent`, and what the command line says instead.
+    follows: Option<(Option<SystemTime>, Option<Consent>)>,
     memory: Memory,
     hand: Option<Hand>,
     /// The user pressed Esc twice, and has not said yes to an app since.
@@ -203,6 +205,36 @@ impl Session {
         self.halted || self.consent != Consent::NoAsk && !self.direct
     }
 
+    /// Take over what the user changes about asking while this runs. `own` is from the
+    /// command line and counts instead, but for "Only show me", which is always kept.
+    pub fn follow_settings(&mut self, own: Option<Consent>) {
+        self.follows = Some((None, own));
+        self.follow();
+    }
+
+    fn follow(&mut self) {
+        let Some((seen, own)) = &mut self.follows else { return };
+        let now = config::changed();
+        if now == *seen {
+            return;
+        }
+        // Settings that cannot be used change nothing yet.
+        let Ok(settings) = config::load() else { return };
+        *seen = now;
+        let new = if settings.mode == Consent::Guide {
+            settings.mode
+        } else {
+            own.unwrap_or(settings.mode)
+        };
+        if new != self.consent {
+            (self.consent, self.hand) = (new, None);
+        }
+    }
+
+    pub fn only_shows(&self) -> bool {
+        self.consent == Consent::Guide
+    }
+
     /// Not when the user only wants to be shown.
     fn may_do(&self) -> Result<(), String> {
         match self.consent {
@@ -224,6 +256,7 @@ impl Session {
 
     /// The user asked for something new.
     pub fn go_on(&mut self) {
+        self.follow();
         self.escaped();
         self.drop_stopped();
         self.halted = false;
@@ -281,6 +314,7 @@ impl Session {
             self.check_stop()?;
             self.used = Some(Instant::now());
         }
+        self.follow();
         let result = tool(self);
         link::tell(State::Thinking, "", None);
         self.used = Some(Instant::now());
