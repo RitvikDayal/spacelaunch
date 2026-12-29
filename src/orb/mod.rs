@@ -2,15 +2,26 @@
 //! going on, asks for a yes, and lends its cursor to the work.
 
 mod brain;
+mod converse;
 mod desk;
+pub use desk::escape_down;
+
+/// Set for the AI behind the orb: Esc twice ends that one as a whole.
+pub const BY_ORB: &str = "SPACELAUNCH_BY_ORB";
+mod english;
 mod guide;
+pub mod kokoro;
 pub mod paint;
-mod speaker;
+mod pointed;
+pub mod speaker;
 pub mod voice;
+pub mod words;
 
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -23,12 +34,19 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
 use crate::agent::Model;
 use crate::config::{self, Agent, Config};
+use crate::crew;
+use crate::diary::{self, What};
 use crate::hand::Consent;
 use crate::instant::{self, Overheard, PEEK, Plan};
 use crate::keys;
+use crate::limits;
 use crate::link::{self, News, State};
+use crate::phone;
 use crate::platform::{self, ASK_SECONDS};
-use crate::practice::{Doing, Practice};
+use crate::practice::{Doing, NOT_KEPT, Practice};
+use crate::timetable;
+use crate::until;
+use crate::updates::{self, Way};
 use brain::{Answer, Brain, Said};
 use guide::{Go, Guide, Step};
 use paint::{Liquid, Mood, NOWHERE, Pose};
@@ -40,8 +58,11 @@ const EDGE: f32 = 150.0;
 const TEXT_WIDTH: f32 = 380.0;
 /// More text than this does not fit above the orb with its buttons.
 const TALLEST: f32 = 240.0;
+/// How long clicks go through the orb for a step under it.
+const LET_BY: Duration = Duration::from_secs(1);
 const TITLE: &str = "SpaceLaunch";
 const CURSOR_TITLE: &str = "SpaceLaunch cursor";
+const MARKS_TITLE: &str = "SpaceLaunch marks";
 const CURSOR_SIZE: f32 = 150.0;
 /// How long it points at something when nobody clicks.
 const POINTS: Duration = Duration::from_secs(20);
@@ -49,6 +70,8 @@ const POINTS: Duration = Duration::from_secs(20);
 const HOLD: Duration = Duration::from_millis(180);
 /// A click that was already on its way when a question appeared must not answer it.
 const TOO_SOON: Duration = Duration::from_millis(500);
+/// An AI that does nothing for so long gets a word about how to stop it.
+const LONG_WAIT: Duration = Duration::from_secs(20);
 /// An AI in its own window does not say when it is done.
 const QUIET: Duration = Duration::from_secs(25);
 const LONGEST_ANSWER: usize = 400;
@@ -60,10 +83,23 @@ const TRY: u64 = u64::MAX;
 const OPEN: u64 = 1 << 63;
 /// The orb's radius at the usual size, and as a dot.
 const ROUND: (f32, f32) = (36.0, 9.0);
+/// Screen units per point of the window library. macOS counts the screen in
+/// points too, whatever the sharpness of each display.
+fn scale(ctx: &Context) -> f32 {
+    if cfg!(target_os = "macos") {
+        1.0
+    } else {
+        ctx.pixels_per_point()
+    }
+}
+
 /// The name of the font for titles.
 const STRONG: &str = "strong";
 /// How many requests can wait.
 const MOST_WAITING: usize = 5;
+/// A service that did not answer is taken to be away for this long, until it does.
+const STILL_AWAY: Duration = Duration::from_secs(120);
+const NO_ANSWER: &str = "Your AI does not answer.";
 const STILL_WORKING: &str = "Still working. Press Esc twice to stop it.";
 const CONTROLS: &str =
     "Controls in the app in front right now, for `act` by name; no `attach` or `look` is needed for these:";
@@ -86,6 +122,73 @@ impl Spring {
             self.speed += ((goal - self.at) * pull - self.speed * drag) * dt;
             self.at += self.speed * dt;
         }
+    }
+}
+
+/// Whether a press on the orb moves it. After a short pause it listens already, so
+/// for a moment a clear move still counts; later the user speaks and the hand drifts.
+fn is_drag(moved: f32, held: Duration, listens: bool) -> bool {
+    if listens {
+        moved > 16.0 && held < Duration::from_secs(1)
+    } else {
+        moved > 6.0
+    }
+}
+
+/// Orders to other sessions that are being looked up or done.
+#[derive(Default)]
+struct Orders {
+    open: usize,
+    /// How often the user stopped everything.
+    stops: Arc<AtomicU64>,
+}
+
+impl Orders {
+    fn begin(&mut self) -> u64 {
+        self.open += 1;
+        self.stops.load(Ordering::SeqCst)
+    }
+
+    /// One came back. False: the user stopped it meanwhile, so nothing may come of it.
+    fn end(&mut self, begun: u64) -> bool {
+        let counts = self.counts(begun);
+        self.open -= usize::from(counts);
+        counts
+    }
+
+    fn counts(&self, begun: u64) -> bool {
+        begun == self.stops.load(Ordering::SeqCst)
+    }
+
+    fn stop(&mut self) {
+        self.open = 0;
+        self.stops.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// The mouse button on the orb.
+#[derive(Default)]
+struct Press {
+    since: Option<Instant>,
+    /// It did its part; it starts nothing more until the button is up.
+    used: bool,
+    /// What it turned hands-free to; a drag takes only that back.
+    flipped_to: Option<Option<u64>>,
+}
+
+impl Press {
+    fn begin(&mut self) {
+        (self.since, self.flipped_to) = (Some(Instant::now()), None);
+    }
+
+    /// Something else happened meanwhile, which a drag must not take back.
+    fn is_used(&mut self) {
+        (self.used, self.flipped_to) = (true, None);
+    }
+
+    /// Whether it is long enough to listen now.
+    fn listens(&self, held: Duration) -> bool {
+        held > HOLD && !self.used
     }
 }
 
@@ -141,6 +244,8 @@ struct Early {
     running: bool,
     /// Those that turned out to need an AI, in front of the rest.
     left: Vec<String>,
+    /// They begin something for later, so what follows is not for now.
+    later: bool,
     /// The AI is already at it.
     live: bool,
     /// What followed the commands, once the user let go.
@@ -151,6 +256,26 @@ impl Early {
     /// All was said, or a command runs: another request would mix with it.
     fn is_open(&self) -> bool {
         self.running || self.rest.is_some()
+    }
+
+    /// Whether this part has to wait until all is said.
+    fn holds(&mut self, said: &str) -> bool {
+        let start = said.to_lowercase().replace(',', " ");
+        let mut words = start.split_whitespace().skip_while(|w| *w == "and");
+        let adds = words.next() == Some("then");
+        // "Tell me when this is done" is whole: what follows is another request.
+        let repeats = cfg!(windows) && timetable::heard(&instant::plain(said)).is_some();
+        let begins = repeats || crew::is_open(said) || until::is_open(said);
+        self.later = begins || (adds || self.later) && !self.left.is_empty();
+        let holds = self.later
+            || diary::is_asked(said)
+            || limits::is_asked(said)
+            || crew::may_begin(said)
+            || until::may_begin(said);
+        if holds {
+            self.left.push(said.into());
+        }
+        holds
     }
 
     /// What is left for the AI, once all commands are done and all is said.
@@ -180,6 +305,59 @@ struct Request {
     learned: String,
 }
 
+/// Whether the steps for this are known, and do not depend on what was done before.
+fn runs_alone(r: &Request) -> bool {
+    let plan = instant::plan(&r.said, &r.learned);
+    r.app.is_some() && plan.is_some_and(|p| !matches!(p, Plan::Again(_) | Plan::Undo(_) | Plan::Type(_)))
+}
+
+/// About a newer version of SpaceLaunch.
+enum Update {
+    /// There is one, or what became of the last one.
+    Newer(String),
+    Said(String),
+    /// So many bytes of the installer came.
+    Got(u64),
+    Ready(Result<PathBuf, String>),
+}
+
+struct Download {
+    from: Receiver<Update>,
+    bytes: u64,
+    /// It is there since then, and the user reads that the orb goes away.
+    ready: Option<(PathBuf, Instant)>,
+}
+
+/// What another program did so short a time ago can go on.
+const JUST: Duration = Duration::from_secs(15);
+
+/// From the other AI sessions on this computer. The number says which stop it came after.
+enum Crew {
+    Answer(u64, Result<String, String>),
+    /// It was about something else.
+    Not(u64, String, Option<isize>),
+    News(String),
+    /// What a request waited for happened: the news and the request.
+    Then(String, Next),
+    /// It is time for a task in an app.
+    Due(timetable::Entry),
+}
+
+/// A request that waits for the one before it.
+#[derive(Clone)]
+struct Next {
+    said: String,
+    /// The window it was said in.
+    front: Option<isize>,
+    /// It was said when the AI did not answer, with nothing else waiting: it
+    /// is not about what the AI was asked before it.
+    knew: bool,
+    shown: Vec<pointed::Spot>,
+    /// Not looked at yet whether it is for the other sessions, and whether a
+    /// video can have said it.
+    order: Option<bool>,
+}
+
 struct Orb {
     liquid: Liquid,
     mood: Mood,
@@ -193,6 +371,9 @@ struct Orb {
     questions: VecDeque<Question>,
     voice: Voice,
     speaker: speaker::Speaker,
+    converse: converse::Converse,
+    /// What to tell the AI about an answer that the user cut off.
+    cut: String,
     talk: Talk,
     /// The number of the shortcut's key.
     key: i32,
@@ -207,16 +388,27 @@ struct Orb {
     quick: Option<Brain>,
     /// What it is doing, for the AI in case it cannot.
     given: Option<Request>,
+    /// What repeats and waits for a free moment, and the day it is for.
+    due: VecDeque<(timetable::Entry, String)>,
+    /// Set while it does something that repeats.
+    every: Option<timetable::Times>,
     /// The app whose controls are being read while the user speaks.
     peeking: Option<String>,
     /// That app and its controls.
     peeked: Option<(String, String)>,
+    pointed: pointed::Pointed,
+    /// What the pointer rested on for the request at hand.
+    shown: Vec<pointed::Spot>,
     /// Commands from a request that is still being spoken.
     early: Early,
     /// What it did that the AI has not heard of.
     unheard: Vec<String>,
     /// What the AI was asked, until it has done something in an app: another AI could still take over.
     untouched: Option<(String, Option<isize>)>,
+    /// A request the AI could not be reached for, given up for one that needs none.
+    given_up: Option<String>,
+    /// The AI that was let go because its service did not answer, and when.
+    left: Option<(String, Instant)>,
     /// What the AI is at, to learn from.
     doing: Option<Doing>,
     practice: Practice,
@@ -227,10 +419,25 @@ struct Orb {
     /// How many were started.
     brains: u64,
     answers: (Sender<Answer>, Receiver<Answer>),
+    /// What orders to sessions came to, and what sessions have to say.
+    crew: (Sender<Crew>, Receiver<Crew>),
+    orders: Orders,
+    /// Shown once nothing else is.
+    crew_news: VecDeque<String>,
+    updates: Receiver<Update>,
+    /// The number of a newer version, and whether the orb still has to tell of it.
+    newer: Option<(String, bool)>,
+    /// When it told of that; it goes away while there is something else to show.
+    offered: Option<Instant>,
+    download: Option<Download>,
+    phone: phone::Watch,
+    /// What was last said about them, until the AI answers. Not `answer` itself:
+    /// a question mark there has the next request taken for a reply.
+    crew_said: String,
     keys: Receiver<GlobalHotKeyEvent>,
     /// Dropping it would give the shortcut back.
     _manager: Option<GlobalHotKeyManager>,
-    pressed: Option<Instant>,
+    press: Press,
     /// While it is dragged: from the window's corner to the mouse, in pixels.
     held_at: Option<Vec2>,
     escape: (bool, Option<Instant>),
@@ -240,16 +447,22 @@ struct Orb {
     orb: Option<Spring>,
     cursor: Spring,
     goal: Option<Vec2>,
+    /// When a step was last announced; it can be aimed at what is under this window.
+    acted: Option<Instant>,
     /// It points at something for the user: how far that reaches, and since when.
     ring: Option<(f32, Instant)>,
     tap: f32,
     /// Frames the cursor's own window has been open.
     flown: u32,
+    /// What is marked for the user beside the ring.
+    marks: Vec<link::Mark>,
+    /// The window of the cursor had something in it.
+    cursor_shown: bool,
     below: bool,
     through: bool,
     last: Instant,
-    /// Requests for after this one, each with the window it was said in.
-    next: VecDeque<(String, Option<isize>)>,
+    /// Requests for after this one.
+    next: VecDeque<Next>,
     /// The first run, until it is done.
     guide: Option<Guide>,
     /// Of the window; the first run needs a larger one.
@@ -266,8 +479,6 @@ struct Orb {
     /// The take that listens without a key being held, and how many there were.
     hands_free: Option<u64>,
     opened: u64,
-    /// The press that is still held changed that already.
-    flipped: bool,
 }
 
 fn window(title: &str, size: Vec2) -> ViewportBuilder {
@@ -314,14 +525,34 @@ fn is_first_run() -> bool {
     config::path().is_some_and(|p| !p.exists())
 }
 
+#[cfg(target_os = "macos")]
+pub use desk::in_dock;
 pub use desk::{calm as is_calm, drop_console, start_with_system, starts_with_system};
 pub use voice::microphones;
 
-/// The system's own font, when it is where Windows keeps it.
+/// Where the system keeps its own font, plain and strong, with the number in the file.
+const FONTS: [(&str, u32); 2] = if cfg!(target_os = "macos") {
+    [
+        ("/System/Library/Fonts/HelveticaNeue.ttc", 0),
+        ("/System/Library/Fonts/HelveticaNeue.ttc", 10),
+    ]
+} else {
+    [
+        (r"C:\Windows\Fonts\segoeui.ttf", 0),
+        (r"C:\Windows\Fonts\seguisb.ttf", 0),
+    ]
+};
+
+/// The system's own font, when it is there.
 pub fn fonts(ctx: &Context) {
     let mut f = FontDefinitions::default();
-    if let Ok(b) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
-        f.font_data.insert("system".into(), Arc::new(FontData::from_owned(b)));
+    let read = |(file, index): (&str, u32)| {
+        let mut data = FontData::from_owned(std::fs::read(file).ok()?);
+        data.index = index;
+        Some(Arc::new(data))
+    };
+    if let Some(data) = read(FONTS[0]) {
+        f.font_data.insert("system".into(), data);
         f.families
             .entry(FontFamily::Proportional)
             .or_default()
@@ -329,8 +560,8 @@ pub fn fonts(ctx: &Context) {
     }
     // Without that file, the plain one stands in.
     let mut strong = f.families[&FontFamily::Proportional].clone();
-    if let Ok(b) = std::fs::read(r"C:\Windows\Fonts\seguisb.ttf") {
-        f.font_data.insert(STRONG.into(), Arc::new(FontData::from_owned(b)));
+    if let Some(data) = read(FONTS[1]) {
+        f.font_data.insert(STRONG.into(), data);
         strong.insert(0, STRONG.into());
     }
     f.families.insert(FontFamily::Name(STRONG.into()), strong);
@@ -348,6 +579,10 @@ impl Orb {
     ) -> Result<Orb, String> {
         let ctx = &cc.egui_ctx;
         fonts(ctx);
+        #[cfg(target_os = "macos")]
+        desk::in_dock(false);
+        #[cfg(target_os = "macos")]
+        desk::see_through(TITLE);
         let (tx, news) = channel();
         let wake = ctx.clone();
         link::listen(move |n| {
@@ -360,6 +595,44 @@ impl Orb {
             let _ = tx.send(e);
             wake.request_repaint();
         }));
+        let crew: (Sender<Crew>, _) = channel();
+        let (news_to, repaint) = (crew.0.clone(), cc.egui_ctx.clone());
+        std::thread::spawn(move || {
+            let send = |c| {
+                let heard = news_to.send(c).is_ok();
+                repaint.request_repaint();
+                heard
+            };
+            crew::watch(|n| send(Crew::News(n)), |e| send(Crew::Due(e)));
+        });
+        let (tx, updates) = channel();
+        let wake = ctx.clone();
+        std::thread::spawn(move || {
+            let send = |u| {
+                let heard = tx.send(u).is_ok();
+                wake.request_repaint();
+                heard
+            };
+            if let Some(said) = updates::done()
+                && !send(Update::Said(said))
+            {
+                return;
+            }
+            // Not while everything else starts.
+            std::thread::sleep(Duration::from_secs(20));
+            loop {
+                let is_on = updates::way().is_some() && config::load().is_ok_and(|c| c.updates);
+                // Without internet there is nothing to tell.
+                let found = if is_on { updates::look() } else { Ok(None) };
+                let again = if found.is_ok() { 24 } else { 1 };
+                if let Ok(Some(v)) = found
+                    && !send(Update::Newer(v))
+                {
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs(again * 3600));
+            }
+        });
         let manager = hotkey.parse::<HotKey>().ok().and_then(|key| {
             let m = GlobalHotKeyManager::new().ok()?;
             m.register(key).ok()?;
@@ -386,6 +659,8 @@ impl Orb {
             questions: VecDeque::new(),
             voice: Voice::start(speech, local, mic, live, move || wake.request_repaint()),
             speaker: speaker::Speaker::default(),
+            converse: converse::Converse::default(),
+            cut: String::new(),
             talk: Talk::default(),
             key,
             by_key: false,
@@ -395,10 +670,16 @@ impl Orb {
             settled: config::changed(),
             quick: None,
             given: None,
+            due: VecDeque::new(),
+            every: None,
             peeking: None,
             peeked: None,
+            pointed: Default::default(),
+            shown: Vec::new(),
             early: Early::default(),
             untouched: None,
+            given_up: None,
+            left: None,
             doing: None,
             practice: Practice::open(),
             changed: None,
@@ -406,18 +687,30 @@ impl Orb {
             unheard: Vec::new(),
             brains: 0,
             answers: channel(),
+            crew,
+            orders: Orders::default(),
+            crew_news: VecDeque::new(),
+            updates,
+            newer: None,
+            offered: None,
+            download: None,
+            phone: phone::Watch::default(),
+            crew_said: String::new(),
             keys,
             _manager: manager,
-            pressed: None,
+            press: Press::default(),
             held_at: None,
             escape: (false, None),
             front: None,
             orb: None,
             cursor: Spring::at(Vec2::ZERO),
             goal: None,
+            acted: None,
             ring: None,
             tap: 0.0,
             flown: 0,
+            marks: vec![],
+            cursor_shown: false,
             below: false,
             through: false,
             last: Instant::now(),
@@ -438,7 +731,6 @@ impl Orb {
             near: false,
             hands_free: None,
             opened: 0,
-            flipped: false,
         })
     }
 
@@ -447,12 +739,14 @@ impl Orb {
         self.guide.as_ref().is_some_and(|g| g.step != Step::Practice)
     }
 
-    fn open_settings(&mut self) {
+    fn open_settings(&mut self, page: &[&str]) -> bool {
         platform::let_others_show();
         let us = std::env::current_exe();
-        if let Err(e) = us.and_then(|us| Command::new(us).arg("settings").spawn()) {
+        if let Err(e) = us.and_then(|us| Command::new(us).arg("settings").args(page).spawn()) {
             self.show(State::Stopped, format!("Settings did not open: {e}"));
+            return false;
         }
+        true
     }
 
     fn start_guide(&mut self) {
@@ -468,7 +762,7 @@ impl Orb {
 
     /// Move to where the orb belongs now.
     fn fly(&mut self) {
-        let k = self.ctx.pixels_per_point();
+        let k = scale(&self.ctx);
         let screen = self.orb.and_then(|o| desk::screen_at(o.at.into()));
         self.flight = screen.map(|s| self.home(s, k));
     }
@@ -488,11 +782,16 @@ impl Orb {
         let Some(g) = &mut self.guide else { return };
         let to = match go {
             Go::Unblock => {
+                #[cfg(target_os = "macos")]
+                platform::access::Right::Hear.request();
+                #[cfg(not(target_os = "macos"))]
                 if let Err(e) = platform::launch("ms-settings:privacy-microphone") {
                     g.mic = Some(e);
                 }
                 return;
             }
+            #[cfg(target_os = "macos")]
+            Go::Allow(right) => return right.request(),
             Go::To(step) => Some(step),
             Go::End => None,
         };
@@ -523,7 +822,7 @@ impl Orb {
                     self.show(State::Stopped, e);
                 }
             }
-            Some(_) if settings => self.open_settings(),
+            Some(_) if settings => _ = self.open_settings(&[]),
             Some(_) => {}
             None => self.show(State::Done, "I\u{2019}m here when you need me"),
         }
@@ -570,7 +869,16 @@ impl Orb {
     }
 
     fn working(&self) -> bool {
+        self.orders.open > 0 || self.is_ai_busy()
+    }
+
+    fn is_ai_busy(&self) -> bool {
         [&self.brain, &self.quick].into_iter().flatten().any(|b| b.busy)
+    }
+
+    /// Something runs, or will as soon as it can.
+    fn has_work(&self) -> bool {
+        self.working() || !self.next.is_empty() || !self.due.is_empty()
     }
 
     fn hold(&mut self) {
@@ -610,8 +918,9 @@ impl Orb {
         }
         self.renew();
         self.typing = None;
-        (self.goal, self.ring) = (None, None);
+        self.unmark();
         self.early = Early::default();
+        self.pointed.clear();
         self.show(State::Listening, "One moment");
         self.voice.start_take(take);
         // It starts while the user speaks. What goes wrong shows with the request.
@@ -624,7 +933,8 @@ impl Orb {
     }
 
     fn flip_hands_free(&mut self) {
-        self.flipped = true;
+        // Whatever a press did before this is no longer for a drag to take back.
+        self.press.is_used();
         let state = if self.working() { State::Thinking } else { State::Idle };
         if self.hands_free.take().is_some() {
             self.voice.cancel();
@@ -648,16 +958,71 @@ impl Orb {
                 self.hands_free = None;
                 self.show(State::Stopped, e);
             }
+            Heard::Text(t) if self.over_answer(&t) => {}
             Heard::Text(t) => match instant::overheard(&t, !self.questions.is_empty()) {
                 Some(Overheard::StopListening) => self.flip_hands_free(),
-                Some(Overheard::No) => self.answer(false),
+                Some(Overheard::Stop) if self.has_work() || self.download.is_some() => self.halt(),
+                Some(Overheard::Stop) if self.questions.is_empty() => self.speaker.hush(),
+                Some(Overheard::Stop | Overheard::No) => self.answer(false),
                 Some(Overheard::Request) => {
-                    self.submit(&t);
+                    self.shown = self.pointed.take(Some(pointed::OLD));
+                    if self.order(&t, true) {
+                        self.note_asked(&t);
+                    } else {
+                        self.submit(&t, true);
+                    }
                 }
                 None => {}
             },
             Heard::Part(_) => {}
         }
+    }
+
+    /// Words that came while an answer was read. True: there is nothing more to do.
+    fn over_answer(&mut self, said: &str) -> bool {
+        let Some((answer, ..)) = self.speaker.natural() else {
+            return false;
+        };
+        if !self.converse.is_user(said, answer, self.speaker.heard()) {
+            self.speaker.dim(false);
+            return true;
+        }
+        self.cut = converse::cut_note(self.speaker.heard());
+        self.speaker.hush();
+        match instant::overheard(said, false) {
+            Some(Overheard::StopListening) => return false,
+            Some(Overheard::Stop) if self.has_work() => return false,
+            _ => {}
+        }
+        // A question on show is not answered by what was said over the answer.
+        if !self.questions.is_empty() {
+            return true;
+        }
+        if !converse::only_quiet(said) {
+            return false;
+        }
+        // It ends the reading, not the work, and the user has to know that.
+        match self.working() {
+            true => self.show(State::Thinking, STILL_WORKING),
+            false => self.show(State::Idle, ""),
+        }
+        true
+    }
+
+    /// Read on quietly when the user seems to speak, and as before when it was nothing.
+    fn give_way(&mut self) {
+        let Some((_, output, sounds)) = self.speaker.natural().filter(|_| self.hands_free.is_some()) else {
+            self.converse.begin();
+            // Hands-free may have been turned off while it was quiet for the user.
+            self.speaker.dim(false);
+            return self.voice.set_deaf(self.speaker.is_speaking());
+        };
+        match self.converse.step(Instant::now(), &output, sounds, self.voice.level()) {
+            Some(converse::Do::Dim) => self.speaker.dim(true),
+            Some(converse::Do::GoOn) => self.speaker.dim(false),
+            None => {}
+        }
+        self.voice.set_deaf(!self.converse.hears(&output));
     }
 
     /// Take over how the orb should look, soon after the settings changed.
@@ -686,8 +1051,9 @@ impl Orb {
             && self.text.is_empty()
             && self.typing.is_none()
             && self.questions.is_empty()
+            && !self.newer.as_ref().is_some_and(|(_, tells)| *tells)
             && self.since.elapsed().as_secs() >= 2;
-        if self.look.shrinks && resting && !self.near && self.pressed.is_none() && self.held_at.is_none() {
+        if self.look.shrinks && resting && !self.near && self.press.since.is_none() && self.held_at.is_none() {
             return ROUND.1;
         }
         ROUND.0 * self.look.size
@@ -735,9 +1101,157 @@ impl Orb {
         }
     }
 
-    /// False when it could not be handed over.
-    fn submit(&mut self, request: &str) -> bool {
+    /// False when it could not be handed over. `overheard`: see `order`.
+    fn submit(&mut self, request: &str, overheard: bool) -> bool {
         self.speaker.hush();
+        if diary::is_asked(request) {
+            self.typing = None;
+            if self.open_settings(&["activity"]) {
+                // Else the user's own window goes back in front of it.
+                self.front = None;
+                self.show(State::Done, "It is on the page Activity of the settings.");
+            }
+            return true;
+        }
+        if limits::is_asked(request) {
+            self.typing = None;
+            self.say(&limits::answer());
+            return true;
+        }
+        // Sessions need no screen, so this never waits for what is on it.
+        let waiting = self.next.len();
+        let took = self.wait_for(request, overheard)
+            || self.order(request, overheard)
+            || self.repeat(request, overheard)
+            || self.submit_here(request);
+        // What waits is noted when it starts: the steps until then are not for it.
+        if took && self.next.len() == waiting {
+            self.note_asked(request);
+        }
+        took
+    }
+
+    /// For the page Activity.
+    fn note_asked(&self, said: &str) {
+        diary::note(self.front, What::Asked(said.into()));
+    }
+
+    /// Whether this was "every weekday at 9, refresh my report", for the app the user is in.
+    fn repeat(&mut self, request: &str, overheard: bool) -> bool {
+        let said = instant::plain(request);
+        let Some((when, task)) = timetable::heard(&said).filter(|(_, task)| cfg!(windows) && !task.is_empty()) else {
+            return false;
+        };
+        let looked = self.look_at(task);
+        let is_known = runs_alone(&looked);
+        // "Every Monday should be red" is about what is on the screen.
+        if when.is_none() && !is_known {
+            return false;
+        }
+        self.typing = None;
+        let own = looked.app.as_deref().map(platform::windows_of).unwrap_or_default();
+        let title = own.into_iter().find(|(w, _)| Some(*w) == self.front).map(|(_, t)| t);
+        let added = match (when, looked.app.zip(title)) {
+            _ if overheard => Err("Click me and type that, or turn hands-free off and say it again.".into()),
+            (None, _) => Err("Say the days and the time first: \"every Friday at 5 pm, ...\".".into()),
+            (_, None) => Err("Say that while you are in the app it is for, and not in a private window.".into()),
+            _ if !is_known => Err(format!(
+                "Only what I can do without an AI repeats, and I have not learned \u{201c}{task}\u{201d} here. Do it once and add \u{201c}and remember how to do this\u{201d}, then say this again. If your AI is to do something with those words now, say the days last."
+            )),
+            (Some(when), Some((app, title))) => {
+                let said = format!("{when}: {task}, in {app}. That window has to be open then, and so do I.");
+                let new = timetable::Entry {
+                    when,
+                    who: String::new(),
+                    folder: Default::default(),
+                    app: Some(app),
+                    title,
+                    task: task.into(),
+                    terminal: false,
+                };
+                timetable::add(new).map(|()| said)
+            }
+        };
+        match added {
+            Ok(said) => self.say(&said),
+            Err(e) => self.show(State::Stopped, e),
+        }
+        true
+    }
+
+    /// Whether this was "tell me when this is done"; it is on its way then.
+    fn wait_for(&mut self, request: &str, overheard: bool) -> bool {
+        // With sessions on, crew.rs drops this together with what waits for them.
+        if until::is_forget(request) && config::load().is_ok_and(|c| c.projects.is_empty()) {
+            self.typing = None;
+            self.say(if until::forget() > 0 {
+                "Forgotten."
+            } else {
+                "Nothing waits."
+            });
+            return true;
+        }
+        let (Some((wait, then)), Some(window)) = (until::heard_then(request).filter(|_| cfg!(windows)), self.front)
+        else {
+            return false;
+        };
+        self.typing = None;
+        // Before anything can stop it.
+        let id = match until::begin() {
+            Ok(id) => id,
+            Err(e) => {
+                self.show(State::Stopped, e);
+                return true;
+            }
+        };
+        self.show(State::Thinking, request);
+        let (to, ctx, request) = (self.crew.0.clone(), self.ctx.clone(), request.to_string());
+        let (begun, stops, front) = (self.orders.begin(), self.orders.stops.clone(), self.front);
+        let shown = self.shown.clone();
+        std::thread::spawn(move || {
+            let (later, wake) = (to.clone(), ctx.clone());
+            let promise = then.clone();
+            let news = move |n, happened| {
+                let _ = later.send(match then {
+                    Some(said) if happened => Crew::Then(
+                        n,
+                        Next {
+                            said,
+                            front,
+                            knew: false,
+                            shown,
+                            order: Some(overheard),
+                        },
+                    ),
+                    Some(then) => Crew::News(format!("{n} So this was not done: \u{201c}{then}\u{201d}.")),
+                    None => Crew::News(n),
+                });
+                wake.request_repaint();
+            };
+            let settings = config::load().inspect_err(|_| until::leave(id));
+            let said = settings.and_then(|c| until::start(id, wait, window, &c.never_apps, news));
+            // Esc twice came first and said so.
+            if stops.load(Ordering::SeqCst) != begun && !until::waits(id) {
+                return;
+            }
+            let _ = to.send(match said {
+                Ok(None) => Crew::Not(begun, request, front),
+                Ok(Some(said)) => Crew::Answer(
+                    begun,
+                    Ok(match promise {
+                        Some(then) => format!("{said} Then I do this: \u{201c}{then}\u{201d}."),
+                        None => said,
+                    }),
+                ),
+                Err(e) => Crew::Answer(begun, Err(e)),
+            });
+            ctx.request_repaint();
+        });
+        true
+    }
+
+    /// The same for what is not about other sessions.
+    fn submit_here(&mut self, request: &str) -> bool {
         if !self.must_wait(request) {
             return self.run(request);
         }
@@ -745,30 +1259,411 @@ impl Orb {
             self.show(State::Thinking, "Five requests are waiting already.");
             return false;
         }
-        self.next.push_back((request.into(), self.front));
+        self.next.push_back(Next {
+            said: request.into(),
+            front: self.front,
+            knew: self.is_away() && self.next.is_empty(),
+            shown: std::mem::take(&mut self.shown),
+            order: None,
+        });
         self.show(State::Thinking, format!("After this: {request}"));
         true
+    }
+
+    /// Whether this was for the other AI sessions; it is on its way then.
+    /// `overheard`: a video can have said it, so it may only ask, not do.
+    fn order(&mut self, request: &str, overheard: bool) -> bool {
+        let Ok(settings) = config::load() else { return false };
+        let Some(order) = crew::heard(request, &settings) else {
+            return false;
+        };
+        self.typing = None;
+        self.show(State::Thinking, request);
+        let (to, ctx, request) = (self.crew.0.clone(), self.ctx.clone(), request.to_string());
+        let (begun, stops) = (self.orders.begin(), self.orders.stops.clone());
+        let front = self.front;
+        std::thread::spawn(move || {
+            platform::let_others_show();
+            let found = crew::look_up(&order, &settings, false);
+            let wanted = || stops.load(Ordering::SeqCst) == begun;
+            // Esc twice came first.
+            if !wanted() {
+                return;
+            }
+            let refused = "Click me and type that, or turn hands-free off and say it again.";
+            let _ = to.send(match found {
+                Ok(None) => Crew::Not(begun, request, front),
+                Ok(Some(d)) if overheard && d.question().is_some() => Crew::Answer(begun, Err(refused.into())),
+                Ok(Some(d)) => Crew::Answer(begun, d.act(&settings, settings.mode, &wanted)),
+                Err(e) => Crew::Answer(begun, Err(e)),
+            });
+            ctx.request_repaint();
+        });
+        true
+    }
+
+    /// Show what came from the other sessions, and never over something else.
+    fn hear_crew(&mut self) {
+        while let Ok(c) = self.crew.1.try_recv() {
+            // An order is over once it is given, not when the work it began is done.
+            if matches!(c, Crew::Answer(..)) && !self.is_ai_busy() {
+                self.phone.only_began();
+            }
+            // The user counts on it, and it will not happen.
+            if matches!(&c, Crew::Answer(begun, Err(_)) if self.orders.counts(*begun)) {
+                self.phone.news("");
+            }
+            match c {
+                Crew::Due(e) => self.due.push_back((e, platform::clock().day)),
+                Crew::News(n) => {
+                    self.phone.news(&n);
+                    self.crew_news.push_back(n);
+                }
+                Crew::Then(n, next) => {
+                    self.phone.news(&n);
+                    self.crew_news.push_back(n);
+                    self.next.push_back(next);
+                }
+                Crew::Not(begun, ..) | Crew::Answer(begun, _) if !self.orders.end(begun) => {
+                    // It was done before the stop, so the user has to know.
+                    if let Crew::Answer(_, Ok(a)) = c {
+                        self.crew_news.push_back(a);
+                    }
+                }
+                // Not over what the user says now.
+                Crew::Not(_, request, front) if self.talk.on || self.talk.reading => {
+                    self.next.push_back(Next {
+                        said: request,
+                        front,
+                        knew: false,
+                        shown: std::mem::take(&mut self.shown),
+                        order: None,
+                    });
+                }
+                // About the window the user was in then.
+                Crew::Not(_, request, front) => {
+                    if front != self.front && front.is_some_and(|w| !desk::raise(w)) {
+                        self.fail(&format!("The window for \u{201c}{request}\u{201d} is closed."));
+                        continue;
+                    }
+                    let now = std::mem::replace(&mut self.front, front);
+                    self.submit_here(&request);
+                    self.front = now;
+                }
+                Crew::Answer(_, a)
+                    if self.working()
+                        || self.talk.on
+                        || self.talk.reading
+                        || self.typing.is_some()
+                        || !self.questions.is_empty() =>
+                {
+                    self.crew_news.push_back(a.unwrap_or_else(|e| e));
+                }
+                Crew::Answer(_, Ok(a)) => self.say(&a),
+                Crew::Answer(_, Err(e)) => {
+                    self.show(State::Stopped, shorten(&e));
+                    self.crew_said = e;
+                }
+            }
+        }
+        let calm = self.state == State::Idle && self.text.is_empty() && self.typing.is_none();
+        if self.crew_news.is_empty() || !calm || self.working() || self.talk.on || self.talk.reading {
+            return;
+        }
+        if self.questions.is_empty() && self.guide.is_none() {
+            let news: Vec<_> = self.crew_news.drain(..).collect();
+            self.say(&news.join("\n"));
+        }
+    }
+
+    fn hear_updates(&mut self) {
+        while let Ok(u) = self.updates.try_recv() {
+            match u {
+                Update::Newer(v) if self.newer.as_ref().is_none_or(|(known, _)| *known != v) => {
+                    self.newer = Some((v, true));
+                }
+                Update::Said(what) => self.crew_news.push_back(what),
+                _ => {}
+            }
+        }
+        let Some(d) = &mut self.download else { return };
+        while let Ok(u) = d.from.try_recv() {
+            match u {
+                Update::Got(n) => d.bytes += n,
+                Update::Ready(Ok(setup)) => d.ready = Some((setup, Instant::now())),
+                Update::Ready(Err(e)) => {
+                    self.download = None;
+                    return self.tell_update(format!("The update did not download: {}", shorten(&e)));
+                }
+                _ => {}
+            }
+        }
+        let text = match &d.ready {
+            Some((setup, since)) if since.elapsed().as_secs() >= 3 => {
+                let setup = setup.clone();
+                self.download = None;
+                return self.install(&setup);
+            }
+            Some(_) => {
+                self.ctx.request_repaint_after(Duration::from_millis(200));
+                "Installing now. I close and come back in a moment.".into()
+            }
+            None => format!("Downloading the new version: {} MB", d.bytes >> 20),
+        };
+        // Over nothing else that came up since.
+        if self.is_free() {
+            self.show(State::Thinking, text);
+        }
+    }
+
+    /// Nothing is on show but the download, and nobody speaks or types.
+    fn is_free(&self) -> bool {
+        matches!(self.state, State::Thinking | State::Idle) && !self.is_taken()
+    }
+
+    fn is_taken(&self) -> bool {
+        self.has_work()
+            || self.talk.on
+            || self.talk.reading
+            || self.typing.is_some()
+            || !self.questions.is_empty()
+            || self.guide.is_some()
+    }
+
+    /// Later, when something else is on show.
+    fn tell_update(&mut self, text: String) {
+        if self.is_free() {
+            self.show(State::Stopped, text);
+        } else {
+            self.crew_news.push_back(text);
+        }
+    }
+
+    /// The user wants the newer version.
+    fn update_us(&mut self) {
+        let Some((version, tells)) = &mut self.newer else {
+            return;
+        };
+        *tells = false;
+        let version = version.clone();
+        if self.download.is_some() {
+            return;
+        }
+        if updates::way() != Some(Way::Installer) {
+            return self.ctx.open_url(egui::OpenUrl::new_tab(updates::page(&version)));
+        }
+        if !self.may_end() {
+            return;
+        }
+        self.show(State::Thinking, "Downloading the new version");
+        let (tx, from) = channel();
+        let wake = self.ctx.clone();
+        self.download = Some(Download {
+            from,
+            bytes: 0,
+            ready: None,
+        });
+        std::thread::spawn(move || {
+            let mut news = 0;
+            let setup = updates::get(&version, |n| {
+                news += n;
+                if news >= 1 << 20 {
+                    news = 0;
+                    wake.request_repaint();
+                }
+                // Nobody listens any more once the user stopped it.
+                tx.send(Update::Got(n)).is_ok()
+            });
+            let _ = tx.send(Update::Ready(setup));
+            wake.request_repaint();
+        });
+    }
+
+    /// An update ends everything that runs here, also what other AI apps do through us.
+    fn may_end(&mut self) -> bool {
+        let may = !self.is_taken()
+            && self.acted.is_none_or(|t| t.elapsed() > JUST)
+            && crew::waiting() + until::waiting() == 0
+            && !crew::is_ours_busy();
+        if !may {
+            let why = "Something still works or waits here, and an update would end it. Right-click me to update once it is done, or stop it first.";
+            self.tell_update(why.into());
+        }
+        may
+    }
+
+    fn install(&mut self, setup: &Path) {
+        if !self.may_end() {
+            return;
+        }
+        match updates::install(setup) {
+            Ok(()) => {
+                self.stop();
+                self.ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            Err(e) => self.tell_update(format!("The update could not start: {e}")),
+        }
+    }
+
+    /// A message on the phone for what the user is not here to see.
+    fn tell_phone(&mut self) {
+        let end = match self.state {
+            _ if self.is_asked() => phone::ASKED,
+            State::Stopped => phone::STOPPED,
+            _ => phone::DONE,
+        };
+        let asks = self.questions.front().map(|q| q.since);
+        // What waits for an answer stands still.
+        let works = self.working() || !self.next.is_empty() && !self.is_asked();
+        self.phone.see(asks, works, end);
+        let Some(text) = self.phone.due(platform::idle().unwrap_or_default()) else {
+            return;
+        };
+        // Without an address this does nothing.
+        // shortcut: a message that fails is lost without a word; the settings can send a test.
+        std::thread::spawn(move || phone::send(&text));
+    }
+
+    fn say(&mut self, what: &str) {
+        self.crew_said = what.into();
+        self.show(State::Done, shorten(what));
+        if let Ok(c) = config::load()
+            && c.speak
+            && !self.talk.on
+        {
+            self.speaker.say(what, &c.voice);
+        }
     }
 
     /// The next request that waits, once the answer before it was there to read.
     fn run_next(&mut self) {
         let talks = self.talk.on || self.talk.reading || self.typing.is_some() || !self.questions.is_empty();
+        // A "stop" while it reads is about the answer.
+        let talks = talks || self.speaker.is_speaking();
         if talks || self.working() || self.ring.is_some() || self.state != State::Idle || !self.text.is_empty() {
             return;
+        }
+        if let Some((e, day)) = self.due.pop_front() {
+            return self.run_again(&e, &day);
         }
         if self.is_asked() && !self.next.is_empty() {
             // It would be taken for the answer.
             return self.show(State::Done, shorten(&self.answer) + " I wait for your answer.");
         }
-        let Some((request, asked_in)) = self.next.pop_front() else {
+        let Some(Next {
+            said: request,
+            front: asked_in,
+            shown,
+            order,
+            ..
+        }) = self.next.pop_front()
+        else {
             return;
         };
+        diary::note(asked_in, What::Asked(request.clone()));
+        // Sessions need no window. When it is for none, it is about the one it was said in.
+        if let Some(overheard) = order {
+            let front = std::mem::replace(&mut self.front, asked_in);
+            self.shown = shown.clone();
+            let is_one = self.order(&request, overheard);
+            self.front = front;
+            if is_one {
+                return;
+            }
+        }
         // It is about the window the user was in then, not another one of that app.
         if asked_in.is_some_and(|w| !desk::raise(w)) {
             return self.fail(&format!("The window for \u{201c}{request}\u{201d} is closed."));
         }
         let front = std::mem::replace(&mut self.front, asked_in);
+        self.shown = shown;
         self.run(&request);
+        self.front = front;
+    }
+
+    /// Do what repeats, and never with an AI: nobody may be there.
+    fn run_again(&mut self, e: &timetable::Entry, day: &str) {
+        // "Forget what repeats" came while it waited.
+        if config::load().is_ok_and(|c| !c.repeat.contains(e)) {
+            return;
+        }
+        self.every = Some(e.when);
+        if platform::clock().day != day {
+            return self.not_repeated(&e.task, "I was not free that day");
+        }
+        let app = e.app.clone().unwrap_or_default();
+        let memory = config::load().map(|c| c.memory()).unwrap_or_default();
+        let mut request = Request {
+            said: e.task.clone(),
+            learned: memory.recall(&app, &e.title),
+            app: Some(app),
+        };
+        // They can be gone since.
+        if !runs_alone(&request) {
+            return self.not_repeated(&e.task, "I do not know the steps any more");
+        }
+        platform::let_others_show();
+        self.renew();
+        self.unmark();
+        self.show(State::Thinking, &e.task);
+        diary::note(None, What::Asked(format!("{}: {}", e.when, e.task)));
+        request.learned = instant::in_window(&e.title, &request.learned);
+        let message = self.for_quick(&request);
+        match self.wake_quick().and_then(|q| q.ask(&message)) {
+            Ok(()) => self.given = Some(request),
+            Err(why) => {
+                self.quick = None;
+                self.not_repeated(&e.task, &why);
+            }
+        }
+    }
+
+    /// Something that repeats was not done.
+    fn not_repeated(&mut self, task: &str, why: &str) {
+        let Some(when) = self.every.take() else { return };
+        let news = format!("{when}: \u{201c}{task}\u{201d} was not done: {why}.");
+        self.dock();
+        self.phone.only_began();
+        self.phone.news(&news);
+        self.crew_news.push_back(news);
+        self.show(State::Idle, "");
+    }
+
+    /// The AI cannot be reached and has done nothing yet, nor may it for minutes.
+    fn is_away(&self) -> bool {
+        self.untouched.is_some() && self.orders.open == 0 && self.brain.as_ref().is_some_and(Brain::is_away)
+    }
+
+    /// The next request that waits goes first when it needs no AI and the AI is away.
+    fn run_past(&mut self) {
+        let talks = self.talk.on || self.talk.reading || self.typing.is_some() || !self.questions.is_empty();
+        if talks || !self.is_away() || self.quick.as_ref().is_some_and(|q| q.busy) {
+            return;
+        }
+        let Some(Next {
+            said: request,
+            front: asked_in,
+            knew,
+            shown,
+            // Else it can be for the other sessions.
+            order: None,
+        }) = self.next.front().cloned()
+        else {
+            return;
+        };
+        let front = std::mem::replace(&mut self.front, asked_in);
+        let looked = self.look_at(&request);
+        let plan = instant::plan(&looked.said, &looked.learned);
+        if looked.app.is_some()
+            && goes_past(knew, plan.as_ref())
+            && self.needs_no_ai(&looked)
+            && asked_in.is_none_or(desk::raise)
+        {
+            self.next.pop_front();
+            diary::note(asked_in, What::Asked(request.clone()));
+            self.shown = shown;
+            self.run(&request);
+        }
         self.front = front;
     }
 
@@ -786,7 +1681,7 @@ impl Orb {
     fn run(&mut self, request: &str) -> bool {
         crate::platform::let_others_show();
         self.renew();
-        (self.goal, self.ring) = (None, None);
+        self.unmark();
         self.show(State::Thinking, request);
         let started = self.start(request);
         let ok = started.is_ok();
@@ -801,6 +1696,7 @@ impl Orb {
         let now = config::changed();
         if now != self.settled && !self.working() {
             (self.brain, self.quick, self.peeking) = (None, None, None);
+            self.left = None;
             self.settled = now;
         }
     }
@@ -831,6 +1727,15 @@ impl Orb {
         let wake = move || ctx.request_repaint();
         let mut brain = Brain::start(name, self.brains, program, self.answers.0.clone(), wake)?;
         brain.steers = steers;
+        // Each part is a turn, which small models do too much in and services charge for.
+        brain.hears_parts = steers && matches!(agent, Agent::App { .. });
+        if self
+            .left
+            .as_ref()
+            .is_some_and(|(n, t)| n == name && t.elapsed() < STILL_AWAY)
+        {
+            brain.presume_away();
+        }
         self.brain = Some(brain);
         Ok(true)
     }
@@ -859,15 +1764,38 @@ impl Orb {
         let request = self.look_at(request);
         let memory = config::load().map(|c| c.memory()).unwrap_or_default();
         self.practice.is_wrong(&memory, &request.said);
-        if request.app.is_some() && !self.working() && self.needs_no_ai(&request) {
+        // An AI that cannot be reached has done nothing yet, and may not for minutes.
+        let is_away = self.is_away();
+        let is_free = !self.working() || is_away;
+        if request.app.is_some() && is_free && self.needs_no_ai(&request) {
+            if is_away {
+                let first = self.untouched.take().map(|(said, _)| said);
+                self.given_up = first.filter(|s| *s != request.said);
+                self.left = self.brain.as_ref().map(|b| (b.name.clone(), Instant::now()));
+                (self.brain, self.doing) = (None, None);
+            }
             let message = self.for_quick(&request);
             if self.wake_quick().and_then(|q| q.ask(&message)).is_ok() {
                 self.given = Some(request);
                 return Ok(());
             }
             self.quick = None;
+            if let Some(said) = &self.given_up {
+                self.unheard
+                    .push(format!("The user asked this first, and it was not done: {said}"));
+            }
         }
-        self.start_ai(request)
+        self.start_ai(request)?;
+        self.ask_first();
+        Ok(())
+    }
+
+    /// What was given up for a request that then needed the AI after all goes before it.
+    fn ask_first(&mut self) {
+        let Some(first) = self.given_up.take() else { return };
+        if let Some((said, _)) = &mut self.untouched {
+            *said = format!("{first}. {said}");
+        }
     }
 
     /// The request for the part that needs no AI.
@@ -878,8 +1806,9 @@ impl Orb {
     }
 
     fn needs_no_ai(&self, request: &Request) -> bool {
-        // What comes after a question of the AI's is the answer to it.
-        if self.brain.is_some() && self.answer.contains('?') {
+        // What comes after a question of the AI's is the answer to it. When it is
+        // busy, it has that already.
+        if self.brain.as_ref().is_some_and(|b| !b.busy) && self.answer.contains('?') {
             return false;
         }
         match instant::plan(&request.said, &request.learned) {
@@ -912,8 +1841,13 @@ impl Orb {
         let said = request.said.clone();
         // One more request while it works: the first may have been acted on.
         let alone = !self.working();
+        let before = self.untouched.take();
         self.hand_over(request, "")?;
-        self.untouched = alone.then_some((said, self.front));
+        self.untouched = if alone {
+            Some((said, self.front))
+        } else {
+            before.and_then(|before| joined(before, &said, self.front))
+        };
         Ok(())
     }
 
@@ -987,9 +1921,17 @@ impl Orb {
         if let Some((_, names)) = self.peeked.take().filter(|(seen, _)| app.as_ref() == Some(seen)) {
             learned += &format!("\n{CONTROLS}\n{names}");
         }
+        let shown = std::mem::take(&mut self.shown);
+        // The settings can have changed while it listened.
+        if !shown.is_empty()
+            && let Some(never) = pointed::may()
+        {
+            learned += &pointed::told(shown, &never);
+        }
+        let cut = std::mem::take(&mut self.cut);
         let asked = self.brain.as_mut().map(|b| {
             let said = config::Config::addressed(&said, &b.name);
-            b.ask(&(brain::message(&said, app.as_deref(), &learned) + note))
+            b.ask(&(brain::message(&said, app.as_deref(), &learned) + &cut + note))
         });
         asked.unwrap_or(Ok(())).inspect_err(|_| self.brain = None)
     }
@@ -1001,9 +1943,10 @@ impl Orb {
         {
             return false;
         }
-        if !self.brain.as_ref().is_some_and(|b| b.steers) {
+        if !self.brain.as_ref().is_some_and(|b| b.hears_parts && !b.is_away()) {
             return false;
         }
+        self.shown = self.pointed.take(None);
         self.early.live = self.hand_over(request, brain::STILL_SPEAKING).is_ok();
         self.early.live
     }
@@ -1014,6 +1957,7 @@ impl Orb {
             ("", Some(b)) => b.ask(brain::DONE_SPEAKING),
             ("", None) => Err("The AI closed. Ask again.".into()),
             _ => {
+                self.note_asked(rest);
                 let request = self.look_at(rest);
                 self.wake(rest)
                     .and_then(|_| self.hand_over(request, brain::DONE_SPEAKING))
@@ -1030,8 +1974,19 @@ impl Orb {
         if self.talk.stop() || listened {
             self.voice.cancel();
         }
+        self.halt();
+    }
+
+    /// End the work, but go on listening when hands-free.
+    fn halt(&mut self) {
+        self.orders.stop();
+        self.download = None;
+        self.phone = phone::Watch::default();
         // Dropping it ends it, and with it the sharing.
         (self.brain, self.doing, self.untouched) = (None, None, None);
+        (self.given_up, self.every) = (None, None);
+        self.due.clear();
+        self.cut.clear();
         self.practice.is_over();
         if self.quick.as_ref().is_some_and(|q| q.busy) {
             self.quick = None;
@@ -1040,10 +1995,17 @@ impl Orb {
             let _ = q.reply.send(false);
         }
         self.typing = None;
-        (self.goal, self.ring) = (None, None);
+        self.unmark();
         self.early = Early::default();
         self.next.clear();
-        self.show(State::Stopped, "Nothing else will happen.");
+        self.show(
+            State::Stopped,
+            match crew::waiting() + until::stop() {
+                0 => "Nothing else will happen.",
+                // It is about something else, and can have been lined up hours ago.
+                _ => "Stopped. What waits for something stays; say \u{201c}forget what waits\u{201d} to drop it.",
+            },
+        );
     }
 
     fn answer(&mut self, yes: bool) {
@@ -1105,6 +2067,7 @@ impl Orb {
                 }
                 Heard::Text(t) if self.talk.finish(take) => {
                     self.early.rest = Some(t);
+                    self.shown = self.pointed.take(None);
                     self.go_on();
                 }
                 Heard::Failed(e) if self.talk.finish(take) => {
@@ -1120,13 +2083,24 @@ impl Orb {
         while let Ok(n) = self.news.try_recv() {
             self.hear(n);
         }
+        self.hear_crew();
         while let Ok((id, said)) = self.answers.1.try_recv() {
             let (answer, taken) = match said {
                 Said::Last(answer, taken) => (answer, taken),
+                Said::Away(n, of) => {
+                    // The answer can be there already, while it saves what it learned.
+                    let is_quiet = !self.talk.on && self.state != State::Done;
+                    if is_quiet && self.brain.as_ref().is_some_and(|b| b.id == id && b.is_away()) {
+                        let what = format!("{NO_ANSWER} Trying again, {n} of {of}. Esc twice stops it.");
+                        self.show(State::Thinking, what);
+                    }
+                    self.run_past();
+                    continue;
+                }
                 Said::Early(a) => {
                     if !self.early.live && self.brain.as_ref().is_some_and(|b| b.id == id) {
                         self.show(State::Done, shorten(&a));
-                        self.answer = a;
+                        (self.answer, self.crew_said) = (a, String::new());
                     }
                     continue;
                 }
@@ -1143,8 +2117,13 @@ impl Orb {
             b.answered(taken);
             match answer {
                 // Not the last word: more was said meanwhile, or is being said.
-                Ok(a) if b.busy || self.early.live => self.answer = a,
+                Ok(a) if b.busy || self.early.live => {
+                    (self.answer, self.crew_said) = (a, String::new());
+                    // One of them is done, and nobody knows which: neither is given to another AI.
+                    (self.untouched, self.left) = (None, None);
+                }
                 Ok(a) => {
+                    self.left = None;
                     self.dock();
                     self.show(State::Done, shorten(&a));
                     if let Some(g) = &mut self.guide {
@@ -1152,8 +2131,11 @@ impl Orb {
                     }
                     let settings = config::load();
                     // Not over the user, who may be answering a question.
-                    if !self.talk.on && settings.as_ref().is_ok_and(|c| c.speak) {
-                        self.speaker.say(&a);
+                    if let Ok(c) = &settings
+                        && c.speak
+                        && !self.talk.on
+                    {
+                        self.speaker.say(&a, &c.voice);
                     }
                     if let Some(doing) = self.doing.take().filter(|_| !a.contains('?')) {
                         let memory = settings.map(|c| c.memory()).unwrap_or_default();
@@ -1161,7 +2143,7 @@ impl Orb {
                             self.show(State::Done, format!("{}\n{next}", shorten(&a)));
                         }
                     }
-                    self.answer = a;
+                    (self.answer, self.crew_said) = (a, String::new());
                 }
                 Err(e) => {
                     let failed = self.brain.take().map(|b| b.name.clone()).unwrap_or_default();
@@ -1187,6 +2169,10 @@ impl Orb {
         }
         self.settle();
         self.watch_escape();
+        // After Esc, which can still stop an update.
+        self.hear_updates();
+        self.pointed
+            .follow(self.talk.on || self.hands_free.is_some(), pointed::may);
         self.front = desk::front().or(self.front);
     }
 
@@ -1195,6 +2181,9 @@ impl Orb {
         while !self.early.running
             && let Some(said) = self.early.waiting.pop_front()
         {
+            if self.early.holds(&said) {
+                continue;
+            }
             crate::platform::let_others_show();
             let request = self.look_at(&said);
             let message = self.for_quick(&request);
@@ -1202,7 +2191,10 @@ impl Orb {
             if can && self.wake_quick().and_then(|q| q.ask(&message)).is_ok() {
                 self.given = Some(request);
                 self.early.running = true;
-            } else if !self.part(request) {
+                self.note_asked(&said);
+            } else if self.part(request) {
+                self.note_asked(&said);
+            } else {
                 self.early.left.push(said);
             }
         }
@@ -1210,7 +2202,7 @@ impl Orb {
         if std::mem::take(&mut self.early.live) {
             self.finish(&rest);
         } else if !rest.is_empty() {
-            self.submit(&rest);
+            self.submit(&rest, false);
         }
     }
 
@@ -1234,9 +2226,15 @@ impl Orb {
         let Some(request) = self.given.take() else { return };
         let early = std::mem::take(&mut self.early.running);
         match answer {
-            Ok(a) => {
+            Ok(a) if self.every.is_some() && a == instant::NOT_DONE => {
+                self.not_repeated(&request.said, "it was stopped, or not allowed");
+            }
+            Ok(mut a) => {
                 self.dock();
                 self.practice.is_over();
+                if let Some(said) = self.given_up.take() {
+                    a += &format!(" Your AI could not be reached, so this was not done: \u{201c}{said}\u{201d}.");
+                }
                 self.unheard.push(format!("The user said: {}. {a}", request.said));
                 if self.unheard.len() > KEPT {
                     self.unheard.remove(0);
@@ -1245,7 +2243,10 @@ impl Orb {
                 let state = if self.talk.on { State::Listening } else { State::Done };
                 let praise = self.guide.as_mut().and_then(Guide::did);
                 self.show(state, praise.map_or_else(|| shorten(&a), String::from));
-                self.answer = a;
+                // A question of the AI's still waits for its answer.
+                if self.every.take().is_none() {
+                    (self.answer, self.crew_said) = (a, String::new());
+                }
             }
             Err(tried) if early => {
                 if !tried.is_empty() {
@@ -1256,14 +2257,31 @@ impl Orb {
                     self.early.left.push(said);
                 }
             }
+            Err(tried) if self.every.is_some() => {
+                let why = match instant::stopped_at(&tried) {
+                    Some(line) => format!("the steps stopped at: {line}"),
+                    None if tried.is_empty() => "it did not work".into(),
+                    None => tried,
+                };
+                self.not_repeated(&request.said, &why);
+            }
             Err(tried) => {
+                if let Some(said) = &self.given_up {
+                    self.unheard
+                        .push(format!("The user asked this first, and it was not done: {said}"));
+                }
                 if !tried.is_empty() {
                     self.unheard
                         .push(format!("Tried for this request, by the steps you learned:\n{tried}"));
                 }
-                self.show(State::Thinking, request.said.as_str());
-                if let Err(e) = self.start_ai(request) {
-                    self.fail(&e);
+                let what = match instant::stopped_at(&tried) {
+                    Some(line) => format!("The steps I know stopped at: {line}. Now your AI does it."),
+                    None => request.said.clone(),
+                };
+                self.show(State::Thinking, what);
+                match self.start_ai(request) {
+                    Ok(()) => self.ask_first(),
+                    Err(e) => self.fail(&e),
                 }
             }
         }
@@ -1275,11 +2293,17 @@ impl Orb {
     /// What a session says.
     fn hear(&mut self, n: News) {
         if !n.did.is_empty() {
-            self.untouched = None;
+            if !n.private {
+                diary::note(None, What::Did(n.text.clone(), n.did.clone(), !n.no_ai));
+            }
+            // What was done without the AI can be heard after it was asked.
+            if !n.no_ai {
+                self.untouched = None;
+            }
             for line in &n.did {
                 let (verb, rest) = line.split_once(' ').unwrap_or((line, ""));
                 let text = match verb {
-                    "wait" | "scroll" => continue,
+                    "wait" | "scroll" | "check" => continue,
                     "type" => serde_json::from_str(rest).ok(),
                     // One step takes back one stroke, so several are for the AI.
                     "draw" | "curve" if !rest.contains('|') => Some(String::new()),
@@ -1288,8 +2312,8 @@ impl Orb {
                 };
                 self.changed = text.map(|t| (n.text.clone(), t));
             }
-            if let Some(d) = &mut self.doing {
-                d.did(&n.text, n.did);
+            if let Some(d) = self.doing.as_mut().filter(|_| !n.no_ai) {
+                d.did(&n.text, if n.private { vec![NOT_KEPT.into()] } else { n.did });
             }
             return;
         }
@@ -1304,12 +2328,16 @@ impl Orb {
         }
         match n.state {
             State::Acting => {
-                self.untouched = None;
+                if !n.no_ai {
+                    self.untouched = None;
+                }
                 self.tap = 1.0;
+                self.acted = Some(Instant::now());
                 self.goal = n.at.map(|[x, y]| vec2(x, y)).or(self.goal);
                 self.ring = n.ring.map(|r| (r, Instant::now()));
+                self.marks = n.marks;
             }
-            State::Stopped => (self.goal, self.ring) = (None, None),
+            State::Stopped => self.unmark(),
             // It thinks again right after each line: leave that line, or the stop, on show.
             _ if matches!(self.state, State::Acting | State::Stopped) || self.talk.on => return,
             // The answer is there; it only saves what it learned.
@@ -1317,6 +2345,11 @@ impl Orb {
             _ => {}
         }
         self.show(n.state, n.text);
+    }
+
+    fn unmark(&mut self) {
+        (self.goal, self.ring) = (None, None);
+        self.marks.clear();
     }
 
     /// The cursor comes home, unless it points at something for the user.
@@ -1331,20 +2364,37 @@ impl Orb {
         let quiet = self.since.elapsed();
         // The user's own click is the end of being shown where; the first moment
         // can still hold the click that asked for it.
-        let clicked = |since: Instant| cfg!(windows) && since.elapsed().as_millis() > 500 && desk::button_down();
+        let clicked = |since: Instant| {
+            cfg!(any(windows, target_os = "macos")) && since.elapsed().as_millis() > 500 && desk::button_down()
+        };
         if self.ring.is_some_and(|(_, t)| t.elapsed() > POINTS || clicked(t)) {
-            (self.goal, self.ring) = (None, None);
+            self.unmark();
         }
         match self.state {
             State::Acting if quiet > Duration::from_millis(1500) => {
                 self.dock();
                 self.show(State::Thinking, "");
             }
-            State::Thinking if !self.working() && quiet > QUIET => self.show(State::Idle, ""),
+            State::Thinking if self.text.starts_with(NO_ANSWER) && !self.brain.as_ref().is_some_and(Brain::is_away) => {
+                self.show(State::Thinking, "");
+            }
+            State::Thinking
+                if self.working()
+                    && quiet > LONG_WAIT
+                    && self.text != STILL_WORKING
+                    && !self.brain.as_ref().is_some_and(Brain::is_away) =>
+            {
+                self.show(State::Thinking, STILL_WORKING);
+            }
+            State::Thinking if !self.working() && self.download.is_none() && quiet > QUIET => {
+                self.show(State::Idle, "")
+            }
             State::Stopped | State::Done | State::Idle
                 if (self.state != State::Idle || !self.text.is_empty()) && quiet > reading_time(&self.text) =>
             {
-                self.show(State::Idle, "");
+                // What it said can be about something else than what it still does.
+                let is_on = self.state != State::Idle && self.working();
+                self.show(if is_on { State::Thinking } else { State::Idle }, "");
             }
             _ => {}
         }
@@ -1357,7 +2407,17 @@ impl Orb {
             if twice {
                 self.speaker.hush();
             }
-            if twice && (self.working() || self.talk.on || self.talk.reading || !self.questions.is_empty()) {
+            if twice {
+                // A mouse button that is still down starts nothing any more.
+                self.press.is_used();
+            }
+            if twice
+                && (self.has_work()
+                    || self.download.is_some()
+                    || self.talk.on
+                    || self.talk.reading
+                    || !self.questions.is_empty())
+            {
                 self.stop();
             } else if twice && self.hands_free.is_some() {
                 self.flip_hands_free();
@@ -1402,9 +2462,10 @@ impl Orb {
     /// Let the orb follow the mouse. Windows' own way to drag a window keeps
     /// every later click when the button is up before it starts.
     fn grab(&mut self, ctx: &Context) {
-        let corner = ctx.input(|i| i.viewport().inner_rect).map(|r| r.min.to_vec2());
-        match desk::pointer().zip(corner) {
-            Some((at, corner)) => self.held_at = Some(Vec2::from(at) - corner * ctx.pixels_per_point()),
+        // Where it was pressed, or it would trail behind a quick hand.
+        let at = ctx.input(|i| i.pointer.press_origin());
+        match desk::pointer().and(at) {
+            Some(at) => self.held_at = Some(at.to_vec2() * scale(ctx)),
             None => ctx.send_viewport_cmd(ViewportCommand::StartDrag),
         }
     }
@@ -1414,7 +2475,7 @@ impl Orb {
             self.held_at = None;
         }
         if let Some((held, at)) = self.held_at.zip(desk::pointer()) {
-            desk::place(TITLE, (Vec2::from(at) - held).into());
+            desk::place(TITLE, (Vec2::from(at) - held).into(), None);
         }
     }
 
@@ -1431,20 +2492,49 @@ impl Orb {
         );
         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Hold to talk, click to type"));
         let down = r.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
-        self.flipped &= down;
+        self.press.used &= down;
         let moved = ui.input(|i| {
             let way = i.pointer.press_origin().zip(i.pointer.latest_pos());
-            way.is_some_and(|(a, b)| a.distance(b) > 6.0)
+            way.map_or(0.0, |(a, b)| a.distance(b))
         });
-        match (self.pressed, down) {
-            (None, true) if ui.input(|i| i.pointer.primary_pressed()) => self.pressed = Some(Instant::now()),
-            (Some(_), true) if moved && !self.talk.on && desk::button_down() => {
-                self.pressed = None;
+        // Only what this press started ends with a drag, not what is said by shortcut.
+        let listens = self.talk.on && !self.by_key;
+        match (self.press.since, down) {
+            (None, true) if ui.input(|i| i.pointer.primary_pressed()) => {
+                self.press.begin();
+            }
+            (Some(t), true) if is_drag(moved, t.elapsed(), listens) && desk::button_down() => {
+                self.press.since = None;
+                if listens {
+                    let request = self.answering.is_none();
+                    if request && (self.early.live || self.early.running) {
+                        // Nothing may go on with half a request.
+                        self.stop();
+                    } else {
+                        self.talk.stop();
+                        self.voice.cancel();
+                        if request {
+                            self.early = Early::default();
+                        }
+                        if self.questions.is_empty() {
+                            self.show(if self.working() { State::Thinking } else { State::Idle }, "");
+                        }
+                    }
+                    self.give_back();
+                }
+                if self.press.flipped_to.take() == Some(self.hands_free) && t.elapsed() < Duration::from_secs(1) {
+                    let typing = self.typing.take();
+                    self.flip_hands_free();
+                    self.typing = typing;
+                }
                 self.grab(ui.ctx());
             }
-            (Some(t), true) if t.elapsed() > HOLD && !self.talk.on && !self.flipped => self.hold(),
+            (Some(t), true) if self.press.listens(t.elapsed()) && !self.talk.on => {
+                self.hold();
+                self.press.flipped_to = self.press.used.then_some(self.hands_free);
+            }
             (Some(t), false) => {
-                self.pressed = None;
+                self.press.since = None;
                 if self.talk.on {
                     self.let_go();
                     self.give_back();
@@ -1457,12 +2547,20 @@ impl Orb {
             _ => {}
         }
         r.context_menu(|ui| {
+            if let Some((v, _)) = &self.newer
+                && ui.button(format!("Update to {v}")).clicked()
+            {
+                self.update_us();
+                ui.close();
+            }
             if ui.button("Copy the last answer").clicked() {
-                ui.ctx().copy_text(self.answer.clone());
+                let crew = !self.crew_said.is_empty();
+                ui.ctx()
+                    .copy_text(if crew { &self.crew_said } else { &self.answer }.clone());
                 ui.close();
             }
             if ui.button("Settings").clicked() {
-                self.open_settings();
+                self.open_settings(&[]);
                 ui.close();
             }
             if self.guide.is_none() && ui.button("Show me how it works").clicked() {
@@ -1493,6 +2591,15 @@ impl Orb {
         let question = self.questions.front().map(|q| (q.text.clone(), q.since));
         let free = self.state == State::Idle && self.text.is_empty() && self.typing.is_none() && question.is_none();
         let cue = self.guide.as_ref().filter(|_| free).and_then(Guide::cue);
+        let newer = self
+            .newer
+            .as_ref()
+            .filter(|(_, tells)| *tells && free && self.guide.is_none());
+        let newer = newer.map(|(v, _)| v.clone());
+        self.offered = newer.as_ref().map(|_| self.offered.unwrap_or_else(Instant::now));
+        let offer = newer
+            .as_ref()
+            .map(|v| format!("SpaceLaunch {v} is here. You have {}.", env!("CARGO_PKG_VERSION")));
         let typing = self.typing.is_some() && question.is_none();
         let title = match self.mood_state() {
             _ if typing => "",
@@ -1500,6 +2607,7 @@ impl Orb {
             State::Idle | State::Done => "",
             State::Listening if self.state == State::Idle => "",
             State::Listening => "Listening",
+            State::Thinking if self.download.is_some() && !self.working() => "Updating",
             State::Thinking => "Thinking",
             State::Acting => "Working",
             State::Asking if self.talk.on => "Say yes or no",
@@ -1510,9 +2618,9 @@ impl Orb {
         let body = match &cue {
             Some(c) => c.1,
             None if typing => "",
-            None => body,
+            None => offer.as_deref().unwrap_or(body),
         };
-        let answers = question.is_some() || typing || cue.is_some();
+        let answers = question.is_some() || typing || cue.is_some() || newer.is_some();
         if title.is_empty() && body.is_empty() && !answers {
             return None;
         }
@@ -1543,7 +2651,11 @@ impl Orb {
         let area = Rect::from_min_size(pos2(orb.x - TEXT_WIDTH / 2.0, top), vec2(TEXT_WIDTH, height));
         // Typing has a field of its own to stand on.
         if tall(&title) + tall(&body) > 0.0 {
-            let least = if answers { 200.0 } else { 0.0 };
+            let least = match newer {
+                Some(_) => 300.0,
+                None if answers => 200.0,
+                None => 0.0,
+            };
             let text = if long.is_some() {
                 TEXT_WIDTH
             } else {
@@ -1605,6 +2717,33 @@ impl Orb {
             if ui.put(place, skip).clicked() {
                 self.go(Go::To(Step::Ready));
             }
+        } else if let Some(v) = newer {
+            let installs = updates::way() == Some(Way::Installer);
+            let all = [
+                (if installs { "Install now" } else { "Download" }, -97.0, 106.0, true),
+                ("What's new", 14.0, 100.0, false),
+                ("Later", 109.0, 74.0, false),
+            ];
+            for (n, (label, dx, wide, first)) in all.into_iter().enumerate() {
+                let (text, fill) = match first {
+                    true => (Color32::from_gray(17), Color32::WHITE),
+                    false => (Color32::WHITE, Color32::from_gray(45)),
+                };
+                let button = Button::new(egui::RichText::new(label).size(15.0).color(text))
+                    .fill(fill)
+                    .corner_radius(CornerRadius::same(17));
+                let place = Rect::from_center_size(pos2(orb.x + dx, row), vec2(wide, 34.0));
+                // It comes up by itself, and a click can be on its way to what is under it.
+                let is_meant = self.offered.is_some_and(|t| t.elapsed() > TOO_SOON);
+                if ui.put(place, button).clicked() && is_meant {
+                    match n {
+                        0 => self.update_us(),
+                        1 => ui.ctx().open_url(egui::OpenUrl::new_tab(updates::page(&v))),
+                        _ => self.newer = Some((v.clone(), false)),
+                    }
+                    self.give_back();
+                }
+            }
         } else if let Some(text) = &mut self.typing {
             let field = Rect::from_center_size(pos2(orb.x, row), vec2(340.0, 42.0));
             p.rect_filled(field, CornerRadius::same(21), Color32::from_black_alpha(225));
@@ -1619,7 +2758,8 @@ impl Orb {
                 self.give_back();
             } else if ui.input(|i| i.key_pressed(Key::Enter)) && !text.trim().is_empty() {
                 let text = std::mem::take(text);
-                if self.submit(&text) {
+                self.shown.clear();
+                if self.submit(&text, false) {
                     self.typing = None;
                     self.give_back();
                 } else {
@@ -1682,38 +2822,102 @@ impl Orb {
         orb
     }
 
-    fn cursor_window(&self, ctx: &Context, shown: bool, mut pose: Pose, seconds: f32) {
-        let k = ctx.pixels_per_point();
+    fn cursor_window(&mut self, ctx: &Context, shown: bool, pose: Pose, seconds: f32) {
+        let k = scale(ctx);
+        let id = ViewportId::from_hash_of("cursor");
+        // Drawn on its own, and only while there is something in it: nearly always it is empty.
+        // Once more after the last time, or it would stay on the screen.
+        let changes = std::mem::replace(&mut self.cursor_shown, shown) || shown;
         let corner = self.cursor.at - Vec2::splat(CURSOR_SIZE / 2.0) * k;
         let mut window = window(CURSOR_TITLE, Vec2::splat(CURSOR_SIZE)).with_mouse_passthrough(true);
-        if !desk::place(CURSOR_TITLE, corner.into()) {
+        if (changes || self.flown < 3) && !desk::place(CURSOR_TITLE, corner.into(), None) {
             window = window.with_position((corner / k).to_pos2());
         }
-        ctx.show_viewport_immediate(ViewportId::from_hash_of("cursor"), window, |ctx, _| {
+        let (liquid, mood) = (self.liquid.clone(), self.mood.clone());
+        ctx.show_viewport_deferred(id, window, move |ctx, _| {
             // This monitor may scale differently from the orb's.
-            let middle = CURSOR_SIZE / 2.0 * k / ctx.pixels_per_point();
-            (pose.orb, pose.cursor) = (NOWHERE, pos2(middle, middle));
+            let middle = CURSOR_SIZE / 2.0 * k / scale(ctx);
+            let pose = Pose {
+                orb: NOWHERE,
+                cursor: pos2(middle, middle),
+                ..pose
+            };
             let panel = egui::CentralPanel::default().frame(egui::Frame::NONE);
             panel.show(ctx, |ui| {
                 // A window made hidden would stay blank when shown, so it is empty instead.
                 if shown {
-                    self.liquid.draw(ui.painter(), ui.max_rect(), &self.mood, pose);
-                    paint::cursor(ui.painter(), &self.mood, pose, seconds);
+                    liquid.draw(ui.painter(), ui.max_rect(), &mood, pose);
+                    paint::cursor(ui.painter(), &mood, pose, seconds);
                 }
             });
         });
+        if changes {
+            ctx.request_repaint_of(id);
+        }
+    }
+
+    /// Open only while there are marks.
+    fn marks_window(&self, ctx: &Context) {
+        if self.marks.is_empty() {
+            return;
+        }
+        let k = scale(ctx);
+        let [mut left, mut top, mut right, mut bottom] = paint::around(&self.marks, k);
+        // Words find their place inside this window, so it ends where the screen does.
+        if let Some([l, t, r, b]) = desk::whole_screen_at([(left + right) / 2.0, (top + bottom) / 2.0]) {
+            (left, top, right, bottom) = (left.max(l), top.max(t), right.min(r), bottom.min(b));
+        }
+        let size = vec2(right - left, bottom - top).max(Vec2::splat(1.0));
+        let id = ViewportId::from_hash_of("marks");
+        let mut window = window(MARKS_TITLE, size / k).with_mouse_passthrough(true);
+        // Each time: it is open for seconds, and black where Windows forgot this.
+        desk::see_through(MARKS_TITLE);
+        if !desk::place(MARKS_TITLE, [left, top], Some(size.into())) {
+            window = window.with_position(pos2(left / k, top / k));
+        }
+        let (marks, color) = (self.marks.clone(), self.mood.light);
+        ctx.show_viewport_deferred(id, window, move |ctx, _| {
+            let panel = egui::CentralPanel::default().frame(egui::Frame::NONE);
+            panel.show(ctx, |ui| {
+                paint::marks(ui.painter(), &marks, color, [left, top], scale(ctx));
+            });
+        });
+        // Other marks can need the same window, which would keep the old ones.
+        ctx.request_repaint_of(id);
     }
 
     /// Clicks beside the orb belong to whatever is under this window.
     fn let_clicks_through(&mut self, ctx: &Context, pointer: Pos2, orb: Pos2, panel: Option<Rect>) {
-        let busy = self.pressed.is_some() || self.held_at.is_some() || egui::Popup::is_any_open(ctx);
+        let busy = self.press.since.is_some() || self.held_at.is_some() || egui::Popup::is_any_open(ctx);
         self.near = pointer.distance(orb) < self.reach();
-        let ours = busy || self.near || panel.is_some_and(|r| r.contains(pointer));
+        // A click on "Allow" must never go to what is under it.
+        let acts = self.questions.is_empty() && self.acted.is_some_and(|t| t.elapsed() < LET_BY);
+        let ours = busy || !acts && (self.near || panel.is_some_and(|r| r.contains(pointer)));
         if ours == self.through {
             self.through = !ours;
             ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(self.through));
+        } else if ours && !ctx.input(|i| i.pointer.has_pointer()) {
+            desk::say_pointer(TITLE);
         }
     }
+}
+
+/// Whether a request may go before the one that an AI does not answer. "Press
+/// Approve" after "open the March invoice" would press it in another one.
+fn goes_past(knew: bool, plan: Option<&Plan>) -> bool {
+    knew || matches!(plan, Some(Plan::Scroll(_) | Plan::Open(_)))
+}
+
+/// Two requests as one. None: they were said in different windows, and one AI
+/// call has only one.
+fn joined(first: (String, Option<isize>), said: &str, front: Option<isize>) -> Option<(String, Option<isize>)> {
+    let (first, asked_in) = first;
+    let both = if first == said || first.ends_with(&format!(". {said}")) {
+        first
+    } else {
+        format!("{first}. {said}")
+    };
+    (asked_in == front).then_some((both, front))
 }
 
 /// Whether a request has to wait: `busy` with one before it, `more` wait already.
@@ -1734,8 +2938,15 @@ fn open_notepad() -> Result<(), String> {
         std::fs::write(&text, "").map_err(|e| e.to_string())?;
     }
     platform::let_others_show();
-    let editor = if cfg!(windows) { "notepad.exe" } else { "xdg-open" };
+    let (editor, first): (_, &[&str]) = if cfg!(windows) {
+        ("notepad.exe", &[])
+    } else if cfg!(target_os = "macos") {
+        ("/usr/bin/open", &["-a", "TextEdit"])
+    } else {
+        ("xdg-open", &[])
+    };
     Command::new(editor)
+        .args(first)
         .arg(text)
         .spawn()
         .map(|_| ())
@@ -1758,8 +2969,9 @@ impl eframe::App for Orb {
         self.follow_mouse();
         self.guide_on(dt);
         self.run_next();
+        self.tell_phone();
         self.restyle();
-        self.voice.set_deaf(self.speaker.is_speaking());
+        self.give_way();
         let pace = match self.calm {
             _ if !self.look.animated => 0.0,
             true => 0.15,
@@ -1768,7 +2980,7 @@ impl eframe::App for Orb {
         self.mood.step(self.mood_state(), self.voice.level(), dt, pace);
         self.tap *= (-dt * 7.0).exp();
 
-        let k = ctx.pixels_per_point();
+        let k = scale(ctx);
         let Some(window) = ctx.input(|i| i.viewport().inner_rect) else {
             return ctx.request_repaint();
         };
@@ -1822,25 +3034,32 @@ impl eframe::App for Orb {
         // Always open on Windows: a new window catches clicks for a moment, and
         // the action it flies to would find its target covered. Elsewhere it can
         // be opaque, and would hide the orb.
-        if cfg!(windows) || far || self.goal.is_some() {
+        if cfg!(any(windows, target_os = "macos")) || far || self.goal.is_some() {
             self.cursor_window(ctx, far, pose, seconds);
             // Windows can forget this while the window is open, and a black square covers the orb.
-            if self.flown < 3 || self.flown.is_multiple_of(30) {
+            if self.flown < 4 || self.flown.is_multiple_of(20) {
                 desk::see_through(CURSOR_TITLE);
             }
             self.flown = self.flown.wrapping_add(1);
+        } else {
+            self.flown = 0;
         }
+        self.marks_window(ctx);
         if let Some(at) = desk::pointer() {
             self.let_clicks_through(ctx, here(at.into()), pose.orb, panel);
         }
         let still = self.guide.is_none()
             && self.state == State::Idle
+            // Esc is looked for once a picture, so not while it could stop something.
+            && !self.working()
+            && !self.speaker.is_speaking()
             && self.text.is_empty()
             && away < 0.5
-            && self.pressed.is_none()
+            && self.press.since.is_none()
             && self.held_at.is_none();
-        // egui takes a sixtieth of a second off: 15 here meant as fast as it could.
-        ctx.request_repaint_after(Duration::from_millis(if still { 40 } else { 32 }));
+        // egui takes a sixtieth of a second off, so at rest this is 25 pictures a second.
+        // They are nearly all the orb costs.
+        ctx.request_repaint_after(Duration::from_millis(if still { 57 } else { 32 }));
     }
 }
 
@@ -1856,7 +3075,7 @@ fn reading_time(text: &str) -> Duration {
     Duration::from_millis(3000 + 60 * text.chars().count() as u64)
 }
 
-fn without_window(c: &mut Command) {
+pub(crate) fn without_window(c: &mut Command) {
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -1880,6 +3099,35 @@ mod tests {
     }
 
     #[test]
+    fn only_what_builds_on_nothing_goes_before_an_ai_that_does_not_answer() {
+        let past = |said: &str, learned: &str, knew| goes_past(knew, instant::plan(said, learned).as_ref());
+        assert!(past("scroll down", "", false) && past("open notepad", "", false));
+        assert!(
+            !past("press Approve", "", false),
+            "the invoice before it is not open yet"
+        );
+        assert!(past("press Approve", "", true));
+        let learned = "\n## open approvals\n\npress \"Approvals\"\npress \"All\"\n";
+        assert!(
+            !past("open approvals", learned, false),
+            "it was learned, and does more than open"
+        );
+    }
+
+    #[test]
+    fn requests_from_two_windows_are_not_joined() {
+        let first = || ("select the total and copy it".to_string(), Some(1));
+        let both = Some(("select the total and copy it. copy it".to_string(), Some(1)));
+        assert_eq!(joined(first(), "copy it", Some(1)), both);
+        assert_eq!(
+            joined(both.clone().unwrap(), "copy it", Some(1)),
+            both,
+            "it is in there"
+        );
+        assert_eq!(joined(first(), "copy it", Some(2)), None);
+    }
+
+    #[test]
     fn the_rest_waits_for_the_commands_before_it() {
         let mut e = Early {
             running: true,
@@ -1896,7 +3144,70 @@ mod tests {
     }
 
     #[test]
+    fn an_order_does_nothing_more_after_esc() {
+        let mut o = Orders::default();
+        let first = o.begin();
+        assert_eq!(o.open, 1, "Esc twice has something to stop");
+        o.stop();
+        let second = o.begin();
+        assert!(!o.end(first), "it came back too late");
+        assert_eq!(o.open, 1);
+        assert!(o.end(second) && o.open == 0);
+    }
+
+    #[test]
+    fn what_follows_the_words_for_later_does_not_run_now() {
+        let mut starts = vec!["In 2 hours.", "Every day at 9."];
+        if cfg!(windows) {
+            starts.extend(["When this is done.", "Every weekday at 9, refresh my report."]);
+        }
+        for start in starts {
+            let mut e = Early::default();
+            assert!(!e.holds("Scroll down."));
+            assert!(e.holds(start), "{start}");
+            assert!(e.holds("Press Publish."), "{start}: it would be pressed at once");
+            e.rest = Some("And close it.".into());
+            let all = e.end().unwrap();
+            assert_eq!(all, format!("{start} Press Publish. And close it."));
+            assert!(!start.starts_with("When") || until::heard_then(&all).unwrap().1.is_some());
+            assert!(!e.holds("Scroll down."), "the next request is for now");
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_whole_order_does_not_hold_back_the_next_command() {
+        for whole in [
+            "Tell me when this is done.",
+            "Forget what waits.",
+            "How much quota is left?",
+        ] {
+            let mut e = Early::default();
+            assert!(e.holds(whole), "{whole}");
+            assert!(!e.holds("Open Notepad."), "{whole}");
+            assert!(e.holds("Then, press Publish."), "{whole}: that is for later");
+        }
+    }
+
+    #[test]
+    fn a_press_does_nothing_more_after_esc() {
+        let mut p = Press::default();
+        p.begin();
+        assert!(p.listens(HOLD * 2) && !p.listens(HOLD / 2));
+        p.flipped_to = Some(None);
+        p.is_used();
+        assert!(!p.listens(HOLD * 2), "still held after Esc twice");
+        p.begin();
+        assert_eq!(p.flipped_to, None, "the next press has nothing to take back");
+    }
+
+    #[test]
     fn a_stopped_take_never_comes_back() {
+        let ms = Duration::from_millis;
+        assert!(is_drag(7.0, ms(100), false) && is_drag(40.0, ms(300), true));
+        assert!(!is_drag(10.0, ms(300), true), "a hand that is not quite still");
+        assert!(!is_drag(200.0, ms(3000), true), "in the middle of a sentence");
+
         let mut t = Talk::default();
         let first = t.start().unwrap();
         assert_eq!(t.start(), None);

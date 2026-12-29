@@ -1,7 +1,11 @@
 //! The settings window. A key can be saved, replaced and removed here, and
 //! never read back.
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf, Prefix};
+#[cfg(any(windows, target_os = "macos"))]
+use std::sync::Arc;
+#[cfg(any(windows, target_os = "macos"))]
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -11,9 +15,16 @@ use eframe::egui::{
 };
 use serde_json::{Value, json};
 
+use crate::diary::{self, Diary, What};
 use crate::link::State;
+#[cfg(any(windows, target_os = "macos"))]
+use crate::orb::kokoro::{self, KOKORO};
 use crate::orb::paint::{Liquid, Mood, Pose};
-use crate::{agent, config, keys, orb};
+#[cfg(any(windows, target_os = "macos"))]
+use crate::orb::speaker::{self, Speaker};
+#[cfg(any(windows, target_os = "macos"))]
+use crate::orb::voice;
+use crate::{agent, config, keys, orb, phone, platform, timetable, updates};
 
 pub const TITLE: &str = "SpaceLaunch settings";
 const DEEP: Color32 = Color32::from_rgb(0x1c, 0x2a, 0x44);
@@ -44,15 +55,21 @@ enum Page {
     Orb,
     Permissions,
     Memory,
+    Sessions,
+    Phone,
+    Activity,
     About,
 }
-const PAGES: [(Page, &str, Key); 6] = [
+const PAGES: [(Page, &str, Key); 9] = [
     (Page::Ais, "AIs", Key::Num1),
     (Page::Voice, "Voice", Key::Num2),
     (Page::Orb, "Orb", Key::Num3),
     (Page::Permissions, "Permissions", Key::Num4),
     (Page::Memory, "Memory", Key::Num5),
-    (Page::About, "About", Key::Num6),
+    (Page::Sessions, "Sessions", Key::Num6),
+    (Page::Phone, "Phone", Key::Num7),
+    (Page::Activity, "Activity", Key::Num8),
+    (Page::About, "About", Key::Num9),
 ];
 
 #[derive(Clone, Copy)]
@@ -173,6 +190,8 @@ type Models = (usize, Result<Vec<String>, String>);
 
 struct Window {
     liquid: Liquid,
+    /// Another program wrote them, so they do not count until the user says so.
+    unseen: bool,
     mood: Mood,
     page: Page,
     picked: usize,
@@ -188,27 +207,71 @@ struct Window {
     settings: Value,
     ask: String,
     never: String,
+    own: String,
     hotkey: String,
     instructions: String,
+    /// A project folder that is being typed.
+    folder: String,
+    /// Whether there is a phone address, and whether it is on show.
+    phone: (bool, bool),
+    sends: Option<Receiver<Result<(), String>>>,
+    own_phone: String,
+    /// What was done today, and when that was read.
+    diary: (Diary, Result<Vec<timetable::Entry>, String>, Instant),
     mics: Vec<String>,
+    /// Read when they are first shown, because macOS needs a program for it.
+    #[cfg(any(windows, target_os = "macos"))]
+    voices: Option<Vec<String>>,
+    #[cfg(any(windows, target_os = "macos"))]
+    speaker: Speaker,
+    /// The natural voice that was picked but is not here yet.
+    #[cfg(any(windows, target_os = "macos"))]
+    wanted: Option<String>,
+    /// How much of it is here, in percent, once its download was asked for.
+    #[cfg(any(windows, target_os = "macos"))]
+    getting: Option<Arc<AtomicU32>>,
     tx: Sender<Models>,
     rx: Receiver<Models>,
 }
 
-pub fn run() -> Result<(), String> {
+/// What was done today, what repeats, and when that was read.
+fn day() -> (Diary, Result<Vec<timetable::Entry>, String>, Instant) {
+    (diary::read(), config::load().map(|c| c.repeat), Instant::now())
+}
+
+/// Open the settings, on the page with this name.
+pub fn run(page: Option<&str>) -> Result<(), String> {
     if crate::platform::raise(TITLE) {
         return Ok(());
     }
     orb::drop_console();
+    let viewport = egui::ViewportBuilder::default()
+        .with_title(TITLE)
+        .with_inner_size([1000.0, 690.0])
+        .with_min_inner_size([820.0, 560.0]);
+    // Empty: the Dock keeps the icon of the app instead of the toolkit's.
+    #[cfg(target_os = "macos")]
+    let viewport = viewport.with_icon(egui::IconData::default());
+    #[cfg(not(target_os = "macos"))]
+    let viewport = match eframe::icon_data::from_png_bytes(include_bytes!("../installer/spacelaunch-64.png")) {
+        Ok(icon) => viewport.with_icon(icon),
+        Err(_) => viewport,
+    };
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(TITLE)
-            .with_inner_size([1000.0, 690.0])
-            .with_min_inner_size([820.0, 560.0]),
+        viewport,
         centered: true,
         ..Default::default()
     };
-    let start = |cc: &eframe::CreationContext| Ok(Box::new(Window::new(cc)?) as Box<dyn eframe::App>);
+    let start = |cc: &eframe::CreationContext| {
+        #[cfg(target_os = "macos")]
+        orb::in_dock(true);
+        let mut window = Window::new(cc)?;
+        let named = PAGES
+            .iter()
+            .find(|(_, name, _)| page.is_some_and(|p| p.eq_ignore_ascii_case(name)));
+        window.page = named.map_or(window.page, |p| p.0);
+        Ok(Box::new(window) as Box<dyn eframe::App>)
+    };
     eframe::run_native(TITLE, options, Box::new(start)).map_err(|e| e.to_string())
 }
 
@@ -318,6 +381,37 @@ fn learned(dir: &Path) -> Vec<(String, usize)> {
     found
 }
 
+/// The folder itself, however it is spelled. None: it is not there, or not on this computer.
+fn real(folder: &str) -> Option<PathBuf> {
+    let network = |p: &Path| match p.components().next() {
+        Some(Component::Prefix(x)) => !matches!(x.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)),
+        _ => false,
+    };
+    let path = Path::new(folder);
+    // Looking for a computer that is not there would hold up the window.
+    let real = (path.is_absolute() && !network(path)).then(|| path.canonicalize().ok())??;
+    (real.is_dir() && !network(&real)).then_some(real)
+}
+
+/// Name one more folder for AI sessions, once.
+fn add_folder(to: &mut Vec<String>, new: &str) -> Result<(), String> {
+    if new.is_empty() {
+        return Err("Which folder? Paste its full path.".into());
+    }
+    let path = real(new).ok_or_else(|| {
+        format!("There is no folder {new} on this computer. Its full path is needed, as in C:\\code.")
+    })?;
+    // A whole disk or home would put everything on it in reach.
+    let home = std::env::home_dir().and_then(|h| h.canonicalize().ok());
+    if path.parent().is_none() || home.is_some_and(|h| h.starts_with(&path)) {
+        return Err(format!("{new} is too much. Name the folder your projects are in."));
+    }
+    if !to.iter().any(|f| real(f).as_ref() == Some(&path)) {
+        to.push(new.into());
+    }
+    Ok(())
+}
+
 impl Window {
     fn new(cc: &eframe::CreationContext) -> Result<Window, String> {
         style(&cc.egui_ctx);
@@ -325,6 +419,7 @@ impl Window {
         let (tx, rx) = channel();
         let mut w = Window {
             liquid: Liquid::new(cc.gl.as_ref().ok_or("no OpenGL")?)?,
+            unseen: config::is_changed_by_others(),
             mood: Mood::default(),
             page: Page::Ais,
             picked: 0,
@@ -336,9 +431,23 @@ impl Window {
             glad: None,
             ask: list(&settings["always_ask"]),
             never: list(&settings["never_apps"]),
+            own: list(&settings["words"]),
             hotkey: settings["hotkey"].as_str().unwrap_or("Ctrl+Space").into(),
             instructions: settings["instructions"].as_str().unwrap_or_default().into(),
+            folder: String::new(),
+            phone: (phone::address().is_some(), false),
+            sends: None,
+            own_phone: String::new(),
+            diary: day(),
             mics: orb::microphones(),
+            #[cfg(any(windows, target_os = "macos"))]
+            voices: None,
+            #[cfg(any(windows, target_os = "macos"))]
+            speaker: Speaker::default(),
+            #[cfg(any(windows, target_os = "macos"))]
+            wanted: None,
+            #[cfg(any(windows, target_os = "macos"))]
+            getting: None,
             settings,
             tx,
             rx,
@@ -411,6 +520,13 @@ impl Window {
     }
 
     fn hear(&mut self) {
+        if let Some(sent) = self.sends.as_ref().and_then(|s| s.try_recv().ok()) {
+            self.sends = None;
+            self.note = match sent {
+                Ok(()) => (GOOD, "Sent. Look at your phone.".into()),
+                Err(e) => (BAD, e),
+            };
+        }
         while let Ok((i, answer)) = self.rx.try_recv() {
             self.rows[i].waits = false;
             let failed = answer.as_ref().err().cloned();
@@ -434,6 +550,7 @@ impl Window {
         match config::change(edit).and_then(|()| config::raw()) {
             Ok(v) => {
                 self.settings = v;
+                self.unseen = config::is_changed_by_others();
                 true
             }
             Err(e) => {
@@ -444,12 +561,12 @@ impl Window {
     }
 
     /// Null takes the setting out.
-    fn set(&mut self, key: &str, value: Value) {
+    fn set(&mut self, key: &str, value: Value) -> bool {
         self.note = (SOFT, String::new());
         self.change(|v| match (value, v.as_object_mut()) {
             (Value::Null, Some(all)) => drop(all.remove(key)),
             (value, _) => v[key] = value,
-        });
+        })
     }
 
     fn pick(&mut self, ctx: &Context, i: usize) {
@@ -674,11 +791,12 @@ impl Window {
             }
             How::Key(url, _) => {
                 line(ui, LABEL, "API key", |ui| self.key_field(ui, i, url));
-                match cfg!(windows) {
-                    true => {
-                        "Windows keeps the key encrypted for your account. It is never shown again, and only sent to this provider. Your requests and pictures of the app in use go there too."
-                    }
-                    false => "Saving keys works on Windows only so far. Use the environment variable from the README.",
+                if cfg!(windows) {
+                    "Windows keeps the key encrypted for your account. It is never shown again, and only sent to this provider. Your requests and pictures of the app in use go there too."
+                } else if MAC {
+                    "Your keychain keeps the key encrypted. It is never shown again, and only sent to this provider. Your requests and pictures of the app in use go there too."
+                } else {
+                    "Saving keys works on Windows and macOS only so far. Use the environment variable from the README."
                 }
             }
             How::Local(_) => {
@@ -795,7 +913,7 @@ impl Window {
         if r.changed() {
             self.set("live", json!(live));
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let mut speak = self.settings["speak"].as_bool().unwrap_or(false);
             let r = line(ui, WIDE_LABEL, "Answers", |ui| {
@@ -803,6 +921,9 @@ impl Window {
             });
             if r.changed() {
                 self.set("speak", json!(speak));
+            }
+            if speak {
+                self.reader(ui);
             }
         }
         let is_speech = |m: &&String| m.contains("transcribe") || m.contains("whisper");
@@ -833,6 +954,131 @@ impl Window {
             let how = "To use OpenAI's, save a ChatGPT key on the AIs page first.";
             line(ui, WIDE_LABEL, "", |ui| soft(ui, how));
         }
+        let hint = "names it gets wrong, with commas between";
+        let r = line(ui, WIDE_LABEL, "Your words", |ui| {
+            ui.add(field(&mut self.own).hint_text(faint(hint)))
+        });
+        if r.lost_focus() {
+            self.set("words", json!(words(&self.own)));
+        }
+    }
+
+    /// The voice that reads answers aloud.
+    #[cfg(any(windows, target_os = "macos"))]
+    fn reader(&mut self, ui: &mut Ui) {
+        let voices = self.voices.get_or_insert_with(speaker::voices).clone();
+        let voice = self.settings["voice"].as_str().unwrap_or_default();
+        let now = speaker::pick(&voices, voice).filter(|_| !voice.is_empty());
+        let now = now.map_or(voice, |i| &voices[i]).to_string();
+        let now = self.wanted.clone().unwrap_or(now);
+        let has_natural = voice::have_model(&KOKORO) == Ok(true);
+        let natural = kokoro::VOICES.map(|(name, _)| (name, format!("{name}, natural")));
+        let mut all = vec![("", "The system's default")];
+        all.extend(natural.iter().map(|(name, text)| (*name, text.as_str())));
+        all.extend(voices.iter().map(|v| (v.as_str(), v.as_str())));
+        if let Some(v) = line(ui, WIDE_LABEL, "Voice", |ui| choose(ui, "voice", &now, &all)) {
+            let needs_files = kokoro::number(v).is_some() && !has_natural;
+            // A download that runs goes on.
+            self.wanted = needs_files.then(|| v.into());
+            if !needs_files {
+                self.set("voice", if v.is_empty() { Value::Null } else { json!(v) });
+            }
+        }
+        if self.wanted.is_some() {
+            return self.offer(ui);
+        }
+        let all = [("slow", "Slow"), ("normal", "Normal"), ("fast", "Fast")];
+        let speed = self.settings["voice_speed"].as_str().unwrap_or("normal").to_string();
+        if let Some(s) = line(ui, WIDE_LABEL, "Speed", |ui| choose(ui, "voice_speed", &speed, &all)) {
+            self.set("voice_speed", json!(s));
+        }
+        // The orb would take the sample for a request.
+        let listens = self.settings["hands_free"].as_bool().unwrap_or(false);
+        let sample = line(ui, WIDE_LABEL, "", |ui| {
+            let button = ui.add_enabled(!listens, Button::new("Play a sample"));
+            button.on_disabled_hover_text("Not while hands-free is on: the orb would hear it.")
+        });
+        if sample.clicked()
+            && let Ok(voice) = config::read_voice(&self.settings)
+        {
+            self.speaker.say("Hello. This is how I read my answers to you.", &voice);
+        }
+        if let Some(why) = self.speaker.failure() {
+            line(ui, WIDE_LABEL, "", |ui| ui.label(RichText::new(why).color(WARN)));
+        }
+        // What a stopped download left can go as well, but not while one runs.
+        let is_getting = self.getting.as_ref().is_some_and(|g| g.load(Relaxed) < 100);
+        if has_natural || !is_getting && kokoro::has_files() {
+            let text = match has_natural {
+                true => format!("Delete the natural voices ({} MB)", KOKORO.megabytes()),
+                false => "Delete what was downloaded of the natural voices".into(),
+            };
+            if line(ui, WIDE_LABEL, "", |ui| ui.button(text)).clicked() {
+                self.speaker.drop_natural();
+                self.getting = None;
+                if kokoro::number(&now).is_some() {
+                    self.set("voice", Value::Null);
+                }
+                self.note = match kokoro::remove() {
+                    Ok(()) => (SOFT, "The natural voices are deleted.".into()),
+                    Err(e) => (WARN, format!("Not all could be deleted: {e}")),
+                };
+            }
+        }
+    }
+
+    /// What the natural voice is good and bad at, before anything is downloaded.
+    #[cfg(any(windows, target_os = "macos"))]
+    fn offer(&mut self, ui: &mut Ui) {
+        let Some(name) = self.wanted.clone() else { return };
+        let size = KOKORO.megabytes();
+        let good = [
+            "It sounds much more like a person than the system's voices.",
+            "It runs on this computer: free, and no answer is sent anywhere to be read.",
+        ];
+        let bad = [
+            format!("It downloads {size} MB once, from huggingface.co, and keeps them on your disk."),
+            "It starts later: 4 seconds the first time, then 1 or 2; more on a slow computer.".into(),
+            "It takes about 550 MB of memory while it reads, and for 5 minutes after.".into(),
+            "English only, in an American accent. It can say names and unusual words wrong.".into(),
+        ];
+        ui.horizontal(|ui| {
+            ui.add_space(WIDE_LABEL + ui.spacing().item_spacing.x);
+            ui.vertical(|ui| {
+                ui.label(RichText::new("What you gain").strong());
+                good.iter().for_each(|t| soft(ui, t));
+                ui.add_space(6.0);
+                ui.label(RichText::new("What it costs you").strong());
+                bad.iter().for_each(|t| soft(ui, t));
+                ui.add_space(6.0);
+                soft(
+                    ui,
+                    "It is Kokoro 82M, an open model under the Apache 2.0 licence. You can delete it here again.",
+                );
+            });
+        });
+        let at = self.getting.as_ref().map(|g| g.load(Relaxed));
+        line(ui, WIDE_LABEL, "", |ui| match at {
+            Some(n @ ..100) => {
+                ui.label(format!("Downloading, {n}% of {size} MB. Closing this window stops it."));
+                ui.ctx().request_repaint_after(Duration::from_millis(300));
+            }
+            Some(100) => {
+                (self.wanted, self.getting) = (None, None);
+                self.set("voice", json!(name));
+            }
+            failed => {
+                if failed.is_some() {
+                    ui.label(RichText::new("The download failed.").color(WARN));
+                }
+                if ui.button(format!("Download {size} MB")).clicked() {
+                    self.getting = Some(voice::prepare(&KOKORO));
+                }
+                if ui.button("No, thanks").clicked() {
+                    self.wanted = None;
+                }
+            }
+        });
     }
 
     fn orb(&mut self, ui: &mut Ui) {
@@ -885,12 +1131,31 @@ impl Window {
         }
         if let Some(mut on) = orb::starts_with_system() {
             let r = line(ui, WIDE_LABEL, "Start", |ui| {
-                ui.checkbox(&mut on, "Open the orb when I sign in to Windows")
+                ui.checkbox(
+                    &mut on,
+                    if MAC {
+                        "Open the orb when I sign in"
+                    } else {
+                        "Open the orb when I sign in to Windows"
+                    },
+                )
             });
             if r.changed()
                 && let Err(e) = orb::start_with_system(on)
             {
                 self.note = (BAD, e);
+            }
+        }
+        if updates::way().is_some() {
+            let mut on = self.settings["updates"].as_bool().unwrap_or(true);
+            let r = line(ui, WIDE_LABEL, "Updates", |ui| {
+                ui.checkbox(&mut on, "Look once a day for a new version and tell me")
+                    .on_hover_text(
+                        "It asks GitHub for the number of the newest version. Nothing is installed until you say so.",
+                    )
+            });
+            if r.changed() {
+                self.set("updates", json!(on));
             }
         }
         let hint = "words, with commas between";
@@ -940,9 +1205,255 @@ impl Window {
             };
             line(ui, WIDE_LABEL, &app, |ui| ui.label(count));
         }
-        if cfg!(windows) && dir.is_dir() && ui.button("Open the folder").clicked() {
+        if (cfg!(windows) || MAC) && dir.is_dir() && ui.button("Open the folder").clicked() {
             // It only shows the folder; when that fails, there is nothing to undo.
-            let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+            let _ = std::process::Command::new(if MAC { "/usr/bin/open" } else { "explorer" })
+                .arg(&dir)
+                .spawn();
+        }
+    }
+
+    fn sessions(&mut self, ui: &mut Ui) {
+        let what = "Start, follow and stop Claude Code, Codex and OpenCode from the orb, without another AI. They may only be started in the folders you name here, and in folders inside them.";
+        head(ui, "Sessions", what);
+        let mut folders: Vec<String> = self.settings["projects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|f| Some(f.as_str()?.to_string()))
+            .collect();
+        let before = folders.len();
+        folders.retain(|f| {
+            let r = line(ui, WIDE_LABEL, "Folder", |ui| {
+                let remove = ui.button("Remove").clicked();
+                ui.label(f);
+                remove
+            });
+            !r
+        });
+        let mut changed = folders.len() != before;
+        let r = line(ui, WIDE_LABEL, "Add a folder", |ui| {
+            let r = ui.add(field(&mut self.folder).hint_text(faint("paste its path, or drop it here")));
+            r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) || ui.button("Add").clicked()
+        });
+        let mut new: Vec<String> = Vec::new();
+        if r {
+            new.push(self.folder.trim().trim_matches('"').into());
+        }
+        let dropped = ui.input(|i| i.raw.dropped_files.clone());
+        new.extend(
+            dropped
+                .into_iter()
+                .filter_map(|f| Some(f.path?.to_string_lossy().into())),
+        );
+        let mut wrong = None;
+        for f in new {
+            match add_folder(&mut folders, &f) {
+                Ok(()) => changed = true,
+                Err(e) => wrong = Some(e),
+            }
+        }
+        if changed {
+            // Written by hand, one of these keeps every setting from being saved.
+            folders.retain(|f| Path::new(f).is_absolute());
+            let saved = self.set(
+                "projects",
+                if folders.is_empty() {
+                    Value::Null
+                } else {
+                    json!(folders)
+                },
+            );
+            if saved && wrong.is_none() {
+                self.folder.clear();
+            }
+        }
+        if let Some(e) = wrong {
+            self.note = (BAD, e);
+        }
+        ui.add_space(12.0);
+        if folders.is_empty() {
+            return soft(ui, "Off, until there is a folder here.");
+        }
+        soft(ui, "Then say to the orb, or type:");
+        for say in [
+            "What's running?",
+            "Start claude in money manager to fix the login test",
+            "Tell the money manager session to add a test",
+            "What did the money manager session say?",
+        ] {
+            ui.label(say);
+        }
+        soft(
+            ui,
+            "The orb tells you when one is done or needs you. Each uses the plan or key of its own app.",
+        );
+    }
+
+    fn phone(&mut self, ui: &mut Ui) {
+        let what = "When you are away from the computer: a message on your phone that a question waits, a request is done, or an AI session needs you. Off until you set it up.";
+        head(ui, "Phone", what);
+        if platform::idle().is_none() {
+            return soft(ui, "On Windows only so far.");
+        }
+        let mut did = None;
+        if !self.phone.0 {
+            soft(ui, "It uses ntfy, a free and open source app for Android and iPhone.");
+            ui.hyperlink_to("Get the app", "https://ntfy.sh/#subscribe-phone");
+            ui.add_space(12.0);
+            let create = Button::new(RichText::new("Create my address").color(DEEP).strong()).fill(ON);
+            if ui.add(create).clicked() {
+                did = Some(phone::create().map(|()| "Now add it in the app on your phone."));
+            }
+            ui.add_space(12.0);
+            let own = line(ui, WIDE_LABEL, "Your own server", |ui| {
+                let r =
+                    ui.add(field(&mut self.own_phone).hint_text(faint("https://my-server.example/my-secret-topic")));
+                r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) || ui.button("Use").clicked()
+            });
+            if own && !self.own_phone.trim().is_empty() {
+                did = Some(phone::save(&self.own_phone).map(|()| "Now add it in the app on your phone."));
+            }
+        } else {
+            let shown = self.phone.1.then(phone::address).flatten();
+            line(ui, WIDE_LABEL, "Address", |ui| {
+                ui.label(shown.as_deref().unwrap_or("Saved. Keep it to yourself."));
+                let b = if shown.is_some() { "Hide" } else { "Show" };
+                if ui.button(b).clicked() {
+                    self.phone.1 = !self.phone.1;
+                }
+            });
+            soft(
+                ui,
+                "In the ntfy app: +, then type the part after the last slash as the topic. With your own server, enter that too.",
+            );
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(self.sends.is_none(), Button::new("Send a test"))
+                    .clicked()
+                {
+                    let (tx, rx) = channel();
+                    self.sends = Some(rx);
+                    self.note = (SOFT, "Sending\u{2026}".into());
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(phone::send("It works."));
+                        ctx.request_repaint();
+                    });
+                }
+                if ui.button("Turn off").clicked() {
+                    did = Some(phone::remove().map(|()| "Off. You can remove the topic in the app too."));
+                }
+            });
+        }
+        ui.add_space(12.0);
+        for say in [
+            "Sent only when nobody has used the mouse or keyboard for two minutes after it happened, or 20 seconds when SpaceLaunch asks for your yes.",
+            "It says only that something happened: never what you asked, what was answered, or any name.",
+            "The message server can read it, and so can anyone who knows the address. SpaceLaunch must be open.",
+        ] {
+            soft(ui, say);
+        }
+        if let Some(did) = did {
+            // A test still under way was for the address before.
+            self.sends = None;
+            self.phone = (phone::address().is_some(), false);
+            self.own_phone.clear();
+            self.note = match did {
+                Ok(said) => (GOOD, said.into()),
+                Err(e) => (BAD, e),
+            };
+        }
+    }
+
+    fn activity(&mut self, ui: &mut Ui) {
+        head(ui, "Activity", "What repeats, and what was done today.");
+        ui.label(RichText::new("Repeats").strong());
+        // The orb adds to both while this is open.
+        if self.diary.2.elapsed() > Duration::from_secs(2) {
+            self.diary = day();
+        }
+        ui.ctx().request_repaint_after(Duration::from_secs(2));
+        match &self.diary.1 {
+            Err(e) => _ = ui.label(RichText::new(e).color(BAD)),
+            Ok(all) if all.is_empty() => soft(ui, "Nothing yet. Say \"every weekday at 9, ...\" to the orb."),
+            Ok(_) => {}
+        }
+        for (i, e) in self.diary.1.clone().unwrap_or_default().iter().enumerate() {
+            let gone = ui.push_id(i, |ui| {
+                line(ui, WIDE_LABEL, &e.when.to_string(), |ui| {
+                    let gone = ui.button("Remove").clicked();
+                    let place = match &e.app {
+                        Some(_) => e.title.clone(),
+                        None => format!(
+                            "{} in {}",
+                            e.who,
+                            e.folder.file_name().unwrap_or_default().to_string_lossy()
+                        ),
+                    };
+                    ui.add(egui::Label::new(&e.task).truncate()).on_hover_text(place);
+                    gone
+                })
+            });
+            if gone.inner {
+                self.note = match timetable::remove(e) {
+                    Ok(()) => (GOOD, "Removed.".into()),
+                    Err(e) => (BAD, e),
+                };
+                self.diary = day();
+            }
+        }
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Today").strong());
+            if !self.diary.0.all.is_empty() && ui.button("Clear").clicked() {
+                self.note = match diary::clear() {
+                    Ok(()) => (GOOD, "Cleared.".into()),
+                    Err(e) => (BAD, e),
+                };
+                self.diary = day();
+            }
+        });
+        soft(
+            ui,
+            "Your requests in your own words, and the steps in apps as they were really done, without what was typed there. It stays on this computer and is deleted tomorrow, or the next time SpaceLaunch runs.",
+        );
+        ui.add_space(6.0);
+        if self.diary.0.all.is_empty() {
+            return soft(ui, "Nothing yet.");
+        }
+        ui.spacing_mut().interact_size.y = 20.0;
+        ui.spacing_mut().item_spacing.y = 2.0;
+        // The newest first, and what was done under what was asked for it.
+        let all = &self.diary.0.all;
+        let is_start = |i: &usize| *i == 0 || matches!(all[*i].1, What::Asked(_));
+        let starts: Vec<usize> = (0..all.len()).filter(is_start).collect();
+        for (n, &from) in starts.iter().enumerate().rev() {
+            let to = starts.get(n + 1).copied().unwrap_or(all.len());
+            let mut before = &u16::MAX;
+            for (minute, what) in &all[from..to] {
+                ui.horizontal(|ui| {
+                    ui.set_height(20.0);
+                    let at = format!("{}:{:02}", minute / 60, minute % 60);
+                    let at = RichText::new(if minute != before { at } else { String::new() }).color(SOFT);
+                    before = minute;
+                    ui.allocate_ui(egui::vec2(56.0, 20.0), |ui| {
+                        ui.set_min_width(56.0);
+                        ui.label(at);
+                    });
+                    match what {
+                        What::Asked(said) => ui.add(egui::Label::new(said).truncate()),
+                        What::Did(app, steps, by_ai) => {
+                            let by = if *by_ai { "" } else { ", without an AI" };
+                            let text = format!("{app}{by}: {}", steps.join(", "));
+                            ui.add(egui::Label::new(RichText::new(text).color(SOFT)).truncate())
+                                .on_hover_text(steps.join("\n"))
+                        }
+                    };
+                });
+            }
+            ui.add_space(10.0);
         }
     }
 
@@ -956,10 +1467,32 @@ impl Window {
         }
     }
 
+    /// Nothing else can be done here until the user has looked.
+    fn look_first(&mut self, ui: &mut Ui) {
+        let why = "Another program changed the settings file, so SpaceLaunch waits for you. If you edited it yourself, all is well. If not, an AI may have tried to give itself more rights.";
+        head(ui, "Are these your settings?", why);
+        ui.label(config::in_words(&self.settings));
+        ui.add_space(12.0);
+        if ui.button("Use these settings").clicked() {
+            match config::accept(&self.settings) {
+                Ok(()) => (self.unseen, self.note) = (false, (GOOD, "They count again.".into())),
+                Err(e) => self.note = (BAD, e),
+            }
+        }
+        if let Some(p) = config::path() {
+            soft(
+                ui,
+                &format!("To change them first, edit {} and open this window again.", p.display()),
+            );
+        }
+    }
+
     fn pages(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 2.0;
         for (n, (page, name, _)) in PAGES.into_iter().enumerate() {
-            let keys = RichText::new(format!("Ctrl+{}", n + 1)).color(SOFT).size(12.5);
+            let keys = RichText::new(format!("{}+{}", if MAC { "Cmd" } else { "Ctrl" }, n + 1))
+                .color(SOFT)
+                .size(12.5);
             let b = Button::new(name)
                 .shortcut_text(keys)
                 .fill(if page == self.page { SHEET } else { DEEP })
@@ -972,6 +1505,7 @@ impl Window {
     }
 }
 
+const MAC: bool = cfg!(target_os = "macos");
 /// Stands in the settings until a model is picked, because one is needed there.
 const NO_MODEL: &str = "Pick a model";
 
@@ -984,7 +1518,7 @@ impl eframe::App for Window {
         let pace = if orb::is_calm() { 0.15 } else { 1.0 };
         self.mood.step(state, 0.0, dt, pace);
         for (page, _, key) in PAGES {
-            if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, key)) {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, key)) {
                 self.go(ctx, page);
             }
         }
@@ -998,11 +1532,15 @@ impl eframe::App for Window {
         CentralPanel::default().frame(main).show(ctx, |ui| {
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 match self.page {
+                    _ if self.unseen => self.look_first(ui),
                     Page::Ais => return self.ais(ui),
                     Page::Voice => self.voice(ui),
                     Page::Orb => self.orb(ui),
                     Page::Permissions => self.permissions(ui),
                     Page::Memory => self.memory(ui),
+                    Page::Sessions => self.sessions(ui),
+                    Page::Phone => self.phone(ui),
+                    Page::Activity => self.activity(ui),
                     Page::About => self.about(ui),
                 }
                 ui.label(RichText::new(&self.note.1).color(self.note.0));
@@ -1022,5 +1560,35 @@ mod tests {
     fn lists_are_read_and_written_the_same() {
         assert_eq!(words(" pay , ,send"), ["pay", "send"]);
         assert_eq!(list(&json!(words("pay, send"))), "pay, send");
+    }
+    #[test]
+    fn a_session_folder_is_there_and_not_everything() {
+        let dir = std::env::temp_dir();
+        let mut all = Vec::new();
+        add_folder(&mut all, dir.to_str().unwrap()).unwrap();
+        add_folder(&mut all, dir.to_str().unwrap()).unwrap();
+        assert_eq!(all.len(), 1, "named twice, there once");
+        let home = std::env::home_dir().unwrap();
+        let above = home.parent().unwrap().to_str().unwrap().to_string();
+        let home = home.to_str().unwrap();
+        let mut bad: Vec<String> = ["", "projects", home, &above].map(String::from).into();
+        bad.extend(["/.", "/../", "/.."].map(|end| format!("{home}{end}")));
+        if cfg!(windows) {
+            bad.extend([home.to_lowercase(), format!("{home}."), format!(r"\\?\{home}")]);
+            bad.push(format!(r"\\localhost\{}", home.replace(':', "$")));
+            // It would take 20 seconds to find out that nobody is there.
+            bad.push(r"\\192.0.2.1\share\code".into());
+        }
+        let asked = std::time::Instant::now();
+        for bad in bad
+            .iter()
+            .map(String::as_str)
+            .chain([if cfg!(windows) { "C:\\" } else { "/" }])
+        {
+            assert!(add_folder(&mut all, bad).is_err(), "{bad:?}");
+        }
+        assert!(asked.elapsed().as_secs() < 5, "looked for another computer");
+        assert!(add_folder(&mut all, dir.join("not there").to_str().unwrap()).is_err());
+        assert_eq!(all.len(), 1);
     }
 }

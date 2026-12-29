@@ -13,8 +13,9 @@ use cpal::{FromSample, SampleFormat, SizedSample};
 use sha2::{Digest, Sha256};
 use sherpa_onnx::{OfflineRecognizer, OfflineRecognizerConfig};
 
+use super::words;
 use crate::agent::{Model, check_url};
-use crate::instant;
+use crate::{config, instant};
 
 pub enum Heard {
     /// The microphone is running: speak now.
@@ -56,10 +57,10 @@ const SILENCE: f32 = 0.004;
 
 /// NVIDIA's Parakeet TDT 0.6B (CC BY 4.0), made smaller by the sherpa-onnx project.
 pub struct Speech {
-    from: &'static str,
-    folder: &'static str,
+    pub from: &'static str,
+    pub folder: &'static str,
     /// Encoder, decoder, joiner and words: name, size and SHA-256.
-    files: [(&'static str, u64, &'static str); 4],
+    pub files: [(&'static str, u64, &'static str); 4],
 }
 /// v2: English only, and better at it.
 pub static ENGLISH: Speech = Speech {
@@ -122,6 +123,25 @@ const OLD_FILES: [&str; 3] = [
     "base.en-tokens.txt",
 ];
 
+/// The model on this computer, once it is needed, and the user's own words.
+#[derive(Default)]
+struct Ears {
+    words: Vec<String>,
+    /// With the words as the model writes them.
+    model: Option<(OfflineRecognizer, String)>,
+}
+
+impl Ears {
+    /// Take the words from the settings, where they may have changed.
+    fn learn(&mut self) {
+        if let Ok(c) = config::load()
+            && c.words != self.words
+        {
+            (self.words, self.model) = (c.words, None);
+        }
+    }
+}
+
 #[derive(PartialEq)]
 enum Hold {
     /// The number of the take.
@@ -153,10 +173,11 @@ impl Voice {
         let deaf = Arc::new(AtomicBool::new(false));
         let is_deaf = deaf.clone();
         std::thread::spawn(move || {
-            let mut model = None;
+            let mut ears = Ears::default();
             loop {
                 match holds.recv_timeout(KEEP_MODEL) {
                     Ok(Hold::On(take)) => {
+                        ears.learn();
                         let say = |h| {
                             let _ = tx.send((take, h));
                             wake();
@@ -166,7 +187,7 @@ impl Voice {
                             online.as_ref().ok_or(local),
                             mic.as_deref(),
                             parts,
-                            &mut model,
+                            &mut ears,
                             &loud,
                             &say,
                         ) {
@@ -187,18 +208,19 @@ impl Voice {
                         }
                     }
                     Ok(Hold::Open(take)) => {
+                        ears.learn();
                         let say = |h| {
                             let _ = tx.send((take, h));
                             wake();
                         };
                         let by = online.as_ref().ok_or(local);
-                        let done = stay_open(&holds, by, mic.as_deref(), &mut model, &loud, &is_deaf, &say);
+                        let done = stay_open(&holds, by, mic.as_deref(), &mut ears, &loud, &is_deaf, &say);
                         if let Err(e) = done {
                             say(Heard::Failed(e));
                         }
                     }
                     Ok(_) => {}
-                    Err(RecvTimeoutError::Timeout) => model = None,
+                    Err(RecvTimeoutError::Timeout) => ears.model = None,
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
             }
@@ -209,6 +231,12 @@ impl Voice {
             level,
             deaf,
         }
+    }
+
+    /// What the model on this computer hears in a recording.
+    #[cfg(test)]
+    pub fn text_of(local: &Speech, samples: &[f32], rate: usize) -> Result<String, String> {
+        read(local, &mut Ears::default(), samples, rate)
     }
 
     pub fn start_take(&self, take: u64) {
@@ -251,7 +279,7 @@ fn request(
     by: Result<&Model, &Speech>,
     mic: Option<&str>,
     parts: bool,
-    model: &mut Option<OfflineRecognizer>,
+    ears: &mut Ears,
     level: &Arc<AtomicU32>,
     say: &impl Fn(Heard),
 ) -> Result<Option<String>, String> {
@@ -266,7 +294,7 @@ fn request(
     let mut now = |samples: &[f32], rate, long| {
         let text = match by {
             Ok(_) => return false,
-            Err(local) => read(local, model, samples, rate).unwrap_or_default(),
+            Err(local) => read(local, ears, samples, rate).unwrap_or_default(),
         };
         // One word is more often a breath or a "so" than a request.
         let whole = parts && long && text.split_whitespace().nth(1).is_some();
@@ -291,8 +319,8 @@ fn request(
         ));
     }
     let text = match by {
-        Ok(service) => ask_service(service, &samples, rate)?,
-        Err(local) => read(local, model, &samples, rate)?,
+        Ok(service) => ask_service(service, &ears.words, &samples, rate)?,
+        Err(local) => read(local, ears, &samples, rate)?,
     };
     match text.trim() {
         "" if done == 0 => Err("I did not catch that.".into()),
@@ -305,7 +333,7 @@ fn stay_open(
     holds: &Receiver<Hold>,
     by: Result<&Model, &Speech>,
     mic: Option<&str>,
-    model: &mut Option<OfflineRecognizer>,
+    ears: &mut Ears,
     level: &Arc<AtomicU32>,
     deaf: &Arc<AtomicBool>,
     say: &impl Fn(Heard),
@@ -318,9 +346,10 @@ fn stay_open(
     let (device, _) = microphone(mic)?;
     let mut now = |samples: &[f32], rate, long| {
         if long {
+            ears.learn();
             let text = match by {
-                Ok(service) => ask_service(service, samples, rate),
-                Err(local) => read(local, model, samples, rate),
+                Ok(service) => ask_service(service, &ears.words, samples, rate),
+                Err(local) => read(local, ears, samples, rate),
             };
             match text {
                 Ok(t) if t.trim().is_empty() => {}
@@ -392,7 +421,10 @@ fn trim(tape: &mut Vec<f32>, parts: &mut Parts, rate: usize) -> bool {
 fn pause(samples: &[f32], rate: usize) -> Option<(usize, usize)> {
     let tenth = rate / 10;
     let loud: Vec<f32> = samples.chunks_exact(tenth).map(rms).collect();
-    let floor = (loud.iter().copied().fold(0.0, f32::max) * 0.12).max(SILENCE);
+    // Not from the loudest two: next to a tap on the desk, speech is silence.
+    let mut sorted = loud.clone();
+    sorted.sort_by(|a, b| b.total_cmp(a));
+    let floor = (sorted.get(2).copied().unwrap_or(0.0) * 0.12).max(SILENCE);
     let last = loud.iter().rposition(|l| *l > floor)?;
     // One more tenth, for the soft end of a word.
     let quiet = loud.len() - 1 - last;
@@ -534,7 +566,7 @@ impl Input<'_> {
     }
 }
 
-fn model_dir(speech: &Speech) -> Result<PathBuf, String> {
+pub fn model_dir(speech: &Speech) -> Result<PathBuf, String> {
     let base = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
     } else {
@@ -549,7 +581,7 @@ fn model_dir(speech: &Speech) -> Result<PathBuf, String> {
 }
 
 /// Files get their name only once their content is checked, so the size is enough here.
-fn have_model(speech: &Speech) -> Result<bool, String> {
+pub fn have_model(speech: &Speech) -> Result<bool, String> {
     let dir = model_dir(speech)?;
     let whole = |(name, size, _): &(&str, u64, &str)| dir.join(name).metadata().is_ok_and(|m| m.len() == *size);
     Ok(speech.files.iter().all(whole))
@@ -582,6 +614,7 @@ pub fn prepare(speech: &'static Speech) -> Arc<AtomicU32> {
 fn fetch_model(speech: &Speech, say: &impl Fn(Heard)) -> Result<(), String> {
     let dir = model_dir(speech)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    drop_parts(&dir, Duration::from_secs(3600));
     let total: u64 = speech.files.iter().map(|f| f.1).sum();
     let mut got = 0;
     for (name, size, hash) in speech.files {
@@ -591,6 +624,7 @@ fn fetch_model(speech: &Speech, say: &impl Fn(Heard)) -> Result<(), String> {
             if got * 100 / total != before {
                 say(Heard::Loading(got * 100 / total));
             }
+            true
         })
         .map_err(|e| format!("Could not get the speech model: {e}"))?;
     }
@@ -600,7 +634,35 @@ fn fetch_model(speech: &Speech, say: &impl Fn(Heard)) -> Result<(), String> {
     Ok(())
 }
 
-fn fetch(dir: &Path, from: &str, name: &str, size: u64, hash: &str, mut more: impl FnMut(u64)) -> Result<(), String> {
+/// A file that is not whole yet. Whatever ends the download, it does not stay.
+struct Part(PathBuf);
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Delete what stopped downloads left, when nothing was added to it for so long.
+pub fn drop_parts(dir: &Path, age: Duration) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).map(|t| t.elapsed());
+        let is_old = old.is_ok_and(|t| t.unwrap_or_default() >= age);
+        if is_old && e.path().extension().is_some_and(|x| x == "part") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// `more` hears how much came, and says whether to go on.
+pub fn fetch(
+    dir: &Path,
+    from: &str,
+    name: &str,
+    size: u64,
+    hash: &str,
+    mut more: impl FnMut(u64) -> bool,
+) -> Result<(), String> {
     let mut from = ureq::get(format!("{from}{name}"))
         .config()
         .timeout_connect(Some(Duration::from_secs(20)))
@@ -613,8 +675,11 @@ fn fetch(dir: &Path, from: &str, name: &str, size: u64, hash: &str, mut more: im
         .into_body()
         .into_reader()
         .take(size + 1);
-    let part = dir.join(format!("{name}.part"));
-    let mut to = std::fs::File::create(&part).map_err(|e| e.to_string())?;
+    // One of its own: two that wrote the same file would mix up their parts.
+    static NUMBER: AtomicU32 = AtomicU32::new(0);
+    let number = NUMBER.fetch_add(1, Relaxed);
+    let part = Part(dir.join(format!("{name}.{}-{number}.part", std::process::id())));
+    let mut to = std::fs::File::create(&part.0).map_err(|e| e.to_string())?;
     let (mut sum, mut buf) = (Sha256::new(), vec![0; 1 << 16]);
     loop {
         let n = from.read(&mut buf).map_err(|e| e.to_string())?;
@@ -623,23 +688,24 @@ fn fetch(dir: &Path, from: &str, name: &str, size: u64, hash: &str, mut more: im
         }
         sum.update(&buf[..n]);
         to.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-        more(n as u64);
+        if !more(n as u64) {
+            return Err("stopped".into());
+        }
     }
     drop(to);
     let sum: String = sum.finalize().iter().map(|b| format!("{b:02x}")).collect();
     if sum != hash {
         return Err(format!("{name} is not the expected file"));
     }
-    std::fs::rename(&part, dir.join(name)).map_err(|e| e.to_string())
+    // Stopped after the last part came.
+    if !more(0) {
+        return Err("stopped".into());
+    }
+    std::fs::rename(&part.0, dir.join(name)).map_err(|e| e.to_string())
 }
 
-fn read(
-    speech: &Speech,
-    model: &mut Option<OfflineRecognizer>,
-    samples: &[f32],
-    rate: usize,
-) -> Result<String, String> {
-    if model.is_none() {
+fn read(speech: &Speech, ears: &mut Ears, samples: &[f32], rate: usize) -> Result<String, String> {
+    if ears.model.is_none() {
         let dir = model_dir(speech)?;
         let file = |i: usize| Some(dir.join(speech.files[i].0).to_string_lossy().into_owned());
         let mut c = OfflineRecognizerConfig::default();
@@ -649,12 +715,26 @@ fn read(
         c.model_config.tokens = file(3);
         c.model_config.model_type = Some("nemo_transducer".into());
         c.model_config.num_threads = std::thread::available_parallelism().map_or(2, |n| n.get().min(8)) as i32 / 2 + 1;
-        *model = OfflineRecognizer::create(&c);
+        let tokens = std::fs::read_to_string(dir.join(speech.files[3].0)).unwrap_or_default();
+        let hints = words::hints(&ears.words, &tokens);
+        if !hints.is_empty() {
+            c.decoding_method = Some("modified_beam_search".into());
+            c.hotwords_score = words::STRENGTH;
+        }
+        ears.model = OfflineRecognizer::create(&c).map(|m| (m, hints));
     }
-    let m = model.as_ref().ok_or("The speech model could not be opened.")?;
+    let (m, hints) = ears.model.as_ref().ok_or("The speech model could not be opened.")?;
     // shortcut: a word on the 28-second edge can be cut; look for a pause there if long requests matter.
     let piece = |s: &[f32]| {
-        let stream = m.create_stream();
+        let stream = match &**hints {
+            "" => m.create_stream(),
+            own => {
+                let stream = m.create_stream_with_hotwords(own);
+                // Without this it can leave out whole sentences.
+                stream.set_option("length_reward", "0.5");
+                stream
+            }
+        };
         stream.accept_waveform(rate as i32, s);
         m.decode(&stream);
         stream.get_result().map(|r| r.text.trim().to_string())
@@ -682,7 +762,7 @@ fn wav(samples: &[f32], rate: usize) -> Vec<u8> {
 }
 
 /// An OpenAI-style `/audio/transcriptions` service.
-fn ask_service(m: &Model, samples: &[f32], rate: usize) -> Result<String, String> {
+fn ask_service(m: &Model, words: &[String], samples: &[f32], rate: usize) -> Result<String, String> {
     const EDGE: &str = "spacelaunch-3f1c9a7e52d84b60";
     check_url(&m.url)?;
     let mut body = format!(
@@ -691,6 +771,10 @@ fn ask_service(m: &Model, samples: &[f32], rate: usize) -> Result<String, String
     )
     .into_bytes();
     body.extend(wav(samples, rate));
+    if !words.is_empty() {
+        let own = words.join(", ");
+        body.extend(format!("\r\n--{EDGE}\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n{own}").bytes());
+    }
     body.extend(format!("\r\n--{EDGE}--\r\n").bytes());
     let mut call = ureq::post(format!("{}/audio/transcriptions", m.url.trim_end_matches('/')))
         .config()
@@ -710,6 +794,56 @@ fn ask_service(m: &Model, samples: &[f32], rate: usize) -> Result<String, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `size` bytes from this computer; stopped at the call of `more` with this number.
+    fn fetch_and_stop(size: usize, stop_at: usize) -> (Result<(), String>, Vec<String>, usize) {
+        use std::io::{BufRead, BufReader};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let from = format!("http://{}/", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut s, _) = server.accept().unwrap();
+            let asked = BufReader::new(s.try_clone().unwrap());
+            asked
+                .lines()
+                .take_while(|l| l.as_ref().is_ok_and(|l| !l.is_empty()))
+                .count();
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = s.write_all(&vec![7; size]);
+        });
+        let dir = std::env::temp_dir().join(format!("spacelaunch-fetch-{}-{size}-{stop_at}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hash: String = Sha256::digest(vec![7u8; size])
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let (mut calls, mut last) = (0, 1);
+        let said = fetch(&dir, &from, "setup", size as u64, &hash, |n| {
+            (calls, last) = (calls + 1, n);
+            calls != stop_at && (n > 0 || stop_at != 0)
+        });
+        let files = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(said.is_err() == (stop_at != usize::MAX));
+        let _ = std::fs::remove_file(dir.join("setup"));
+        std::fs::remove_dir(&dir).unwrap();
+        (said, files, last as usize)
+    }
+
+    #[test]
+    fn a_stopped_download_leaves_nothing() {
+        let (said, files, _) = fetch_and_stop(300_000, usize::MAX);
+        assert_eq!((said, files), (Ok(()), vec!["setup".to_string()]));
+        let (said, files, last) = fetch_and_stop(300_000, 1);
+        assert!(last > 0 && said.is_err() && files.is_empty(), "at the first part");
+        // 0: only once everything came, and before the file gets its name.
+        let (said, files, last) = fetch_and_stop(300_000, 0);
+        assert!(last == 0 && said.is_err() && files.is_empty(), "after the last part");
+    }
 
     #[test]
     fn an_open_recording_stays_short_and_keeps_new_words() {
@@ -736,6 +870,15 @@ mod tests {
         let mut word = vec![0.0; 16000];
         word[8000..9600].fill(0.05);
         assert!(loudest(&word, 16000) > 0.04);
+    }
+
+    #[test]
+    fn a_tap_does_not_hide_the_words_after_it() {
+        let rate = 16000;
+        let tap = [vec![0.0; rate / 2], vec![0.6; rate / 20], vec![0.0; rate / 2]].concat();
+        let words = [tap, vec![0.03; rate], vec![0.0; rate]].concat();
+        let (end, _) = pause(&words, rate).unwrap();
+        assert!(end >= rate * 2, "the words are cut off at {end}");
     }
 
     #[test]
@@ -828,7 +971,11 @@ mod tests {
         if !have_model(local).unwrap() {
             fetch_model(local, &|_| ()).unwrap();
         }
-        let mut m = None;
+        let own = std::env::var("SPACELAUNCH_WORDS").unwrap_or_default();
+        let mut m = Ears {
+            words: own.split(',').filter(|w| !w.is_empty()).map(String::from).collect(),
+            model: None,
+        };
         for file in std::fs::read_dir(std::env::var("SPACELAUNCH_WAVS").unwrap()).unwrap() {
             let file = file.unwrap().path();
             let b = std::fs::read(&file).unwrap();

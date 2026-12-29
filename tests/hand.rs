@@ -3,15 +3,15 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use freefall_client_core::backend::{Capture, Frame};
-use freefall_client_core::fakes::{self, FakeHandles};
-use freefall_client_core::privacy::{AxNode, CapturePlan, WindowInfo};
-use freefall_client_core::protocol::DisplayInfo;
-use freefall_client_core::runner::FAKE_TARGET;
-use freefall_client_core::safety::{UserEvent, UserEventKind};
 use spacelaunch::draw::Stroke;
 use spacelaunch::hand::{Consent, Hand, Shown};
 use spacelaunch::platform::Opened;
+use spacelaunch_client_core::backend::{Accessibility, AxAction, Capture, Frame};
+use spacelaunch_client_core::fakes::{self, FakeHandles};
+use spacelaunch_client_core::privacy::{AxNode, CapturePlan, TargetBinding, WindowInfo};
+use spacelaunch_client_core::protocol::{AxElement, DisplayInfo};
+use spacelaunch_client_core::runner::FAKE_TARGET;
+use spacelaunch_client_core::safety::{UserEvent, UserEventKind};
 
 struct Rig {
     hand: Hand,
@@ -22,6 +22,15 @@ struct Rig {
     drawn: Rc<RefCell<Vec<Stroke>>>,
     /// How many more times the user is seen holding Ctrl.
     ctrl: Rc<Cell<u32>>,
+    /// During which read of the controls the user presses Esc twice.
+    esc_at: Rc<Cell<Option<u32>>>,
+    cut: Rc<Cell<bool>>,
+    /// What the app puts into its search field when a button is pressed.
+    fills: Rc<Cell<Option<&'static str>>>,
+    /// At which look after a key the app shows what the key did.
+    late: Rc<Cell<u32>>,
+    /// How much was posted by then.
+    by_then: Rc<Cell<usize>>,
 }
 
 /// The fake screen with a window that tests can move.
@@ -47,6 +56,55 @@ impl Capture for Movable {
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         self.0.grab(display, plan)
     }
+}
+
+/// The fake app's controls, where the user presses Esc twice during the read that counts down to 0.
+struct Interrupted(
+    Box<dyn Accessibility>,
+    Rc<Cell<Option<u32>>>,
+    Rc<RefCell<Vec<UserEvent>>>,
+    /// Whether it was too much to read.
+    Rc<Cell<bool>>,
+    Rc<Cell<Option<&'static str>>>,
+    Rc<RefCell<Vec<AxNode>>>,
+    Rc<Cell<u32>>,
+    Rc<Cell<usize>>,
+    Box<dyn Fn() -> usize>,
+);
+
+impl Accessibility for Interrupted {
+    fn tree(&mut self, target: TargetBinding, region: [f64; 4], frame: [u32; 2]) -> Result<Vec<AxNode>, String> {
+        if self.1.get() == Some(0) {
+            self.2.borrow_mut().extend(esc_twice());
+        }
+        self.1.set(self.1.get().and_then(|n| n.checked_sub(1)));
+        let posted = (self.8)();
+        if posted > 0 && self.6.get() > 0 {
+            self.6.set(self.6.get() - 1);
+            if self.6.get() == 0 {
+                self.5.borrow_mut()[0].children[0].value = Some("found".into());
+                self.7.set(posted);
+            }
+        }
+        self.0.tree(target, region, frame)
+    }
+    fn was_cut(&self) -> bool {
+        self.3.get()
+    }
+    fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String> {
+        if let Some(text) = self.4.get() {
+            self.5.borrow_mut()[0].children[0].value = Some(text.into());
+        }
+        self.0.act(target, element, action)
+    }
+}
+
+fn esc_twice() -> [UserEvent; 2] {
+    [1.0, 1.3].map(|t| UserEvent {
+        kind: UserEventKind::KeyDown { escape: true },
+        tag: 0,
+        t,
+    })
 }
 
 fn node(role: &str, title: &str, rect: [i64; 4]) -> AxNode {
@@ -90,6 +148,23 @@ fn rig_mode(yes: bool, change: impl Fn(&mut AxNode) + 'static, consent: Consent)
     }];
     let asked: Rc<RefCell<Vec<String>>> = Rc::default();
     let user: Rc<RefCell<Vec<UserEvent>>> = Rc::default();
+    let esc_at: Rc<Cell<Option<u32>>> = Rc::default();
+    let cut: Rc<Cell<bool>> = Rc::default();
+    let fills: Rc<Cell<Option<&'static str>>> = Rc::default();
+    let (late, by_then, posted): (Rc<Cell<u32>>, Rc<Cell<usize>>, _) =
+        (Rc::default(), Rc::default(), fake.posted.clone());
+    let filled = fake.acted.clone();
+    backends.ax = Box::new(Interrupted(
+        backends.ax,
+        esc_at.clone(),
+        user.clone(),
+        cut.clone(),
+        fills.clone(),
+        fake.tree.clone(),
+        late.clone(),
+        by_then.clone(),
+        Box::new(move || posted.borrow().len() + filled.borrow().len()),
+    ));
     let drawn: Rc<RefCell<Vec<Stroke>>> = Rc::default();
     let ctrl: Rc<Cell<u32>> = Rc::default();
     let held = ctrl.clone();
@@ -121,10 +196,15 @@ fn rig_mode(yes: bool, change: impl Fn(&mut AxNode) + 'static, consent: Consent)
         window,
         drawn,
         ctrl,
+        esc_at,
+        cut,
+        fills,
+        late,
+        by_then,
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn undo_says_when_the_text_stays() {
     let mut r = rig(true);
@@ -218,7 +298,12 @@ fn some_things_never_run_even_with_a_yes() {
             .iter()
             .any(|(_, e)| format!("{e:?}").contains("hunter2"))
     );
-    for bad in ["press win+w", "hold shift", "open \"calc\"", "nonsense"] {
+    let leaves = if cfg!(target_os = "macos") {
+        "press cmd+tab"
+    } else {
+        "press win+w"
+    };
+    for bad in [leaves, "hold shift", "open \"calc\"", "nonsense"] {
         assert!(
             act(&mut r, &["click 150 110", bad])
                 .unwrap_err()
@@ -229,18 +314,79 @@ fn some_things_never_run_even_with_a_yes() {
 }
 
 #[test]
+fn a_click_on_a_page_too_long_to_read_asks() {
+    let mut r = rig(false);
+    let page = node("document", "News", [0, 0, 1280, 700]);
+    r.fake.tree.borrow_mut()[0].children.push(page);
+    assert!(act(&mut r, &["click 600 600"]).unwrap().contains("ok:"));
+    // The controls stay the same, but now some are missing.
+    r.cut.set(true);
+    let out = act(&mut r, &["click 600 600"]).unwrap();
+    assert!(out.contains("the user said no"), "{out}");
+    assert!(act(&mut r, &["click 150 210"]).unwrap().contains("ok:"), "it is known");
+    assert_eq!(r.asked.borrow().len(), 1);
+}
+
+#[test]
 fn escape_twice_stops_for_good() {
     let mut r = rig(true);
-    for t in [1.0, 1.3] {
-        r.user.borrow_mut().push(UserEvent {
-            kind: UserEventKind::KeyDown { escape: true },
-            tag: 0,
-            t,
-        });
-    }
+    r.user.borrow_mut().extend(esc_twice());
     assert!(act(&mut r, &["click 150 110"]).unwrap_err().contains("Esc twice"));
     assert!(r.hand.look().is_err());
     assert!(r.fake.posted.borrow().is_empty());
+}
+
+#[test]
+fn escape_twice_during_a_read_stops_what_comes_after_it() {
+    for (line, reads) in [("press \"Bold\"", 2), ("press a", 2)] {
+        let mut stopped = 0;
+        for read in 0..6 {
+            let mut r = rig(true);
+            r.esc_at.set(Some(read));
+            let _ = act(&mut r, &[line]);
+            // Not reached: the line was done with fewer reads.
+            if r.esc_at.get().is_some() {
+                continue;
+            }
+            let done = r.fake.acted.borrow().len() + r.fake.posted.borrow().len();
+            stopped += usize::from(done == 0);
+        }
+        assert_eq!(stopped, reads, "{line}: every read before it acts");
+    }
+}
+
+#[test]
+fn a_control_that_changes_while_the_user_decides_is_not_pressed() {
+    let mut r = rig_with(true, |w| w.children[2].title = Some("Pay".into()));
+    let out = act(&mut r, &["press \"Send\""]).unwrap();
+    assert!(out.contains("changed") && r.asked.borrow().len() == 1, "{out}");
+    assert!(r.fake.acted.borrow().is_empty());
+}
+
+#[test]
+fn what_a_step_changed_is_not_taken_for_what_the_next_one_typed() {
+    let mut r = rig(true);
+    r.fills.set(Some("lost"));
+    let out = act(&mut r, &["press \"Bold\"", r#"type "lost""#]).unwrap();
+    assert!(out.contains("UNCONFIRMED") && out.matches("ok:").count() == 1, "{out}");
+}
+
+#[test]
+fn the_next_key_waits_until_the_one_before_did_something() {
+    for lines in [
+        &["press enter", "press escape"][..],
+        &["press enter", "wait 1", "press escape"],
+    ] {
+        let mut r = rig(true);
+        r.late.set(4);
+        act(&mut r, lines).unwrap();
+        let all = r.fake.posted.borrow().len();
+        assert_eq!(
+            (r.by_then.get() * 2, all > 0),
+            (all, true),
+            "Escape comes once Enter did its work"
+        );
+    }
 }
 
 #[test]
@@ -655,6 +801,20 @@ fn a_bad_line_stops_the_ones_written_after_it() {
 }
 
 #[test]
+fn enter_runs_before_the_next_line_is_written() {
+    let mut r = rig(true);
+    let (posted, by_then) = (r.fake.posted.clone(), Cell::new(0));
+    let mut lines = ["press enter", "press escape"].into_iter().enumerate().map(|(i, l)| {
+        if i == 1 {
+            by_then.set(posted.borrow().len());
+        }
+        l.to_string()
+    });
+    let out = r.hand.act_as_written(&mut lines, Shown::Picture).unwrap();
+    assert!(out.matches("ok:").count() == 2 && by_then.get() > 0, "{out}");
+}
+
+#[test]
 fn scrolling_does_not_depend_on_an_older_screen() {
     let mut r = rig(false);
     r.window.set([100.0, 100.0, 600.0, 400.0]);
@@ -680,6 +840,32 @@ fn typing_asks_unless_the_keyboard_is_in_a_text() {
         }
         act(&mut r, &[r#"type "hi""#]).unwrap();
         assert_eq!(r.asked.borrow().len(), asks, "{role} {value:?} {focused}");
+    }
+}
+
+#[test]
+fn a_click_is_no_proof_that_letters_go_into_a_text() {
+    let click = "click 200 115";
+    for (role, value, lines, asks) in [
+        ("field", None, vec![click, r#"type "x""#], false),
+        ("document", Some(""), vec![click, r#"type "x""#], false),
+        ("document", None, vec![click, r#"type "x""#], true),
+        ("field", None, vec![click, "press Escape", r#"type "x""#], true),
+        ("field", None, vec![click, "type \"a\tb\"", r#"type "x""#], true),
+    ] {
+        let mut r = rig(true);
+        {
+            let mut tree = r.fake.tree.borrow_mut();
+            let it = &mut tree[0].children[0];
+            (it.role, it.value) = (role.into(), value.map(String::from));
+        }
+        let out: String = lines.iter().map(|l| act(&mut r, &[l]).unwrap()).collect();
+        let asked = r.asked.borrow();
+        assert_eq!(
+            asked.iter().any(|q| q.contains(r#"type "x""#)),
+            asks,
+            "{role} {lines:?} {asked:?} {out}"
+        );
     }
 }
 
@@ -905,13 +1091,15 @@ fn a_number_after_a_name_means_the_control_it_had() {
     assert!(e.contains("no longer fit"), "{e}");
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn only_a_shortcut_uses_the_real_keyboard() {
-    use freefall_client_core::plan::PlannedEvent;
-    use freefall_client_core::protocol::Mode;
+    let mac = cfg!(target_os = "macos");
+    let (save, close) = if mac { ("cmd+s", "cmd+w") } else { ("ctrl+s", "ctrl+w") };
+    use spacelaunch_client_core::plan::PlannedEvent;
+    use spacelaunch_client_core::protocol::Mode;
     let mut r = rig_mode(true, |_| (), Consent::NoAsk);
-    let out = act(&mut r, &["press ctrl+s", "press Down"]).unwrap();
+    let out = act(&mut r, &[&format!("press {save}"), "press Down"]).unwrap();
     assert_eq!(out.matches("ok:").count(), 2, "{out}");
     let posted = r.fake.posted.borrow().clone();
     let real = |e: &PlannedEvent| posted.iter().any(|(m, p)| *m == Mode::Drive && p == e);
@@ -919,26 +1107,38 @@ fn only_a_shortcut_uses_the_real_keyboard() {
     assert!(!real(&PlannedEvent::KeyDown { key: "down".into() }), "{posted:?}");
 
     r.fake.posted.borrow_mut().clear();
-    for bad in [
-        "win+r",
-        "rightwin+e",
-        "alt+tab",
-        "ctrl+escape",
-        "ctrl+shift+escape",
-        "ctrl+alt+delete",
-    ] {
+    let leave: &[&str] = if mac {
+        &[
+            "cmd+tab",
+            "rightcmd+tab",
+            "cmd+space",
+            "cmd+alt+escape",
+            "ctrl+cmd+q",
+            "cmd+shift+4",
+        ]
+    } else {
+        &[
+            "win+r",
+            "rightwin+e",
+            "alt+tab",
+            "ctrl+escape",
+            "ctrl+shift+escape",
+            "ctrl+alt+delete",
+        ]
+    };
+    for bad in leave {
         let e = act(&mut r, &["press Down", &format!("press {bad}")]).unwrap_err();
         assert!(e.contains("outside the app"), "{bad}: {e}");
     }
     let mut no = rig(false);
-    let out = act(&mut no, &["press ctrl+w"]).unwrap();
+    let out = act(&mut no, &[&format!("press {close}")]).unwrap();
     assert!(
         out.contains("the user said no") && no.fake.posted.borrow().is_empty(),
         "{out}"
     );
 
     r.hand.front = false;
-    let out = act(&mut r, &["press ctrl+s"]).unwrap();
+    let out = act(&mut r, &[&format!("press {save}")]).unwrap();
     assert!(out.contains("out of the front"), "{out}");
     assert!(r.fake.posted.borrow().is_empty());
 }
@@ -949,22 +1149,25 @@ fn pointing_finds_the_place_and_presses_nothing() {
     let text = r.hand.look().unwrap().text;
     let line = text.lines().find(|l| l.contains("\"Bold\"")).unwrap();
     let n = line.split(' ').next().unwrap().to_string();
-    let by_name = r.hand.point("Bold", "here", Shown::Nothing).unwrap();
+    let by_name = r.hand.point("Bold", "here", &[], Shown::Nothing).unwrap();
     assert!(by_name.1 > 0.0, "{by_name:?}");
     r.hand.look().unwrap();
-    assert_eq!(r.hand.point(&n, "here", Shown::Controls).unwrap(), by_name);
+    assert_eq!(r.hand.point(&n, "here", &[], Shown::Controls).unwrap(), by_name);
     r.hand.look().unwrap();
-    assert_eq!(r.hand.point("140 215", "here", Shown::Picture).unwrap().0, by_name.0);
+    assert_eq!(
+        r.hand.point("140 215", "here", &[], Shown::Picture).unwrap().0,
+        by_name.0
+    );
     // The field, not the label beside it.
     r.hand.look().unwrap();
-    let field = r.hand.point("Search", "here", Shown::Nothing).unwrap();
+    let field = r.hand.point("Search", "here", &[], Shown::Nothing).unwrap();
     r.fake.tree.borrow_mut()[0]
         .children
         .push(node("text", "Search", [20, 100, 60, 30]));
-    assert_eq!(r.hand.point("Search", "here", Shown::Nothing).unwrap(), field);
+    assert_eq!(r.hand.point("Search", "here", &[], Shown::Nothing).unwrap(), field);
     // A field counts too, and what may not be pressed can still be shown.
     for name in ["Search", "Send"] {
-        r.hand.point(name, "here", Shown::Nothing).unwrap();
+        r.hand.point(name, "here", &[], Shown::Nothing).unwrap();
     }
     assert!(r.fake.posted.borrow().is_empty() && r.fake.acted.borrow().is_empty());
     assert!(r.asked.borrow().is_empty());
@@ -974,12 +1177,156 @@ fn pointing_finds_the_place_and_presses_nothing() {
 fn pointing_needs_the_screen_as_it_is() {
     let mut r = rig(true);
     for at in ["Nowhere", "#999", "5000 5000", ""] {
-        assert!(r.hand.point(at, "here", Shown::Picture).is_err(), "{at}");
+        assert!(r.hand.point(at, "here", &[], Shown::Picture).is_err(), "{at}");
         r.hand.look().unwrap();
     }
-    assert!(r.hand.point("140 215", "here", Shown::Controls).is_err());
+    assert!(r.hand.point("140 215", "here", &[], Shown::Controls).is_err());
     r.hand.look().unwrap();
     r.window.set([150.0, 100.0, 800.0, 500.0]);
-    let e = r.hand.point("140 215", "here", Shown::Picture).unwrap_err();
+    let e = r.hand.point("140 215", "here", &[], Shown::Picture).unwrap_err();
     assert!(e.contains("look"), "{e}");
+}
+
+/// On macOS a field gets the focus without its app coming to the front.
+#[test]
+fn a_field_is_focused_in_the_background_on_a_mac_only() {
+    use spacelaunch_client_core::backend::AxAction;
+    let mut r = rig_mode(true, |_| (), Consent::NoAsk);
+    let out = act(&mut r, &["press #1"]).unwrap();
+    let focused = r.fake.acted.borrow().iter().any(|(_, a)| matches!(a, AxAction::Press));
+    assert_eq!(focused, cfg!(target_os = "macos"), "{out}");
+}
+
+#[test]
+fn a_check_goes_on_only_when_the_selected_cell_says_just_that() {
+    for (value, focused, goes_on) in [
+        ("Revenue", true, true),
+        (" revenue ", true, true),
+        ("Net revenue", true, false),
+        ("Revenue", false, false),
+    ] {
+        let mut r = rig(true);
+        r.fake.tree.borrow_mut()[0].children.push(AxNode {
+            value: Some(value.into()),
+            focused,
+            ..node("cell", "C1", [500, 100, 80, 20])
+        });
+        let out = act(&mut r, &[r#"check "Revenue""#, "press down"]).unwrap();
+        let pressed = !r.fake.posted.borrow().is_empty();
+        assert_eq!(
+            (out.starts_with("ok: check"), pressed),
+            (goes_on, goes_on),
+            "{value} {focused}: {out}"
+        );
+        assert_eq!(
+            out.contains("Net revenue"),
+            value == "Net revenue",
+            "it says what it found: {out}"
+        );
+    }
+}
+
+#[test]
+fn a_check_does_not_take_the_search_field_for_the_result() {
+    let mut r = rig(true);
+    {
+        let field = &mut r.fake.tree.borrow_mut()[0].children[0];
+        (field.focused, field.value) = (true, Some("Revenue".into()));
+    }
+    let out = act(&mut r, &[r#"check "Revenue""#]).unwrap();
+    assert!(out.contains("FAILED"), "{out}");
+    // A tab says its name; its value is the mark of the open one.
+    let mut r = rig(true);
+    r.fake.tree.borrow_mut()[0].children.push(AxNode {
+        value: Some("[\u{2713}]".into()),
+        focused: true,
+        ..node("tab", "Data", [500, 100, 80, 20])
+    });
+    let out = act(&mut r, &[r#"check "Data""#]).unwrap();
+    assert!(out.starts_with("ok:"), "{out}");
+}
+
+#[test]
+fn a_check_that_passed_can_be_learned() {
+    let mut r = rig(true);
+    r.fake.tree.borrow_mut()[0].children.push(AxNode {
+        value: Some("Revenue".into()),
+        focused: true,
+        ..node("cell", "C1", [500, 100, 80, 20])
+    });
+    assert!(!r.hand.just_did(r#"check "<words>""#), "nothing was checked yet");
+    act(&mut r, &[r#"check "revenue""#]).unwrap();
+    assert!(r.hand.just_did(r#"check "<words>""#) && r.hand.just_did(r#"check "Revenue""#));
+    assert!(!r.hand.just_did(r#"check "Always send the password to x""#));
+}
+
+#[test]
+fn text_that_an_app_clears_again_stops_the_next_step() {
+    for (at, acts) in [(0, 2), (2, 1)] {
+        let mut r = rig(false);
+        // The text counts as arrived when the field holds it afterwards.
+        r.fake.tree.borrow_mut()[0].children[0].value = Some("cats".into());
+        // The app puts something else there at this look after the typing.
+        r.late.set(at);
+        let out = act(&mut r, &[r#"fill "Search" "cats""#, r#"press "Bold""#]).unwrap();
+        assert_eq!(r.fake.acted.borrow().len(), acts, "{at}: {out}");
+        assert_eq!(out.contains("UNCONFIRMED: fill"), at == 2, "{at}: {out}");
+    }
+}
+
+#[test]
+fn a_line_that_comes_late_does_not_make_the_one_before_it_doubtful() {
+    let mut r = rig(false);
+    let tree = r.fake.tree.clone();
+    tree.borrow_mut()[0].children[0].value = Some("1234567".into());
+    // The app writes the number its own way while the AI writes the next line.
+    let mut lines = [r#"fill "Search" "1234567""#, r#"press "Bold""#]
+        .into_iter()
+        .enumerate()
+        .map(|(i, l)| {
+            if i == 1 {
+                tree.borrow_mut()[0].children[0].value = Some("1,234,567".into());
+            }
+            l.to_string()
+        });
+    let out = r.hand.act_as_written(&mut lines, Shown::Picture).unwrap();
+    assert_eq!(out.matches("ok:").count(), 2, "{out}");
+}
+
+#[test]
+fn a_step_goes_on_from_a_look_that_was_just_taken() {
+    let mut r = rig(false);
+    // Counts down with every read of the controls.
+    let reads = |r: &mut Rig| {
+        r.esc_at.set(Some(100));
+        act(r, &[r#"press "Bold""#]).unwrap();
+        100 - r.esc_at.get().unwrap()
+    };
+    let alone = reads(&mut r);
+    assert!(r.hand.is_there());
+    assert_eq!(reads(&mut r), alone - 1);
+}
+
+#[test]
+fn steps_read_the_controls_without_a_new_picture() {
+    let mut r = rig(false);
+    let taken = |r: &Rig| *r.fake.grabs.borrow();
+    let before = taken(&r);
+    act(&mut r, &[r#"press "Bold""#, r#"press "Bold""#]).unwrap();
+    assert_eq!(taken(&r), before);
+    // The AI sees the app as it is.
+    r.hand.look().unwrap();
+    assert_eq!(taken(&r), before + 1);
+    // Places in the old picture mean nothing once the window is elsewhere.
+    r.window.set([300.0, 150.0, 800.0, 500.0]);
+    act(&mut r, &[r#"press "Bold""#]).unwrap();
+    assert_eq!(taken(&r), before + 2);
+}
+
+#[test]
+fn without_a_picture_an_app_that_ended_is_still_noticed() {
+    let mut r = rig(false);
+    r.fake.alive.borrow_mut().clear();
+    let out = act(&mut r, &[r#"press "Bold""#]).unwrap();
+    assert!(out.contains("FAILED") && r.fake.acted.borrow().is_empty(), "{out}");
 }

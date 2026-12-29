@@ -3,7 +3,7 @@ reviews:
   profile: assertive
   request_changes_workflow: true
   poem: false
-  path_filters: ["!vendor/**", "!Cargo.lock"]
+  path_filters: ["!crates/**", "!Cargo.lock"]
   auto_review:
     enabled: true
     drafts: false

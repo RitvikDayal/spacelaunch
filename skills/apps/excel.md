@@ -1,6 +1,9 @@
 # excel
 
 Typing into the selected cell: `type "text"`, then `press Tab` for the cell to the right or `press Enter` for the one below. Formulas start with =.
+`press "C2"` opens that cell for editing, and the ribbon is grey until `press Escape`. To select it, use "go to cell" below.
+To reach a column by its heading, also when it has moved: `press ctrl+end`, `press Down`, `press Right`, `press ctrl+f`, `type` the heading, `press Enter`, `press Escape`, `check` the heading, `press Down`. The search then starts at the first cell, and takes the first one that contains the text, such as "Net revenue" for "Revenue"; `check` stops there. It cannot tell two cells with the same words apart.
+To sort a table, select a value in the column, not its heading, then `press "Data"` and `press "Sort Largest to Smallest"` or `press "Sort Smallest to Largest"`; in a column of text they are "Sort Z to A" and "Sort A to Z", in a column of dates "Sort Newest to Oldest" and "Sort Oldest to Newest". The table is sorted at once: do not sort it again.
 
 ## new workbook
 press ctrl+n

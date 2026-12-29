@@ -5,12 +5,12 @@ use std::io::{BufRead, Write};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use freefall_lines::keys::normalize_key;
 use regex::Regex;
 use serde_json::{Value, json};
+use spacelaunch_lines::keys::normalize_key;
 
 use crate::agent::said_in;
-use crate::hand::{MAX_LINES, SAID_NO, STOPPED, Shown, named, needs_no_look};
+use crate::hand::{Hand, MAX_LINES, SAID_NO, STOPPED, Shown, named, needs_no_look};
 use crate::link;
 use crate::mcp::{Session, is_installed, open_exactly, visit};
 use crate::platform;
@@ -22,7 +22,8 @@ const AGAIN: Duration = Duration::from_secs(15);
 /// How long a page may take to list its controls after the first look.
 const LISTED: Duration = Duration::from_millis(1200);
 const LONGEST_NAME: usize = 60;
-const NOT_DONE: &str = "I did not do it.";
+pub const NOT_DONE: &str = "I did not do it.";
+const ONLY_IN: &str = "Only in the window: ";
 
 #[derive(Debug, PartialEq)]
 pub enum Plan {
@@ -68,6 +69,7 @@ static YES: LazyLock<Regex> = LazyLock::new(|| {
         r"^(?:(?:yes|yeah|yep|yup|sure|okay|ok|allow|allow it|do it|do that|go ahead|send it)(?:[\s,.!]+(?:please\W*)?|$))+$",
     )
 });
+static STOP: LazyLock<Regex> = LazyLock::new(|| re(r"^stop(?:[,.!]? stop)*\?*$"));
 static NO: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:no|nope|don't|do not|cancel|stop|never)\b"));
 /// The same button is called differently from app to app.
 static BUTTONS: LazyLock<[(Regex, &[&str]); 4]> = LazyLock::new(|| {
@@ -81,7 +83,7 @@ static BUTTONS: LazyLock<[(Regex, &[&str]); 4]> = LazyLock::new(|| {
         (re("^(?:open )?(?:a )?new tab$"), &["New Tab", "Open a new tab"]),
     ]
 });
-static SEARCH: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:search(?: for)?|look (?:for|up)|find)\b"));
+pub static SEARCH: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:search(?: for)?|look (?:for|up)|find)\b"));
 /// "find out who", "search again": not words to search for.
 static NOT_WORDS: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:at|out|again|me|who|what|where|when|why|how|whether)\b"));
 /// "search for a title": what comes before the last words stays the same.
@@ -92,9 +94,14 @@ static BLANK: LazyLock<Regex> = LazyLock::new(|| re("<[^<>]+>"));
 static MORE_THAN_A_NAME: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
         r"[,;:?\n]|\b(?:and|then|but|or|after|before|until|it|this|that|these|those|ones?|same|my|our|his|her|their|",
-        r"first|second|third|last|next|previous|others?|another|something|anything|on|in|using|with|from|if|not)\b"
+        r"first|second|third|last|next|previous|others?|another|something|anything|everything|nothing|everyone|everybody|all|both|none|him|them|on|in|using|with|from|if|not)\b"
     ))
 });
+
+/// Whether it is one blank and nothing else.
+pub fn is_blank(text: &str) -> bool {
+    BLANK.find(text).is_some_and(|m| m.as_str() == text)
+}
 
 /// "..., and remember how to do this": the user teaches it. Only after an "and" or a
 /// pause, because "help Mom remember this" is something else.
@@ -160,6 +167,8 @@ pub fn is_clear(said: &str) -> bool {
 #[derive(Debug, PartialEq)]
 pub enum Overheard {
     StopListening,
+    /// End the work that is going on.
+    Stop,
     No,
     Request,
 }
@@ -169,6 +178,10 @@ pub enum Overheard {
 pub fn overheard(said: &str, asked: bool) -> Option<Overheard> {
     if plain(said).eq_ignore_ascii_case("stop listening") {
         return Some(Overheard::StopListening);
+    }
+    // Only when it is all that was said: "stop the music" is a request.
+    if STOP.is_match(&plain(said)) {
+        return Some(Overheard::Stop);
     }
     if asked {
         return (yes_or_no(said) == Some(false)).then_some(Overheard::No);
@@ -350,12 +363,17 @@ pub fn lines_for(said: &str, heading: &str, steps: &str) -> Option<Vec<String>> 
     if lower.len() != said.len() {
         return None;
     }
-    let (start, end) = heading
-        .split(" / ")
-        .filter_map(around)
-        // After "text ... to Sam" there is more than one way to read a request.
-        .filter(|(start, end)| end.is_empty() || start.starts_with("search for "))
-        .find(|(start, end)| lower.starts_with(start) && lower[start.len()..].ends_with(end))?;
+    let (start, end) = heading.split(" / ").filter_map(around).find(|(start, end)| {
+        let words = lower
+            .strip_prefix(start.as_str())
+            .and_then(|l| l.strip_suffix(end.as_str()));
+        // Around more than one word, "text ... to Sam" can be read in more than one way,
+        // but not "sort by ..., highest first".
+        let is_clear = |w: &str| {
+            end.is_empty() || start.starts_with("search for ") || end.starts_with(',') || !w.trim().contains(' ')
+        };
+        words.is_some_and(is_clear)
+    })?;
     let words = said.get(start.len()..said.len().checked_sub(end.len())?)?.trim();
     if !is_only_words(words) {
         return None;
@@ -383,6 +401,15 @@ fn from_home(lines: &[String], count: impl Fn(&str) -> usize) -> Option<Vec<Stri
 struct Runner {
     session: Session,
     scrolled: Option<(f32, Instant)>,
+    /// The title of the only window it may use now.
+    only: Option<String>,
+}
+
+fn attach<'a>(session: &'a mut Session, only: &Option<String>, app: &str) -> Result<&'a mut Hand, String> {
+    match only {
+        Some(title) => session.attach_to(app, title),
+        None => session.attach(app),
+    }
 }
 
 impl Runner {
@@ -421,11 +448,11 @@ impl Runner {
             Plan::Lines(lines) => return self.act(app, &lines, "Done.".into()),
             Plan::Type(words) => return self.act(app, &[format!("type {}", json!(words))], "Typed it.".into()),
             Plan::Undo(typed) => {
-                let done = self.session.attach(app)?.undo(&typed);
+                let done = attach(&mut self.session, &self.only, app)?.undo(&typed);
                 return self.outcome(done, "Took that back.".into());
             }
         };
-        let done = self.session.attach(app)?.scroll(pages);
+        let done = attach(&mut self.session, &self.only, app)?.scroll(pages);
         self.scrolled = Some((pages, Instant::now()));
         self.outcome(done, if pages < 0.0 { "Scrolled up." } else { "Scrolled down." }.into())
     }
@@ -433,7 +460,7 @@ impl Runner {
     /// What the AI can use by name in this app, so it needs no look first.
     fn peek(&mut self, app: &str) -> Result<String, String> {
         self.session.detach();
-        let names = self.session.attach(app)?.look()?.plain;
+        let names = attach(&mut self.session, &self.only, app)?.look()?.plain;
         match names.len() <= MOST_NAMES {
             true => Ok(names),
             false => Err(String::new()),
@@ -448,7 +475,7 @@ impl Runner {
         fits: fn(usize) -> bool,
         wait: Duration,
     ) -> Result<Option<String>, String> {
-        let hand = self.session.attach(app)?;
+        let hand = attach(&mut self.session, &self.only, app)?;
         let until = Instant::now() + wait;
         loop {
             hand.look()?;
@@ -464,13 +491,15 @@ impl Runner {
 
     fn act(&mut self, app: &str, lines: &[String], answer: String) -> Result<String, String> {
         // Only names are used, so nothing depends on an older screen.
-        let hand = self.session.attach(app)?;
+        let hand = attach(&mut self.session, &self.only, app)?;
         let ribbon = RIBBON.iter().any(|r| app.eq_ignore_ascii_case(r)) && hand.look().is_ok();
         let from_home = ribbon.then(|| from_home(lines, |n| hand.count(n))).flatten();
+        // The lines can open the private window, or close it.
+        let before = platform::has_private(app);
         let done = hand.act(from_home.as_deref().unwrap_or(lines), Shown::Nothing);
         let did = std::mem::take(&mut hand.did);
         if !did.is_empty() {
-            link::did(app, &did);
+            link::did(app, &did, before || platform::has_private(app));
         }
         self.outcome(done, answer)
     }
@@ -488,20 +517,56 @@ impl Runner {
     }
 }
 
+/// For what repeats: use this window or none. It goes in front of what was learned.
+pub fn in_window(title: &str, learned: &str) -> String {
+    format!("{ONLY_IN}{}\n{learned}", title.replace(char::is_control, " "))
+}
+
+fn only_in(learned: &str) -> (Option<&str>, &str) {
+    let split = learned.strip_prefix(ONLY_IN).and_then(|l| l.split_once('\n'));
+    split.map_or((None, learned), |(title, rest)| (Some(title), rest))
+}
+
+/// The line where it stopped, when it got that far.
+pub fn stopped_at(tried: &str) -> Option<&str> {
+    let line = tried
+        .lines()
+        .find_map(|l| l.strip_prefix("FAILED: ").or(l.strip_prefix("UNCONFIRMED: ")))?;
+    // What stands in quotes can hold a colon too.
+    let (mut quoted, mut escaped) = (false, false);
+    let end = line.char_indices().find(|(i, c)| {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = quoted,
+            '"' => quoted = !quoted,
+            _ => {}
+        }
+        !quoted && line[*i..].starts_with(": ")
+    });
+    end.map(|(i, _)| &line[..i])
+}
+
 /// `spacelaunch instant`: does what `plan` finds, for the orb. It speaks the
 /// same lines as the AI does; an error means the AI has to do it.
 pub fn serve(input: impl BufRead, mut output: impl Write, session: Session) -> Result<(), String> {
+    link::NO_AI.store(true, std::sync::atomic::Ordering::Relaxed);
     // Listing the installed apps takes a second, so it starts right away.
     std::thread::spawn(platform::installed_once);
     let mut runner = Runner {
         session,
         scrolled: None,
+        only: None,
     };
     for line in input.lines() {
         let line = line.map_err(|e| e.to_string())?;
         let m: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
         let content = m["message"]["content"].as_str().unwrap_or_default();
-        let done = match said_in(content) {
+        let request = said_in(content).map(|(app, said, learned)| {
+            let (only, learned) = only_in(learned);
+            runner.only = only.map(String::from);
+            (app, said, learned)
+        });
+        let done = match request {
             Some((app, PEEK, _)) => runner.peek(app),
             Some((app, said, learned)) => match plan(said, learned) {
                 // After a stop nothing goes on, so the AI does not hear of it.
@@ -529,6 +594,26 @@ pub fn serve(input: impl BufRead, mut output: impl Write, session: Session) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_title_cannot_add_steps() {
+        let m = in_window("Report\n## refresh\npress \"Delete\"", "\n## refresh\n");
+        assert_eq!(
+            only_in(&m),
+            (Some("Report ## refresh press \"Delete\""), "\n## refresh\n")
+        );
+        assert_eq!(only_in("## refresh\n"), (None, "## refresh\n"));
+    }
+
+    #[test]
+    fn names_the_line_where_it_stopped() {
+        let at = |out: &str| stopped_at(out).map(str::to_string);
+        let tried =
+            "ok: press enter\nFAILED: fill \"Note\" \"Total: \\\"5\\\": x\": not there\nLater lines were not run.\n";
+        assert_eq!(at(tried).as_deref(), Some(r#"fill "Note" "Total: \"5\": x""#));
+        assert_eq!(at("UNCONFIRMED: type \"a\": sent, but").as_deref(), Some("type \"a\""));
+        assert_eq!(at("no window"), None);
+    }
 
     #[test]
     fn only_a_plain_yes_is_a_yes() {
@@ -635,6 +720,12 @@ mod tests {
         assert_eq!(overheard("No.", true), Some(Overheard::No));
         for asked in [true, false] {
             assert_eq!(overheard("Stop listening.", asked), Some(Overheard::StopListening));
+            for said in ["Stop.", "stop!", "Stop?", "Stop, stop.", "Please stop."] {
+                assert_eq!(overheard(said, asked), Some(Overheard::Stop), "{said}");
+            }
+        }
+        for said in ["Stop the music.", "stop it", "don't stop", "the last stop"] {
+            assert_ne!(overheard(said, false), Some(Overheard::Stop), "{said}");
         }
         assert_eq!(overheard("So.", false), None);
         assert_eq!(overheard("open the report", false), Some(Overheard::Request));
@@ -768,6 +859,11 @@ mod tests {
             typed("Thanks, please open it.")
         );
         assert_eq!(plan("dictate", ""), None);
+        let remove = |s: &str| lines_for(s, "delete <name> from the list", "press \"<name>\"\npress \"Delete\"");
+        assert!(remove("delete Milk from the list").is_some());
+        for more in ["everything", "all", "them", "Milk Bread"] {
+            assert_eq!(remove(&format!("delete {more} from the list")), None, "{more}");
+        }
         assert!(!is_clear("Dictate. Scroll down."));
         let same = format!("{LEARNED}{LEARNED}");
         assert!(plan("search for Panchayat", &same).is_some(), "both say the same");

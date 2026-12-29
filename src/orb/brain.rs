@@ -3,6 +3,8 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -22,7 +24,13 @@ pub struct Brain {
     pub busy: bool,
     /// It takes in what is said while it works, and says when.
     pub steers: bool,
+    /// It also gets the parts of a request that is still being spoken.
+    pub hears_parts: bool,
     asked: u32,
+    /// Its service does not answer at the moment.
+    away: Arc<AtomicBool>,
+    /// It did not a moment ago, so the first try that fails counts.
+    presumed: Arc<AtomicBool>,
     child: Child,
     /// It and the program it starts, which does the clicking.
     family: Option<Family>,
@@ -36,6 +44,8 @@ pub type Answer = (u64, Said);
 pub enum Said {
     /// The answer, while it still saves what it learned.
     Early(String),
+    /// Its service did not answer; it tries again: which try, of how many.
+    Away(u64, u64),
     /// The answer or why there is none, and how many messages it had taken in.
     Last(Result<String, String>, u32),
 }
@@ -51,6 +61,7 @@ impl Brain {
         wake: impl Fn() + Send + 'static,
     ) -> Result<Brain, String> {
         super::without_window(&mut program);
+        program.env(super::BY_ORB, "1");
         program
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -67,6 +78,10 @@ impl Brain {
         let (Some(input), Some(out), Some(err)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
             return Err("no pipes".into());
         };
+        let away = Arc::new(AtomicBool::new(false));
+        let reads_away = away.clone();
+        let presumed = Arc::new(AtomicBool::new(false));
+        let is_presumed = presumed.clone();
         let errors = std::thread::spawn(move || {
             let mut kept = Vec::new();
             let mut err = err;
@@ -76,9 +91,20 @@ impl Brain {
             String::from_utf8_lossy(&kept).into_owned()
         });
         std::thread::spawn(move || {
-            let (mut taken, mut before) = (0, String::new());
+            let (mut taken, mut before) = (0, Default::default());
+            let is_away = reads_away;
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 taken += u32::from(is_taken(&line));
+                crate::limits::keep(&line);
+                if let Some((n, of)) = tries_again(&line) {
+                    // The first time is often only a moment.
+                    is_away.store(n > 1 || is_presumed.load(Relaxed), Relaxed);
+                    let _ = answers.send((id, Said::Away(n, of)));
+                    wake();
+                } else if line.starts_with(r#"{"type":"assistant""#) {
+                    is_away.store(false, Relaxed);
+                    is_presumed.store(false, Relaxed);
+                }
                 if let Some(answer) = result(&line) {
                     let _ = answers.send((id, Said::Last(answer, taken)));
                     wake();
@@ -101,7 +127,10 @@ impl Brain {
             id,
             busy: false,
             steers: false,
+            hears_parts: false,
             asked: 0,
+            away,
+            presumed,
             child,
             family,
             input,
@@ -124,6 +153,16 @@ impl Brain {
         (self.busy, self.used) = (self.steers && taken < self.asked, Instant::now());
     }
 
+    /// Its service did not answer a moment ago. Only its silence says nothing:
+    /// it can be thinking.
+    pub fn presume_away(&self) {
+        self.presumed.store(true, Relaxed);
+    }
+
+    pub fn is_away(&self) -> bool {
+        self.busy && self.away.load(Relaxed)
+    }
+
     pub fn is_stale(&self) -> bool {
         !self.busy && self.used.elapsed() > FORGET
     }
@@ -144,20 +183,39 @@ fn is_taken(line: &str) -> bool {
         && serde_json::from_str::<Value>(line).is_ok_and(|m| m["type"] == "user" && m["isReplay"] == true)
 }
 
-/// What the AI said right before it saves what it learned: nothing else is left
-/// to do then. `before` keeps its words from one line to the next.
-fn early(line: &str, before: &mut String) -> Option<String> {
-    if !line.starts_with(r#"{"type":"assistant""#) {
+/// Claude Code tries for minutes without a word to the user.
+fn tries_again(line: &str) -> Option<(u64, u64)> {
+    if !line.starts_with(r#"{"type":"system","subtype":"api_retry""#) {
+        return None;
+    }
+    let m: Value = serde_json::from_str(line).ok()?;
+    Some((m["attempt"].as_u64()?, m["max_retries"].as_u64()?))
+}
+
+/// What the AI said right before it saved what it learned: nothing else is left
+/// to do then. Only once that worked, as it may say that it is saved. `before`
+/// keeps its words from one line to the next, with the calls that save.
+fn early(line: &str, before: &mut (String, Vec<String>)) -> Option<String> {
+    if !line.starts_with(r#"{"type":"assistant""#) && !line.starts_with(r#"{"type":"user""#) {
         return None;
     }
     let m: Value = serde_json::from_str(line).ok()?;
     let mut answer = None;
     for part in m["message"]["content"].as_array()? {
-        match (part["type"].as_str()?, part["name"].as_str()) {
-            ("text", _) => *before = part["text"].as_str()?.trim().into(),
-            ("tool_use", Some(tool)) => {
-                let said = std::mem::take(before);
-                answer = (tool.ends_with("learn") && !said.is_empty()).then_some(said);
+        match part["type"].as_str()? {
+            "text" if m["type"] == "assistant" => *before = (part["text"].as_str()?.trim().into(), vec![]),
+            "tool_use" => match part["name"].as_str()?.ends_with("learn") {
+                true => before.1.push(part["id"].as_str()?.into()),
+                false => *before = Default::default(),
+            },
+            "tool_result" if before.1.iter().any(|id| part["tool_use_id"] == id.as_str()) => {
+                before.1.retain(|id| part["tool_use_id"] != id.as_str());
+                if part["is_error"] == true {
+                    before.0.clear();
+                }
+                if before.1.is_empty() && !before.0.is_empty() {
+                    answer = Some(std::mem::take(&mut before.0));
+                }
             }
             _ => {}
         }
@@ -208,24 +266,73 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_answer_comes_before_what_was_learned_is_saved() {
+    fn the_answer_comes_once_what_was_learned_is_saved() {
         let say = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"It is 408. "}]}}"#;
-        let tool =
-            |t: &str| format!(r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"{t}"}}]}}}}"#);
-        let mut before = String::new();
-        assert_eq!(early(say, &mut before), None);
-        assert_eq!(
-            early(&tool("mcp__spacelaunch__learn"), &mut before).as_deref(),
-            Some("It is 408.")
+        let tool = |t: &str| {
+            format!(r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"t1","name":"{t}"}}]}}}}"#)
+        };
+        let done = |id: &str, error: bool| {
+            format!(
+                r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"{id}","is_error":{error},"content":"x"}}]}}}}"#
+            )
+        };
+        let run = |lines: &[&str]| {
+            let mut before = Default::default();
+            lines.iter().filter_map(|l| early(l, &mut before)).collect::<Vec<_>>()
+        };
+        let (learn, act) = (&*tool("mcp__spacelaunch__learn"), &*tool("mcp__spacelaunch__act"));
+        let (saved, refused, other) = (&*done("t1", false), &*done("t1", true), &*done("t0", false));
+        assert!(run(&[say, learn]).is_empty(), "not saved yet");
+        assert!(run(&[say, learn, other]).is_empty(), "another result");
+        assert_eq!(run(&[say, learn, saved]), ["It is 408."]);
+        assert!(
+            run(&[say, learn, refused, learn, saved]).is_empty(),
+            "it may have said that it is saved"
         );
-        assert_eq!(early(&tool("mcp__spacelaunch__learn"), &mut before), None, "said once");
-        early(say, &mut before);
-        assert_eq!(
-            early(&tool("mcp__spacelaunch__act"), &mut before),
-            None,
-            "it goes on working"
+        let (two, saved_two) = (&*learn.replace("t1", "t2"), &*done("t2", false));
+        assert!(
+            run(&[say, learn, two, refused, saved_two]).is_empty(),
+            "not all is saved"
         );
-        assert_eq!(early(&tool("mcp__spacelaunch__learn"), &mut before), None);
+        assert_eq!(run(&[say, learn, two, saved, saved_two]).len(), 1);
+        assert!(run(&[say, act, saved, learn, saved]).is_empty(), "it went on working");
+    }
+
+    #[test]
+    fn knows_when_the_service_does_not_answer() {
+        let line = r#"{"type":"system","subtype":"api_retry","attempt":7,"max_retries":10,"retry_delay_ms":32966,"error_status":null,"error":"unknown"}"#;
+        assert_eq!(tries_again(line), Some((7, 10)));
+        assert_eq!(tries_again(r#"{"type":"system","subtype":"init"}"#), None);
+    }
+
+    #[test]
+    fn a_silent_ai_is_not_away_and_the_first_failed_try_counts_after_an_outage() {
+        let retry = r#"{"type":"system","subtype":"api_retry","attempt":1,"max_retries":10}"#;
+        for was_away in [false, true] {
+            let program = if cfg!(windows) {
+                let mut c = Command::new("powershell");
+                c.args(["-NoProfile", "-Command"]);
+                c.arg(format!(
+                    "$null = [Console]::In.ReadLine(); '{retry}'; $null = [Console]::In.ReadLine()"
+                ));
+                c
+            } else {
+                let mut c = Command::new("sh");
+                c.args(["-c", &format!("read x; echo '{retry}'; read x")]);
+                c
+            };
+            let (to, said) = std::sync::mpsc::channel();
+            let mut brain = Brain::start("test", 1, program, to, || ()).unwrap();
+            if was_away {
+                brain.presume_away();
+            }
+            brain.busy = true;
+            assert!(!brain.is_away(), "it can be thinking");
+            brain.ask("scroll").unwrap();
+            let first = said.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+            assert!(matches!(first.1, Said::Away(1, 10)));
+            assert_eq!(brain.is_away(), was_away);
+        }
     }
 
     #[test]

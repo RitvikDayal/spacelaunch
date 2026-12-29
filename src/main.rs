@@ -5,11 +5,13 @@ use spacelaunch::agent::{self, Model};
 use spacelaunch::config::{self, Agent};
 use spacelaunch::hand::Consent;
 use spacelaunch::mcp::Session;
-use spacelaunch::{acp, instant, mcp, orb, platform, risk, settings as window};
+use spacelaunch::{acp, crew, instant, mcp, orb, platform, risk, settings as window};
 
 const USAGE: &str = "usage:
   spacelaunch \"use gemini to prepare notes on X\"        start the AI you name with your request
   spacelaunch orb                                        the orb: hold it and say what you want
+  spacelaunch sessions [ORDER]                           AI sessions on this computer; an order is
+                                                         such as \"start claude in web to fix the tests\"
   spacelaunch settings                                   AIs and their keys, voice, permissions
   spacelaunch [--text]                                   tools for an AI app (MCP over stdio);
                                                          in a terminal or by double click: the orb
@@ -35,10 +37,37 @@ fn or_fail<T>(r: Result<T, String>) -> T {
     })
 }
 
+/// The process that started this one.
+fn parent() -> Option<u32> {
+    #[cfg(unix)]
+    return Some(std::os::unix::process::parent_id());
+    #[cfg(not(unix))]
+    None
+}
+
 fn main() {
+    #[cfg(target_os = "macos")]
+    {
+        config::find_more_programs();
+        // For the first run, which waits until the user turns these on.
+        if std::env::args().skip(1).eq(["access"]) {
+            return println!("{}", platform::access::report());
+        }
+    }
     // Opens even when the settings are wrong, because it says what is.
-    if std::env::args().skip(1).eq(["settings"]) {
-        return or_fail(window::run());
+    if std::env::args().nth(1).is_some_and(|a| a == "settings") {
+        return or_fail(window::run(std::env::args().nth(2).as_deref()));
+    }
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|a| a == "in-window") {
+        return or_fail(config::in_window(std::env::args_os().skip(2)));
+    }
+    // SpaceLaunch.app was opened: macOS itself starts it, and an AI app never does that.
+    let is_app = cfg!(target_os = "macos") && std::env::args().len() == 1 && parent() == Some(1);
+    // An orb that does not start would leave nobody to say why.
+    let is_orb = std::env::args().skip(1).eq(["orb"]);
+    if (is_app || is_orb) && config::load().is_err() {
+        return or_fail(window::run(None));
     }
     let settings = or_fail(config::load());
     risk::always_ask(&settings.always_ask);
@@ -57,9 +86,14 @@ fn main() {
     };
     let mut session = Session::new(settings.never_apps.clone(), consent, settings.memory());
     session.front = settings.front;
+    session.sessions = !settings.projects.is_empty();
+    session.by_orb = std::env::var_os(orb::BY_ORB).is_some();
+    // Not for what is started from here.
+    // SAFETY: there is no other thread yet.
+    unsafe { std::env::remove_var(orb::BY_ORB) };
     let answer = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         // A double click, or a person in a terminal: an AI app talks through a pipe.
-        [] if !no_ask && !dry_run && std::io::stdin().is_terminal() => return or_fail(orb::run(&settings)),
+        [] if is_app || !no_ask && !dry_run && std::io::stdin().is_terminal() => return or_fail(orb::run(&settings)),
         [] | ["--text"] => {
             or_fail(platform::init());
             let (input, output) = (std::io::stdin().lock(), std::io::stdout().lock());
@@ -73,18 +107,32 @@ fn main() {
             let (input, output) = (std::io::stdin().lock(), std::io::stdout().lock());
             return or_fail(instant::serve(input, output, session.direct()));
         }
+        ["sessions"] if settings.projects.is_empty() => or_fail(Err(crew::OFF.into())),
+        ["sessions"] => return println!("{}", crew::table(&crew::all())),
+        ["sessions", order] => match crew::heard(order, &settings) {
+            Some(crew::Order::After(..) | crew::Order::In(..) | crew::Order::Every(..) | crew::Order::Forget | crew::Order::ForgetEvery) => Err("only the orb can wait. Tell it there".into()),
+            Some(order) => match crew::look_up(&order, &settings, false) {
+                Ok(Some(deed)) => deed.act(&settings, consent, &|| true),
+                Ok(None) => Err("No session is called that.".into()),
+                Err(e) => Err(e),
+            },
+            None => Err("not an order I know. Try \"what's running\", \"start claude in PROJECT to TASK\", \"tell the NAME session to TASK\", or open, stop or read the NAME session. The folders are on the page Sessions of the settings".into()),
+        },
+        // Keeps one session of an AI that has no list of its own.
+        ["work", id] => return or_fail(crew::work(id)),
         ["talk", name] => {
             let (_, chosen) = or_fail(settings.agent(name));
-            let (input, output) = (std::io::stdin().lock(), std::io::stdout().lock());
+            let output = std::io::stdout().lock();
             let (model, images) = match chosen {
                 Agent::App { acp, .. } => {
+                    let input = std::io::stdin().lock();
                     return or_fail(acp::talk(input, output, name, &acp, &settings.instructions));
                 }
                 Agent::Model { model, images } => (model, images),
             };
             or_fail(platform::init());
             return or_fail(agent::talk(
-                input,
+                std::io::BufReader::new(std::io::stdin()),
                 output,
                 images,
                 &model,

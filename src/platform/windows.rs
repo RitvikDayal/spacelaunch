@@ -2,13 +2,15 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use freefall_client_core::privacy::{TargetBinding, is_password_manager};
-use freefall_windows::keys::EXTRA_INFO;
-use freefall_windows::win::{self, monitor::Monitor, probe};
-use freefall_windows::winlist;
+use spacelaunch_client_core::privacy::{TargetBinding, WindowInfo, is_password_manager};
+use spacelaunch_windows::keys::EXTRA_INFO;
+use spacelaunch_windows::uia::control;
+use spacelaunch_windows::win::{self, monitor::Monitor, probe};
+use spacelaunch_windows::winlist;
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -19,28 +21,31 @@ use windows::Win32::UI::Controls::{
     POINTER_TYPE_INFO,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, INPUT, INPUT_0, INPUT_MOUSE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_CONTROL,
-    VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, GetLastInputInfo, INPUT, INPUT_0, INPUT_MOUSE, LASTINPUTINFO, MOUSE_EVENT_FLAGS,
+    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK,
+    MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Input::Pointer::{
     InjectSyntheticPointerInput, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_UP,
     POINTER_FLAG_UPDATE, POINTER_FLAGS, POINTER_INFO, POINTER_PEN_INFO,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, FindWindowW, GWL_EXSTYLE, GetClassNameW, GetCursorPos, GetForegroundWindow,
-    GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST,
-    IDOK, IsIconic, MB_DEFBUTTON2, MB_ICONQUESTION, MB_OKCANCEL, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW,
-    PEN_MASK_PRESSURE, PT_PEN, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursorPos, SetForegroundWindow,
-    SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_EX_TOPMOST, WindowFromPoint,
+    ASFW_ANY, AllowSetForegroundWindow, FindWindowW, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetCursorPos,
+    GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId,
+    HWND_NOTOPMOST, HWND_TOPMOST, IDOK, IsIconic, IsWindow, MB_DEFBUTTON2, MB_ICONQUESTION, MB_OKCANCEL,
+    MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW, PEN_MASK_PRESSURE, PT_PEN, PostMessageW, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_EX_TOPMOST, WindowFromPoint,
 };
 use windows::core::{HSTRING, w};
 
 use super::settings_pages::{PAGES, START};
-use super::{ASK_SECONDS, Opened};
+pub use win::ax::Bar;
+
+use super::{ASK_SECONDS, Chosen, Opened};
 use crate::draw::Stroke;
-use crate::hand::BROWSERS;
+use crate::hand::is_browser;
+use crate::until::{Kind, Sign, Window};
 
 pub const NAME: &str = "windows";
 pub const STOP_HINT: &str = "Press Esc twice at any time to stop it.";
@@ -83,10 +88,49 @@ fn short_name(path: &str) -> String {
 
 /// The app a window belongs to, by the name `apps` gives it.
 pub fn app_of(window: isize) -> Option<String> {
-    let windows = probe::windows();
+    let windows = probe::all_windows();
     let (_, w) = windows.iter().find(|(h, _)| *h == window)?;
     let path = probe::image_path(w.owner.pid)?;
     (!is_password_manager(&path, "")).then(|| short_name(&path))
+}
+
+/// Whether to keep what the user asks there. Not in a password manager or a private window.
+pub fn may_note(window: isize) -> bool {
+    app_of(window).is_some_and(|app| !is_browser(&app) || !is_private(window, &probe::title(window)))
+}
+
+/// Their text is not among their controls.
+const TERMINALS: [&str; 3] = ["CASCADIA_HOSTING_WINDOW_CLASS", "ConsoleWindowClass", "mintty"];
+
+/// What this window shows of being at work. None: it is closed.
+pub fn signs(window: isize) -> Result<Option<Window>, String> {
+    let windows = probe::all_windows();
+    let Some((_, w)) = windows.iter().find(|(h, _)| *h == window) else {
+        return Ok(None);
+    };
+    let Some(app) = app_of(window) else {
+        return Ok(None);
+    };
+    if app.eq_ignore_ascii_case("ApplicationFrameHost") {
+        return Err("it is minimized".into());
+    }
+    if TERMINALS.contains(&&*probe::class_name(probe::hwnd(window))) {
+        return Err("I cannot read what a terminal shows".into());
+    }
+    let found = win::ax::signs(probe::hwnd(window))?;
+    let signs = found.into_iter().map(|(kind, name, value, most)| Sign {
+        kind: match kind {
+            control::BUTTON => Kind::Button,
+            control::PROGRESS_BAR => Kind::Bar((most > 0.0).then_some(value / most)),
+            _ => Kind::Text,
+        },
+        name,
+    });
+    Ok(Some(Window {
+        owner: w.owner,
+        title: probe::title(window),
+        signs: signs.collect(),
+    }))
 }
 
 fn has_title(h: isize) -> bool {
@@ -110,6 +154,16 @@ pub fn is_front(app: &str) -> bool {
     app_of(front.0 as isize).is_some_and(|a| a.eq_ignore_ascii_case(app))
 }
 
+/// See `Bar`; of the app's topmost window.
+pub fn bar(app: &str) -> Option<Bar> {
+    let owner = target(app).ok()?;
+    let windows = probe::windows();
+    let (h, _) = windows
+        .iter()
+        .find(|(h, w)| w.on_screen && w.owner == owner && has_title(*h))?;
+    Bar::of(probe::hwnd(*h))
+}
+
 /// The title of the app's topmost window. For the user's eyes only: it can hold private text.
 pub fn title(app: &str) -> Option<String> {
     let owner = target(app).ok()?;
@@ -118,10 +172,190 @@ pub fn title(app: &str) -> Option<String> {
     Some(probe::title(*h)).filter(|t| !t.trim().is_empty())
 }
 
-/// Executable names only: window titles can hold private text.
+/// The app's windows and their titles, the topmost first, also those set aside. No private ones.
+pub fn windows_of(app: &str) -> Vec<(isize, String)> {
+    let mut all = all_windows_of(app);
+    all.retain(|(h, t)| !is_browser(app) || !is_private(*h, t));
+    all
+}
+
+/// Whether this is a browser with a private window open. One program can have both
+/// kinds, and a step does not tell which it was done in.
+pub fn has_private(app: &str) -> bool {
+    // Asking takes a while, and a window never changes its kind. A new one can still
+    // be without the name that tells, so it has to say so twice, some seconds apart.
+    static PLAIN: Mutex<Vec<(isize, Instant, bool)>> = Mutex::new(vec![]);
+    if !is_browser(app) {
+        return false;
+    }
+    let Ok(mut plain) = PLAIN.lock() else { return true };
+    let all = all_windows_of(app);
+    // Closed, or not found: nothing is known then.
+    if all.is_empty() {
+        return true;
+    }
+    // One list for all browsers, so only what is closed goes.
+    // SAFETY: a plain question about a window handle.
+    plain.retain(|(h, ..)| unsafe { IsWindow(Some(HWND(*h as *mut _))) }.as_bool());
+    for (h, title) in all {
+        let known = plain.iter_mut().find(|(p, ..)| *p == h);
+        if known.as_ref().is_some_and(|(_, _, sure)| *sure) && !says_private(&title) {
+            continue;
+        }
+        if is_private(h, &title) {
+            return true;
+        }
+        match known {
+            Some((_, since, sure)) => *sure = since.elapsed() > Duration::from_secs(5),
+            None => plain.push((h, Instant::now(), false)),
+        }
+    }
+    false
+}
+
+fn all_windows_of(app: &str) -> Vec<(isize, String)> {
+    let app = app.to_lowercase();
+    let app = app.trim_end_matches(".exe");
+    let all = probe::all_windows().into_iter();
+    let own = all.filter(|(h, w)| {
+        // SAFETY: a plain question about a window handle.
+        let is_open = w.on_screen || unsafe { IsIconic(HWND(*h as *mut _)) }.as_bool();
+        is_open && has_title(*h) && app_of(*h).is_some_and(|a| a.eq_ignore_ascii_case(app))
+    });
+    own.map(|(h, _)| (h, probe::title(h))).collect()
+}
+
+/// How browsers mark a private window in its title or its name.
+/// shortcut: in English only; add other languages when someone needs them.
+const PRIVATE: [&str; 4] = ["InPrivate", "(Incognito)", "Private Browsing", "(Private)"];
+
+/// All its windows are private. A page about it can have the name elsewhere in its title.
+const TOR: &str = "Tor Browser";
+
+fn says_private(name: &str) -> bool {
+    PRIVATE.iter().any(|p| name.contains(p)) || name.ends_with(TOR)
+}
+
+fn is_private(window: isize, title: &str) -> bool {
+    // Chrome says it only to those who ask what is in the window. No answer counts as private.
+    says_private(title)
+        || win::ax::names(probe::hwnd(window)).is_none_or(|n| n.is_empty() || n.iter().any(|n| says_private(n)))
+}
+
+/// Windows Explorer's folders and the desktop.
+const FILES: [&str; 4] = ["CabinetWClass", "ExploreWClass", "Progman", "WorkerW"];
+
+/// The app at this place on the screen, and which of its controls is there.
+/// Never one of a password manager, a private browser window or of our own.
+pub fn under(at: [f32; 2]) -> Option<(String, String)> {
+    let point = POINT {
+        x: at[0] as i32,
+        y: at[1] as i32,
+    };
+    // SAFETY: plain questions about a place and a window handle.
+    let window = unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) };
+    let (pid, _) = probe::owner_of(window);
+    let path = probe::image_path(pid).filter(|_| pid != std::process::id())?;
+    // The taskbar and its previews name the windows of all apps.
+    let is_shell = short_name(&path).eq_ignore_ascii_case("explorer") && !FILES.contains(&&*probe::class_name(window));
+    let title = probe::title(window.0 as isize);
+    if is_shell || is_password_manager(&path, &title) || is_private(window.0 as isize, &title) {
+        return None;
+    }
+    Some((short_name(&path), win::ax::under(point, pid)?))
+}
+
+/// Use one window of the app until this is called again: the one with `part`
+/// in its title, else for a browser the one in front, as its windows are often
+/// about different things.
+pub fn choose(app: &str, part: Option<&str>) -> Chosen {
+    if part.is_none() && !is_browser(app) {
+        probe::use_only(None);
+        return Chosen::default();
+    }
+    let mut own: Vec<(isize, String, bool)> = Vec::new();
+    let mut aside = Vec::new();
+    for (h, w) in probe::all_windows() {
+        let title = probe::title(h);
+        let path = probe::image_path(w.owner.pid).unwrap_or_default();
+        let is_one = !title.trim().is_empty() && !probe::is_owned(probe::hwnd(h));
+        if !is_one || !winlist::exe_matches(&path, app) || is_password_manager(&path, &title) {
+            continue;
+        }
+        aside.push(h);
+        // SAFETY: a plain question about a window handle.
+        let is_minimized = !w.on_screen && unsafe { IsIconic(probe::hwnd(h)) }.as_bool();
+        // The others are on another desktop.
+        if w.on_screen || is_minimized {
+            own.push((h, title, w.on_screen));
+        }
+    }
+    let named = part.and_then(|part| {
+        let part = part.to_lowercase();
+        own.iter()
+            .position(|(_, title, _)| title.trim().to_lowercase() == part)
+            .or_else(|| {
+                own.iter()
+                    .position(|(_, title, _)| title.to_lowercase().contains(&part))
+            })
+    });
+    // Not the foreground window: a request can have waited, and the user gone elsewhere.
+    let first = |is: &dyn Fn(isize) -> bool| own.iter().position(|(h, _, on_screen)| *on_screen && is(*h));
+    let one = named.or_else(|| first(&|h| !floats(h))).or_else(|| first(&|_| true));
+    // They can all be minimized.
+    let one = one.or_else(|| (!own.is_empty()).then_some(0));
+    let Some((window, title, _)) = one.map(|i| own.remove(i)) else {
+        probe::use_only(None);
+        return Chosen::default();
+    };
+    aside.retain(|h| *h != window);
+    probe::use_only(Some((window, aside)));
+    own.retain(|(h, title, _)| !is_private(*h, title));
+    Chosen {
+        window: Some(window),
+        process: Some(probe::pid_of(probe::hwnd(window))),
+        title: Some(title),
+        others: own.into_iter().map(|(_, title, _)| title).collect(),
+        is_missing: part.is_some() && named.is_none(),
+    }
+}
+
+/// Whether another window of the app is in front of the one chosen by now.
+pub fn is_elsewhere(app: &str, chosen: isize) -> bool {
+    // Not the foreground window: that can be the orb.
+    let of_app = |w: &WindowInfo| probe::image_path(w.owner.pid).is_some_and(|p| winlist::exe_matches(&p, app));
+    let windows = probe::all_windows();
+    let is_one = |h: isize| h == chosen || has_title(h) && !floats(h) && !probe::is_owned(probe::hwnd(h));
+    let mut shown = windows.iter().filter(|(h, w)| w.on_screen && is_one(*h));
+    shown.find(|(_, w)| of_app(w)).is_some_and(|(h, _)| *h != chosen)
+}
+
+/// Not a dialog, and nothing that stays on top.
+fn is_main(h: isize) -> bool {
+    !floats(h) && !probe::is_owned(probe::hwnd(h))
+}
+
+/// The topmost ordinary window.
+fn front() -> Option<isize> {
+    let mut all = probe::all_windows().into_iter();
+    all.find(|(h, w)| w.on_screen && has_title(*h) && is_main(*h))
+        .map(|(h, _)| h)
+}
+
+/// A small video that stays on top is not what the user means.
+fn floats(h: isize) -> bool {
+    // SAFETY: a plain question about a window handle.
+    unsafe { GetWindowLongPtrW(probe::hwnd(h), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
+}
+
+/// Executable names only: window titles can hold private text. Without a
+/// title it is a helper that draws nothing for the user.
 pub fn apps() -> Result<Vec<String>, String> {
     let mut out: Vec<String> = Vec::new();
-    for (_, w) in probe::windows().iter().filter(|(_, w)| w.on_screen) {
+    for (_, w) in probe::all_windows()
+        .iter()
+        .filter(|(h, w)| w.on_screen && has_title(*h))
+    {
         let Some(path) = probe::image_path(w.owner.pid) else {
             continue;
         };
@@ -133,7 +367,7 @@ pub fn apps() -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-fn target(app: &str) -> Result<freefall_client_core::privacy::TargetBinding, String> {
+fn target(app: &str) -> Result<spacelaunch_client_core::privacy::TargetBinding, String> {
     winlist::find_target(&probe::windows(), app, &probe::image_path)
 }
 
@@ -208,6 +442,20 @@ pub fn raise(title: &str) -> bool {
         let _ = SetForegroundWindow(h);
     }
     true
+}
+
+/// How long nobody has used the mouse or the keyboard.
+pub fn idle() -> Option<Duration> {
+    let mut last = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: `last` outlives the call and says its size.
+    unsafe { GetLastInputInfo(&mut last) }.as_bool().then(|| {
+        // SAFETY: a plain call. Both count in 32 bits and start over together.
+        let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
+        Duration::from_millis(now.wrapping_sub(last.dwTime).into())
+    })
 }
 
 /// Let the AI's program bring an app to the front: only the program the user
@@ -317,6 +565,14 @@ impl Tip for SyntheticPen {
     }
 }
 
+/// A button of the mouse is down: what it holds would be dragged along.
+fn is_held() -> bool {
+    // SAFETY: only reads key state.
+    [VK_LBUTTON, VK_RBUTTON]
+        .iter()
+        .any(|k| unsafe { GetAsyncKeyState(k.0.into()) } < 0)
+}
+
 /// The user's own mouse, for apps that take nothing else. It is theirs again
 /// the moment they touch it.
 struct RealMouse {
@@ -387,7 +643,7 @@ impl Tip for RealMouse {
             },
         )?;
         self.at = Some(at);
-        self.down = touch != Touch::Up;
+        self.down = touch == Touch::Down || self.down && touch == Touch::Move;
         // It has to be there before the next look at where it is.
         std::thread::sleep(PEN_PAUSE);
         Ok(())
@@ -449,6 +705,8 @@ impl Drop for Above {
     }
 }
 
+const COVERED: &str = "another window is in front of the place to draw on";
+
 /// A pen draws on whatever is at its place, so the app is put on top first,
 /// and every point has to be on it.
 fn draw(
@@ -462,16 +720,13 @@ fn draw(
     let _above = Above::new(HWND(*h as *mut _));
     std::thread::sleep(Duration::from_millis(100));
     let on_app = |&(x, y): &(i64, i64)| {
-        let mut pid = 0;
-        // SAFETY: `pid` outlives the call.
-        unsafe {
-            let at = WindowFromPoint(POINT {
-                x: x as i32,
-                y: y as i32,
-            });
-            GetWindowThreadProcessId(at, Some(&mut pid));
-        }
-        pid == target.pid
+        let is_app = |h| {
+            let mut pid = 0;
+            // SAFETY: a plain question; `pid` outlives the call.
+            unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+            pid == target.pid && !probe::is_aside(h)
+        };
+        probe::wait_under(x as i32, y as i32, is_app).is_some()
     };
     let home = pointer().ok();
     let mut pen: Box<dyn Tip> = match real {
@@ -481,7 +736,7 @@ fn draw(
     for (i, stroke) in strokes.iter().enumerate() {
         go_on()?;
         if !stroke.iter().all(on_app) {
-            return Err("another window is in front of the place to draw on".into());
+            return Err(COVERED.into());
         }
         pen.go(stroke[0], Touch::Down)?;
         if i == 0 {
@@ -496,9 +751,13 @@ fn draw(
                 let part = i as f64 / steps;
                 std::thread::sleep(PEN_PAUSE);
                 let at = (x + (dx * part).round() as i64, y + (dy * part).round() as i64);
+                // Another window can lie between two points; what has the pen lifts it when dropped.
+                if !on_app(&at) {
+                    return Err(COVERED.into());
+                }
                 pen.go(at, Touch::Move)?;
+                go_on()?;
             }
-            go_on()?;
         }
         pen.go(stroke[stroke.len() - 1], Touch::Up)?;
         std::thread::sleep(PEN_PAUSE);
@@ -511,9 +770,17 @@ fn draw(
         while !pointer().is_ok_and(|now| is_near(now, *end)) && Instant::now() < until {
             std::thread::sleep(PEN_PAUSE);
         }
-        if pointer().is_ok_and(|now| is_near(now, *end)) {
-            // SAFETY: a plain call.
-            let _ = unsafe { SetCursorPos(home.0 as i32, home.1 as i32) };
+        // Chromium takes each message it is sent for one of the pen's, and ignores the
+        // clicks and scrolls among them, until a mouse really moves over it.
+        if pointer().is_ok_and(|now| is_near(now, *end) || is_near(now, home)) && !is_held() {
+            let mut mouse = RealMouse::take()?;
+            for at in [(end.0 - 1, end.1), home] {
+                // What is drawn stays drawn, also when the user has the mouse or the PC is locked.
+                if mouse.go(at, Touch::Move).is_err() {
+                    break;
+                }
+                std::thread::sleep(PEN_PAUSE * 8);
+            }
         }
     }
     Ok(())
@@ -562,11 +829,44 @@ pub fn installed() -> Result<Vec<(String, String)>, String> {
     Ok(text.lines().filter_map(app).chain(PAGES.iter().map(page)).collect())
 }
 
+/// What makes this browser open a page in a private window.
+fn private_option(browser: &str) -> &'static str {
+    match browser.to_lowercase().trim_end_matches(".exe") {
+        "msedge" => "--inprivate",
+        "opera" => "--private",
+        "firefox" | "zen" | "librewolf" | "waterfox" | "floorp" => "-private-window",
+        _ => "--incognito",
+    }
+}
+
 /// Open an address or a folder, a page in this browser when it is one.
-pub fn visit(address: &str, app: Option<&str>) -> Result<(), String> {
-    let browser = app.filter(|a| address.starts_with("https:") && BROWSERS.contains(&a.to_lowercase().as_str()));
-    let path = browser.and_then(|a| probe::image_path(target(a).ok()?.pid));
+/// `window`: the one in use.
+pub fn visit(address: &str, app: Option<&str>, window: Option<isize>) -> Result<(), String> {
+    let is_page = address.starts_with("https:");
+    let is_it = |h: isize, a: &str| app_of(h).is_some_and(|o| o.eq_ignore_ascii_case(a.trim_end_matches(".exe")));
+    // A private window the user is in comes first: the one in use can be left from an earlier request.
+    let is_mine = |h: &isize| app_of(*h).is_some_and(|a| is_browser(&a)) && is_private(*h, &probe::title(*h));
+    let own = |a: &str| {
+        let all: Vec<_> = all_windows_of(a).into_iter().map(|(h, _)| h).collect();
+        window
+            .filter(|h| is_it(*h, a))
+            .or_else(|| all.iter().copied().find(|h| is_main(*h)))
+            .or(all.first().copied())
+    };
+    let browser = app.filter(|a| is_page && is_browser(a));
+    let from = front().filter(|h| is_page && is_mine(h)).or_else(|| own(browser?));
+    let private = from.is_some_and(|h| is_private(h, &probe::title(h)));
+    let path = from.and_then(|h| probe::image_path(probe::pid_of(probe::hwnd(h))));
+    if path.is_some() && from.is_some_and(|h| probe::title(h).ends_with(TOR)) {
+        return Err("Tor Browser does not let other programs open a page. Press ctrl+t and type the address".into());
+    }
+    // Without it the page, and what was searched for, lands in the normal window and its history.
+    let private = path
+        .as_deref()
+        .filter(|_| private)
+        .map(|p| private_option(&short_name(p)));
     Command::new(path.map_or_else(|| windows_dir().join("explorer.exe"), Into::into))
+        .args(private)
         .arg(address)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -594,6 +894,28 @@ pub fn launch(id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_that_does_not_answer_counts_as_private() {
+        assert!(is_private(0, "Bank"));
+    }
+
+    #[test]
+    fn a_page_about_tor_is_not_private() {
+        assert!(says_private("Tides \u{2014} Tor Browser"));
+        assert!(!says_private("Download Tor Browser - Google Chrome"));
+    }
+
+    #[test]
+    fn a_page_from_a_private_window_stays_private() {
+        for (browser, option) in [
+            ("chrome", "--incognito"),
+            ("MSEDGE.EXE", "--inprivate"),
+            ("zen", "-private-window"),
+        ] {
+            assert_eq!(private_option(browser), option);
+        }
+    }
 
     #[test]
     fn an_app_has_one_name_however_its_file_is_written() {

@@ -4,6 +4,178 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+## 0.14.2 (2026-12-29)
+
+**New**
+- The orb tells you when a new version is out. "Install now" downloads it, checks it against its published checksum, installs it and opens the orb again; "Later" leaves it in the orb's right-click menu. Nothing is installed before you say so. Copies that did not come from the Windows installer open the download page instead.
+- For this it asks GitHub for the number of the newest version when it starts and once a day. "Updates" on the Permissions page of the settings turns that off.
+
+## 0.14.1 (2026-12-29)
+
+It tells you on your phone when it needs you, repeats what it has learned, and shows what it did today. Scrolling works again right after you click the orb.
+
+**New**
+- "What did you do today?": a page with what you asked and the steps in apps as they were really done, without what was typed there. It is deleted the next day, or when SpaceLaunch runs again after that. What repeats is there too, and each can be removed.
+- "How much quota is left?": what is left of your Claude and Codex plans, and when they are full again. It uses none of them to find out.
+- "Every weekday at 9, refresh my report": a task it has learned in an app repeats by itself, without an AI, in the window you said it in (Windows).
+- A message on your phone when you are away: a question waits, a request is done, or an AI session needs you. It goes through ntfy, a free and open source app, or your own server. Off until you set it up under Phone in the settings (Windows).
+
+**Fixed**
+- "Scroll down", a click in the middle of the screen: these failed while your mouse was on the orb, as it is right after you click it. The orb now lets them by.
+- After a drawing in Chrome or Edge, clicks and scrolls did nothing until you moved the mouse, though the orb said they were done.
+- "Go to YouTube" said in a private window opens a private window too, instead of your normal one with its history (Windows).
+- A drawing is no longer called failed on a slow computer only because looking at it took too long.
+- LibreWolf, Waterfox, Floorp and Thorium count as browsers.
+- "Every weekday at 9, start claude in ..." is understood more often when spoken: also when the speech model writes "every week they add nine" or "at nine-start". A project name it spelled nearly right, like "Spassa Launch" for spacelaunch, gets an answer naming the folder you probably meant, instead of going to the AI, which could start it at once.
+
+## 0.13.0 (2026-12-29)
+
+It waits until something is done and then does the next step for you, and it stays in the browser window you mean.
+
+**New**
+- "When this is done, mail it to Anna": it waits for a window without an AI, and then does what you said (Windows).
+- Point while you speak: "move this one below that one". The AI hears what your pointer rested on, in order (Windows, in no-ask mode).
+
+**Fixed**
+- With several browser windows open, it uses the one you mean and stays in it: the front one, or the one whose title fits your request. Pages in hidden tabs no longer count as visible (Windows).
+- After Enter or a link, the AI gets the new page and not the old one, so it needs fewer steps. The list of open apps leaves out helpers without a window (Windows).
+
+## 0.12.0 (2026-12-28)
+
+AI sessions that start by themselves every day, and names it writes the way you do.
+
+**New**
+- AI sessions that repeat: "every weekday at 9, start claude in web to run the tests". It survives a restart. If the computer was asleep, it runs later that day, and never twice. "What's running" lists what repeats, "forget what repeats" drops it.
+- Your words: list the names and terms you use in the settings under Voice, and it writes them right far more often when you say them. In our test with 24 names in 144 sentences from computer voices, 119 were right instead of 47. Everyday sentences stayed as they were.
+- ChatGPT, DeepSeek, local models and the others that you use with a key or an address now take in what you add while they work, before their next step. Until now that worked with Claude only, and they finished the old request first.
+- Hands-free with a natural voice, and a headset or quiet speakers: talk while an answer is read aloud. It gets quieter at once, stops when it understood you, takes what you say as your next request, and tells the AI how much of its answer you heard. With louder speakers it still listens only after the answer. Voices of the system cannot do this. It finds out by itself, while it reads, whether the microphone hears that voice.
+- Hands-free: say only "stop" and what the orb is doing ends, also what waits in line. It goes on listening.
+
+## 0.11.2 (2026-12-28)
+
+Your AI sees your apps as they are now, and forms take less time again.
+
+**Fixed**
+- Windows: after a pause, the first picture your AI got could show the app as it was seconds before. It now waits a moment for the current one.
+- Windows: after a window got bigger, your AI saw only its old area, with black around it, until the app drew something again. It sees all of it at once now.
+
+**Faster**
+- Steps that press, fill in or check something by its name read only the app's controls and no longer take a picture each. Your AI still gets a new one after each go. The form from 0.11.1 went from 0.89 to 0.72 seconds in the same test.
+
+## 0.11.1 (2026-12-28)
+
+Filling in a form takes less time.
+
+**Faster**
+- Several steps in one go take less time: a form with four fields and a button went from 1.34 to 0.90 seconds in our test in Edge on one Windows PC. It still makes sure that typed text stays in its field before it goes on.
+
+## 0.11.0 (2026-12-28)
+
+What you teach it can check that it is in the right place before it goes on.
+
+**New**
+- A new step, `check "text"`: a taught task goes on only when the selected cell or control says just that. In Excel, a task with this step no longer takes "Net revenue" for "Revenue": it stops, and your AI takes over. Your AI is told to add the step to what you teach from now on; tasks you taught before stay as they are. Tried in Excel on Windows only.
+
+**Fixed**
+- "Remember how to do this" could save the place of a column, such as cell C2, instead of its name. Then the task failed for another column, or could work in the wrong one after the columns moved. The AI is now told to find what you named by its name.
+
+## 0.10.1 (2026-12-28)
+
+Tasks you taught it now wait for a search before they go on.
+
+**Fixed**
+- A taught task could go on before a search that Enter had started was finished, and then work in the wrong column. In our Excel test that happened in 2 of 27 repeats. After Enter it now waits for a change in the app, for about half a second at most.
+
+## 0.10.0 (2026-12-27)
+
+It tells you when something is done, and can mark several places on your screen at once.
+
+**New**
+- "Tell me when this is done": SpaceLaunch watches a download, an export, a build or an AI that writes, and tells you when it looks finished. "Tell me when it says ..." waits for words. No AI and no picture are used. Not in a terminal, and Windows only so far.
+- "Show me how" can mark several places at once: circles, boxes, underlines and arrows, with a few words beside each. Your clicks go through them, and the next one takes them away. Windows and macOS.
+
+**Faster**
+- Filling in and saving a short form took 1.4 seconds instead of 2.0 in our test: it looks at the app once per step instead of three times.
+
+**Fixed**
+- When your AI could not be reached, a task you taught it could wait behind the failed request. It now runs when you ask for it after the orb said so, and scrolling or "open ..." always goes first. Anything that may build on the earlier request still waits.
+- The orb says at which step a taught task stopped.
+- "When the web session is done, ..." ran also when that session was only cut off by its usage limit. It now waits until the limit is over, in case the session goes on. If it does not, or nobody knows how long the limit lasts, the work is left out. The orb says when a limit stopped a session.
+- Windows: SpaceLaunch could stop in the middle of a task and never go on, in any app, when the screen capture of Windows did not answer. It now waits a few seconds and then lets the window draw its own picture.
+
+## 0.9.1 (2026-12-27)
+
+A security fix for Linux, and the orb says "saved" only when it is.
+
+**Fixed**
+- After "and remember how to do this", the orb could say for a moment that the steps are saved when they were not. It now waits until they are.
+- Linux: another program could cut SpaceLaunch off from the desktop with one odd message (RUSTSEC-2026-0724 in the zbus package). It uses the repaired version now.
+
+## 0.9.0 (2026-12-27)
+
+Natural voices, and tasks you taught it keep working without a connection.
+
+**New**
+- Natural voices for reading answers aloud: five Kokoro voices that run on your computer. The Voice page tells you what they gain and cost you before it downloads anything (360 MB), and can delete them again. English only. Windows and macOS.
+
+**Fixed**
+- "Remember how to do this" lost the task when your request named something the AI then typed, such as a column: "sort the table by revenue, highest to lowest". It is saved now, with a blank for that word, so it also runs for "by units". One word in the middle of a request, or any number at its end.
+- "Remember how to do this" refused the right way to save a task: with a blank where the AI typed your word. Only the version with your own word in it was accepted, and that one was deleted again.
+- An AI could press Alt and then letters to choose from a menu. In Excel those letters could replace what was in the selected cell. It has to press the controls by name now.
+- Without a connection, the orb said "Thinking" for minutes while Claude Code tried again, and tasks it had learned waited for it too. It now tells you, and those tasks run at once.
+- "Thinking" could stay for minutes without a word. After 20 seconds the orb says that it is still working and how to stop it.
+
+## 0.8.0 (2026-12-27)
+
+Choose the voice that reads answers aloud.
+
+**New**
+- Choose the voice that reads answers aloud, and how fast it speaks, on the Voice page of the settings. A button plays a sample. Windows and macOS.
+
+## 0.7.0 (2026-12-25)
+
+Tell your AI sessions what to do later: "in 2 hours, start claude in web to run the tests".
+
+**New**
+- Orders for your AI sessions can wait for a time, in minutes or hours. Good for when a limit resets. "What's running" lists what waits, "forget what waits" drops it. The orb has to stay open; if the computer slept, it is done on waking.
+- Mac: a download for macOS 14 and newer on Apple silicon. It is not signed by Apple, so macOS stops it the first time; allow it in System Settings, under Privacy & Security.
+
+**Fixed**
+- More buttons ask first, such as Deploy, Upload, Turn off, Withdraw, Paste and Reveal, also with a number in the name.
+- After a click on an empty part of a page, typing asks first. The letters can be shortcuts there.
+- "When the web session is done, ..." is also understood with a pause after the first half.
+
+## 0.6.0 (2026-12-25)
+
+One place for all your AI sessions, and Esc twice now always holds.
+
+**New**
+- Start, follow and stop Claude Code, Codex and OpenCode sessions by voice, by typing, or with `spacelaunch sessions`: "start claude in money manager to fix the login test", "who needs me", "what did the money manager session say". The orb tells you when one is done or needs you. Off until you name your project folders in the settings, on the new page Sessions.
+- Line up work for them: "when the money manager session is done, tell it to run the tests". If the session fails, the next step is left out and the orb says so.
+- macOS 14 and newer, on Apple silicon, for those who build it themselves; a download follows after more tests. It has the orb, the tools for AI apps, keys in the keychain, answers read aloud, and opening when you sign in. The first run asks for what macOS wants you to allow. It was tried with Safari, Zen, Finder, TextEdit, Calculator and System Settings, so reports about other apps are welcome.
+- The skills that come with it know the shortcuts of a Mac, and there are new ones for Finder, Safari and TextEdit.
+
+**Fixed**
+- Esc twice holds in `no-ask` mode too: the AI cannot use an app again before you say yes, and an AI run by `spacelaunch run` ends at once.
+- Esc twice also drops the requests that wait in the orb while an answer is on show, and stops a step whose control is just being looked up.
+- On a page with too many controls to read them all, a click on a place where none was read asks first. A button there could be missed before.
+- On Windows, when another program changes the settings file, SpaceLaunch waits until you have looked at it in the settings window.
+
+**Changed**
+- The orb uses about half as much of the processor while it waits for you.
+
+## 0.5.3 (2026-12-25)
+
+The orb moves when you drag it, also after a short pause.
+
+**Fixed**
+- Dragging the orb after a short pause moves it. It used to start listening instead.
+- The AI no longer opens the Save window for something made on a website unless you ask, and closes windows it opened on the way.
+
+**Changed**
+- The rule against typing a command that starts another AI agent with its checks off now covers any agent, not one by name. Starting an agent with its checks on no longer asks first.
+- Linux: the stop file and saved screen permissions moved to `~/.spacelaunch`. On Wayland you may be asked for screen permission once more.
+
 ## 0.5.2 (2026-12-25)
 
 SpaceLaunch works properly with a DeepSeek key.

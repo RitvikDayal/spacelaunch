@@ -1,4 +1,6 @@
-SpaceLaunch uses crates from Freefall (https://github.com/walidboulanouar/freefall):
+Parts of the code in crates/ are under the licence below. They include fixes by
+Kyzcreig, Sraccity, boboluya, fraco-oxza, Theskr142, claudeYang-codex, E55BOMB
+and Paraschauhan0511.
 
 MIT License
 

@@ -1,4 +1,4 @@
-//! API keys, kept by Windows encrypted for this user. A key belongs to one
+//! API keys, kept by Windows or the Mac's keychain encrypted for this user. A key belongs to one
 //! server: a changed setting cannot send it to another. Nothing prints a key.
 
 use crate::agent::check_url;
@@ -32,6 +32,16 @@ fn check(key: &str) -> Result<(), String> {
     }
 }
 
+/// What the settings file was when it was last known to be the user's. Kept here
+/// because an AI that uses a text editor can write files, but not this.
+pub fn mark(file: &str) -> Option<String> {
+    system::get(&format!("SpaceLaunch settings in {file}"))
+}
+
+pub fn set_mark(file: &str, mark: &str) -> Result<(), String> {
+    system::save(&format!("SpaceLaunch settings in {file}"), mark)
+}
+
 pub fn save(url: &str, key: &str) -> Result<(), String> {
     check(key.trim())?;
     system::save(&place(url)?, key.trim())
@@ -51,7 +61,7 @@ pub fn remove(url: &str) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-mod system {
+pub(crate) mod system {
     use windows::Win32::Foundation::ERROR_NOT_FOUND;
     use windows::Win32::Security::Credentials::{
         CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW, CredWriteW,
@@ -109,12 +119,16 @@ mod system {
     }
 }
 
-/// shortcut: Windows only; elsewhere a key comes from the environment until
+#[cfg(target_os = "macos")]
+#[path = "keys_mac.rs"]
+pub(crate) mod system;
+
+/// shortcut: Windows and macOS only; elsewhere a key comes from the environment until
 /// there is a tested way to the desktop's keyring.
-#[cfg(not(windows))]
-mod system {
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) mod system {
     pub fn save(_: &str, _: &str) -> Result<(), String> {
-        Err("Keys can be saved on Windows only so far. Use the environment variable from the README.".into())
+        Err("Keys can be saved on Windows and macOS only so far. Use the environment variable from the README.".into())
     }
     pub fn get(_: &str) -> Option<String> {
         None
@@ -155,9 +169,9 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
-    fn windows_keeps_replaces_and_removes_it() {
+    fn the_system_keeps_replaces_and_removes_it() {
         let url = format!("https://test-{}.invalid/v1", std::process::id());
         assert!(!has(&url));
         save(&url, " first-key-1 ").unwrap();
