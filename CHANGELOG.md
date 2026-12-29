@@ -5,7 +5,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 ## Unreleased
 
 **Fixed**
-- "Every weekday at 9, start claude in ..." is understood more often when spoken. The speech model wrote "every week they add nine" for many voices; it now listens for "weekday", also without your own words, and "at nine-start" counts as 9:00. A project name it spelled nearly right, like "Spassa Launch" for spacelaunch, now gets an answer naming the folder you probably meant, instead of going to the AI, which could start it at once. Speech takes a little longer when you have no words of your own: about a fifth in our test.
+- "Every weekday at 9, start claude in ..." is understood more often when spoken: also when the speech model writes "every week they add nine" or "at nine-start". A project name it spelled nearly right, like "Spassa Launch" for spacelaunch, gets an answer naming the folder you probably meant, instead of going to the AI, which could start it at once.
 
 ## 0.14.0 (2026-12-29)
 

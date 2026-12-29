@@ -75,8 +75,8 @@ pub struct Now {
 /// The days, the part of the day, the time, and what to do then.
 static EVERY: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
-        r"^(?:every|each) (monday (?:to|through) friday|(?:(?:mon|tues|wednes|thurs|fri|satur|sun)days?(?:,? and |, | )?)+|day|weekday|weekend|morning|evening|afternoon|night)",
-        r"( morning| afternoon| evening| night)?,?(?: at (noon|midnight|(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)",
+        r"^(?:every|each) (monday (?:to|through) friday|(?:(?:mon|tues|wednes|thurs|fri|satur|sun)days?(?:,? and |, | )?)+|day|weekday|week they|weekend|morning|evening|afternoon|night)",
+        r"( morning| afternoon| evening| night)?,?(?: (?:at|add) (noon|midnight|(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)",
         r"(?:[:.-]\d{2}|[ -](?:ten|fifteen|twenty|thirty|forty[ -]five|forty|fifty))?",
         r"(?:\s?(?:[ap]\.?m\b\.?|o['\u{2019}]?clock))?)(?: (?:in the |at )(morning|afternoon|evening|night))?)?",
         // The speech model sometimes joins the time to the next word: "at nine-start".
@@ -111,7 +111,8 @@ pub fn heard(said: &str) -> Option<(Option<Times>, &str)> {
         .filter(|m| is_any_day || *m >= 6 * 60 || !["evening", "night"].contains(&part.as_str()));
     let mut days = [true; 7];
     match named.as_str() {
-        "weekday" => days[5..].fill(false),
+        // The speech model writes "every week they add nine" for some voices.
+        "weekday" | "week they" => days[5..].fill(false),
         "weekend" => days[..5].fill(false),
         "day" | "morning" | "afternoon" | "evening" | "night" => {}
         some if some.contains(" to ") || some.contains(" through ") => days[5..].fill(false),
@@ -409,11 +410,14 @@ mod tests {
             ("9-30", "9:30"),
             ("nine-fifteen,", "9:15"),
             ("7-45 pm", "19:45"),
+            ("9.30", "9:30"),
         ] {
-            let said = format!("Every weekday at {at} start Claude in web.");
-            let (times, rest) = heard(&said).unwrap();
-            assert_eq!(times.unwrap().to_string(), format!("Every weekday at {time}"), "{at}");
-            assert_eq!(rest, "start Claude in web.", "{at}");
+            for day in ["weekday at", "week they add"] {
+                let said = format!("Every {day} {at} start Claude in web.");
+                let (times, rest) = heard(&said).unwrap();
+                assert_eq!(times.unwrap().to_string(), format!("Every weekday at {time}"), "{said}");
+                assert_eq!(rest, "start Claude in web.", "{said}");
+            }
         }
         for other in ["everyone at 9 start", "every file in the folder", "at 9 every day"] {
             assert_eq!(heard(other), None, "{other}");
