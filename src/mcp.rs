@@ -763,9 +763,8 @@ fn act(
     match hand.look() {
         Ok(look) => {
             // Waiting and checking are meant to change nothing.
-            if did.iter().any(|d| !d.starts_with("wait") && !d.starts_with("check")) && count_still(&mut s.still, &look)
-            {
-                out.push(text(NO_EFFECT));
+            if did.iter().any(|d| !d.starts_with("wait") && !d.starts_with("check")) {
+                out.extend(no_effect(count_still(&mut s.still, &look)).map(text));
             }
             out.extend(shown(look, images));
         }
@@ -812,15 +811,29 @@ fn beside(new: &[String]) -> Option<String> {
     ))
 }
 
-/// Whether this many steps in a row have changed nothing.
+/// From this many steps in a row without a change on it is told.
 const MOST_STILL: usize = 3;
 /// Not "FAILED": copying or saving changes nothing that can be seen.
 const NO_EFFECT: &str = "NOTE: the last steps changed nothing that can be seen in this window. If they should have, do not repeat them: try another way, or tell the user what stops you.";
 
-fn count_still(still: &mut Option<(Look, usize)>, now: &Look) -> bool {
+/// From here on it counts as failed, which ends the work after a few more.
+const STUCK: usize = 6;
+
+fn no_effect(steps: usize) -> Option<String> {
+    match steps {
+        STUCK.. => Some(format!(
+            "FAILED: {steps} steps in a row changed nothing that can be seen in this window\nStop here and tell the user what stops you."
+        )),
+        MOST_STILL.. => Some(NO_EFFECT.into()),
+        _ => None,
+    }
+}
+
+/// How many steps in a row have changed nothing.
+fn count_still(still: &mut Option<(Look, usize)>, now: &Look) -> usize {
     let same = still.as_ref().filter(|(l, _)| l.is_same(now)).map_or(0, |(_, n)| n + 1);
     *still = Some((now.clone(), same));
-    same >= MOST_STILL
+    same
 }
 
 /// `act`, while the model still writes the lines.
@@ -1152,12 +1165,15 @@ mod tests {
         let mut still = None;
         let mut told = |l: &Look| count_still(&mut still, l);
         // The first one is what the others are held against.
-        assert_eq!([0; 5].map(|_| told(&look("a"))), [false, false, false, true, true]);
+        assert_eq!([0; 5].map(|_| told(&look("a"))), [0, 1, 2, 3, 4]);
         assert_eq!(
             [0; 3].map(|_| told(&look("b"))),
-            [false; 3],
+            [0, 1, 2],
             "it moved, so it counts anew"
         );
+        let starts = |n| no_effect(n).map(|t| t[..4].to_string());
+        assert_eq!([2, 3, 5].map(starts), [None, Some("NOTE".into()), Some("NOTE".into())]);
+        assert_eq!([6, 9].map(starts), [Some("FAIL".into()), Some("FAIL".into())]);
     }
 
     #[test]
