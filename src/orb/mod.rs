@@ -2621,7 +2621,12 @@ impl Orb {
         let area = Rect::from_min_size(pos2(orb.x - TEXT_WIDTH / 2.0, top), vec2(TEXT_WIDTH, height));
         // Typing has a field of its own to stand on.
         if tall(&title) + tall(&body) > 0.0 {
-            let least = if answers { 200.0 } else { 0.0 };
+            let least = match answers {
+                // The field stands on it.
+                _ if typing => 332.0,
+                true => 200.0,
+                false => 0.0,
+            };
             let text = if long.is_some() {
                 TEXT_WIDTH
             } else {
@@ -2685,7 +2690,11 @@ impl Orb {
             }
         } else if let Some(text) = &mut self.typing {
             let field = Rect::from_center_size(pos2(orb.x, row), vec2(340.0, 42.0));
-            p.rect_filled(field, CornerRadius::same(21), Color32::from_black_alpha(225));
+            let fill = match self.state {
+                State::Stopped => Color32::from_gray(45),
+                _ => Color32::from_black_alpha(225),
+            };
+            p.rect_filled(field, CornerRadius::same(21), fill);
             let edit = TextEdit::singleline(text)
                 .hint_text("Type a request")
                 .font(FontId::proportional(16.0))
