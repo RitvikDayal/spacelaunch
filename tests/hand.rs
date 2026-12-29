@@ -576,6 +576,17 @@ fn no_ask_still_asks_about_the_users_own_words() {
 }
 
 #[test]
+fn only_show_me_sends_nothing() {
+    let mut r = rig_mode(true, |_| (), Consent::Guide);
+    r.hand.look().unwrap();
+    for line in ["press #1", "scroll 400 400 0 300", "draw 400 400 500 450"] {
+        let refused = act(&mut r, &[line]).unwrap_err();
+        assert!(refused.contains("Only show me"), "{refused}");
+    }
+    assert!(r.drawn.borrow().is_empty() && r.asked.borrow().is_empty());
+}
+
+#[test]
 fn a_dry_run_sends_nothing() {
     let mut r = rig_mode(true, |_| (), Consent::DryRun);
     let send = n(&mut r, "Send");
