@@ -91,7 +91,7 @@ static ORDER: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 /// "9-10" is a range, "9-30" a time.
-static RANGE: LazyLock<Regex> = LazyLock::new(|| re(r"^[a-z0-9]+-(?:0\d|1[0-46-9]|2[0-4]|ten|twenty)\b"));
+static RANGE: LazyLock<Regex> = LazyLock::new(|| re(r"^[a-z0-9]+-(?:0\d|1[0-46-9]|2[0-4]|ten|twenty)"));
 /// How many are unread.
 static COUNT: LazyLock<Regex> = LazyLock::new(|| re(r"\s*\(\d[\d.,]*\+?\)"));
 static CLOCK: LazyLock<Regex> = LazyLock::new(|| {
@@ -417,6 +417,7 @@ mod tests {
             "every day at 9:75",
             "every day at 9-17",
             "every weekday at nine-ten",
+            "every weekday at 9-10am",
         ] {
             let said = format!("{unclear}, {start}");
             assert!(heard(&said).is_none_or(|(t, _)| t.is_none()), "{said}");
