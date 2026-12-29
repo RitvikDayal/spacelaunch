@@ -59,7 +59,8 @@ static EVERY: LazyLock<Regex> = LazyLock::new(|| {
         r"( morning| afternoon| evening| night)?,?(?: at (noon|midnight|(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)",
         r"(?:[:.]\d{2}| (?:ten|fifteen|twenty|thirty|forty[ -]five|forty|fifty))?",
         r"(?:\s?(?:[ap]\.?m\b\.?|o['\u{2019}]?clock))?)(?: (?:in the |at )(morning|afternoon|evening|night))?)?",
-        r"[,:.\u{2026}]*(?:\s+(?:then )?(\S.*))?$"
+        // The speech model sometimes joins the time to the next word: "at nine-start".
+        r"[,:.\u{2026}]*(?:(?:\s+|-)(?:then )?(\S.*))?$"
     ))
 });
 static CLOCK: LazyLock<Regex> = LazyLock::new(|| {
@@ -348,6 +349,10 @@ mod tests {
             let said = format!("{unclear}, {start}");
             assert!(heard(&said).is_none_or(|(t, _)| t.is_none()), "{said}");
         }
+        // As the speech model wrote it, from a computer voice.
+        let (times, rest) = heard("Every weekday at nine-start Claude in web to run the tests.").unwrap();
+        assert_eq!(times.map(|t| t.to_string()).as_deref(), Some("Every weekday at 9:00"));
+        assert_eq!(rest, "start Claude in web to run the tests.");
         for other in ["everyone at 9 start", "every file in the folder", "at 9 every day"] {
             assert_eq!(heard(other), None, "{other}");
         }
