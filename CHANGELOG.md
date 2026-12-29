@@ -4,6 +4,9 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**New**
+- A message on your phone when you are away: a question waits, a request is done, or an AI session needs you. It goes through ntfy, a free and open source app, or your own server. Off until you set it up under Phone in the settings (Windows).
+
 ## 0.13.0 (2026-12-29)
 
 It waits until something is done and then does the next step for you, and it stays in the browser window you mean.

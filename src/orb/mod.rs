@@ -38,6 +38,7 @@ use crate::hand::Consent;
 use crate::instant::{self, Overheard, PEEK, Plan};
 use crate::keys;
 use crate::link::{self, News, State};
+use crate::phone;
 use crate::platform::{self, ASK_SECONDS};
 use crate::practice::{Doing, Practice};
 use crate::until;
@@ -143,9 +144,13 @@ impl Orders {
 
     /// One came back. False: the user stopped it meanwhile, so nothing may come of it.
     fn end(&mut self, begun: u64) -> bool {
-        let counts = begun == self.stops.load(Ordering::SeqCst);
+        let counts = self.counts(begun);
         self.open -= usize::from(counts);
         counts
+    }
+
+    fn counts(&self, begun: u64) -> bool {
+        begun == self.stops.load(Ordering::SeqCst)
     }
 
     fn stop(&mut self) {
@@ -375,6 +380,7 @@ struct Orb {
     orders: Orders,
     /// Shown once nothing else is.
     crew_news: VecDeque<String>,
+    phone: phone::Watch,
     /// What was last said about them, until the AI answers. Not `answer` itself:
     /// a question mark there has the next request taken for a reply.
     crew_said: String,
@@ -601,6 +607,7 @@ impl Orb {
             crew,
             orders: Orders::default(),
             crew_news: VecDeque::new(),
+            phone: phone::Watch::default(),
             crew_said: String::new(),
             keys,
             _manager: manager,
@@ -772,7 +779,11 @@ impl Orb {
     }
 
     fn working(&self) -> bool {
-        self.orders.open > 0 || [&self.brain, &self.quick].into_iter().flatten().any(|b| b.busy)
+        self.orders.open > 0 || self.is_ai_busy()
+    }
+
+    fn is_ai_busy(&self) -> bool {
+        [&self.brain, &self.quick].into_iter().flatten().any(|b| b.busy)
     }
 
     /// Something runs, or will as soon as it can.
@@ -1128,9 +1139,21 @@ impl Orb {
     /// Show what came from the other sessions, and never over something else.
     fn hear_crew(&mut self) {
         while let Ok(c) = self.crew.1.try_recv() {
+            // An order is over once it is given, not when the work it began is done.
+            if matches!(c, Crew::Answer(..)) && !self.is_ai_busy() {
+                self.phone.only_began();
+            }
+            // The user counts on it, and it will not happen.
+            if matches!(&c, Crew::Answer(begun, Err(_)) if self.orders.counts(*begun)) {
+                self.phone.news("");
+            }
             match c {
-                Crew::News(n) => self.crew_news.push_back(n),
+                Crew::News(n) => {
+                    self.phone.news(&n);
+                    self.crew_news.push_back(n);
+                }
                 Crew::Then(n, next) => {
+                    self.phone.news(&n);
                     self.crew_news.push_back(n);
                     self.next.push_back(next);
                 }
@@ -1184,6 +1207,25 @@ impl Orb {
             let news: Vec<_> = self.crew_news.drain(..).collect();
             self.say(&news.join("\n"));
         }
+    }
+
+    /// A message on the phone for what the user is not here to see.
+    fn tell_phone(&mut self) {
+        let end = match self.state {
+            _ if self.is_asked() => phone::ASKED,
+            State::Stopped => phone::STOPPED,
+            _ => phone::DONE,
+        };
+        let asks = self.questions.front().map(|q| q.since);
+        // What waits for an answer stands still.
+        let works = self.working() || !self.next.is_empty() && !self.is_asked();
+        self.phone.see(asks, works, end);
+        let Some(text) = self.phone.due(platform::idle().unwrap_or_default()) else {
+            return;
+        };
+        // Without an address this does nothing.
+        // shortcut: a message that fails is lost without a word; the settings can send a test.
+        std::thread::spawn(move || phone::send(&text));
     }
 
     fn say(&mut self, what: &str) {
@@ -1588,6 +1630,7 @@ impl Orb {
     /// End the work, but go on listening when hands-free.
     fn halt(&mut self) {
         self.orders.stop();
+        self.phone = phone::Watch::default();
         // Dropping it ends it, and with it the sharing.
         (self.brain, self.doing, self.untouched) = (None, None, None);
         self.given_up = None;
@@ -2491,6 +2534,7 @@ impl eframe::App for Orb {
         self.follow_mouse();
         self.guide_on(dt);
         self.run_next();
+        self.tell_phone();
         self.restyle();
         self.give_way();
         let pace = match self.calm {

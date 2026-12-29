@@ -245,6 +245,11 @@ pub fn raise(title: &str) -> bool {
     true
 }
 
+/// How long nobody has used the mouse or the keyboard. None: not known here.
+pub fn idle() -> Option<std::time::Duration> {
+    None
+}
+
 pub fn let_others_show() {}
 
 /// What the app of a process is called.
