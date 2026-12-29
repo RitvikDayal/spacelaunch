@@ -32,6 +32,9 @@ Hold the orb or **Ctrl+Space**, speak, and let go. Or click the orb and type.
 | "Who needs me?" | It names the AI sessions that wait for you |
 | "Every weekday at 9, start claude in web to run the tests" | A new session starts on time |
 | "... and remember how to do this" | It saves the steps and repeats them without an AI |
+| "Every weekday at 9, refresh my report" | A task it has learned repeats by itself, without an AI (Windows) |
+| "What did you do today?" | A page with what you asked and what it did, deleted the next day |
+| "How much quota is left?" | What is left of your Claude and Codex plans |
 
 ## Simple things need no AI
 
