@@ -11,6 +11,7 @@ pub const BY_ORB: &str = "SPACELAUNCH_BY_ORB";
 mod english;
 mod guide;
 pub mod kokoro;
+mod list;
 pub mod paint;
 mod pointed;
 pub mod speaker;
@@ -334,6 +335,8 @@ struct Next {
     /// Not looked at yet whether it is for the other sessions, and whether a
     /// video can have said it.
     order: Option<bool>,
+    /// Which one it is of a list, and how many there are. It goes on where the one before ended.
+    of: Option<(usize, usize)>,
 }
 
 struct Orb {
@@ -1057,6 +1060,9 @@ impl Orb {
             self.say(&limits::answer());
             return true;
         }
+        if let Some(tasks) = list::tasks(request) {
+            return self.work_through(tasks, overheard);
+        }
         // Sessions need no screen, so this never waits for what is on it.
         let waiting = self.next.len();
         let took = self.wait_for(request, overheard)
@@ -1068,6 +1074,39 @@ impl Orb {
             self.note_asked(request);
         }
         took
+    }
+
+    /// Do one after the other. One that fails ends the list, because the others can build on it.
+    fn work_through(&mut self, tasks: Vec<String>, overheard: bool) -> bool {
+        let all = tasks.len();
+        let refused = match all {
+            0 => "Everything on that list is ticked.".into(),
+            _ if all + self.next.len() > list::LONGEST => {
+                format!("That is too much at once. Give me up to {} tasks.", list::LONGEST)
+            }
+            _ => String::new(),
+        };
+        if !refused.is_empty() {
+            self.show(State::Thinking, refused);
+            return false;
+        }
+        let waits = self.must_wait(&tasks[0]);
+        let first = tasks[0].clone();
+        let list = tasks.into_iter().enumerate().skip(usize::from(!waits));
+        self.next.extend(list.map(|(i, said)| Next {
+            said,
+            front: None,
+            knew: false,
+            shown: Vec::new(),
+            order: Some(overheard),
+            of: Some((i + 1, all)),
+        }));
+        if waits {
+            self.show(State::Thinking, format!("After this: {all} tasks, one by one"));
+            return true;
+        }
+        self.note_asked(&first);
+        self.order(&first, overheard) || self.run(&first)
     }
 
     /// For the page Activity.
@@ -1160,6 +1199,7 @@ impl Orb {
                             knew: false,
                             shown,
                             order: Some(overheard),
+                            of: None,
                         },
                     ),
                     Some(then) => Crew::News(format!("{n} So this was not done: \u{201c}{then}\u{201d}.")),
@@ -1204,6 +1244,7 @@ impl Orb {
             knew: self.is_away() && self.next.is_empty(),
             shown: std::mem::take(&mut self.shown),
             order: None,
+            of: None,
         });
         self.show(State::Thinking, format!("After this: {request}"));
         true
@@ -1277,6 +1318,7 @@ impl Orb {
                         knew: false,
                         shown: std::mem::take(&mut self.shown),
                         order: None,
+                        of: None,
                     });
                 }
                 // About the window the user was in then.
@@ -1365,11 +1407,13 @@ impl Orb {
             front: asked_in,
             shown,
             order,
+            of,
             ..
         }) = self.next.pop_front()
         else {
             return;
         };
+        let asked_in = if of.is_some() { self.front } else { asked_in };
         diary::note(asked_in, What::Asked(request.clone()));
         // Sessions need no window. When it is for none, it is about the one it was said in.
         if let Some(overheard) = order {
@@ -1387,7 +1431,11 @@ impl Orb {
         }
         let front = std::mem::replace(&mut self.front, asked_in);
         self.shown = shown;
-        self.run(&request);
+        if self.run(&request)
+            && let Some((n, all)) = of
+        {
+            self.show(State::Thinking, format!("{n} of {all}: {request}"));
+        }
         self.front = front;
     }
 
@@ -1457,6 +1505,7 @@ impl Orb {
             shown,
             // Else it can be for the other sessions.
             order: None,
+            ..
         }) = self.next.front().cloned()
         else {
             return;

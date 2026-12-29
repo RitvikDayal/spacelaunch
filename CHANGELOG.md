@@ -4,6 +4,9 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**New**
+- A list of up to 20 tasks in one request, such as "1. ... 2. ..." or a pasted list with boxes to tick: they are done one after another, ticked ones are left out, and an error ends the list.
+
 ## 0.14.1 (2026-12-29)
 
 It tells you on your phone when it needs you, repeats what it has learned, and shows what it did today. Scrolling works again right after you click the orb.
