@@ -213,12 +213,12 @@ impl Session {
     /// Only for a new request of the user: it also ends what Esc twice stopped.
     pub fn detach(&mut self) {
         self.go_on();
-        self.still = None;
         self.hand = None;
     }
 
     /// The user asked for something new.
     pub fn go_on(&mut self) {
+        self.still = None;
         self.escaped();
         self.drop_stopped();
         self.halted = false;
@@ -658,7 +658,8 @@ fn act(
 
 /// Whether this many steps in a row have changed nothing.
 const MOST_STILL: usize = 3;
-const NO_EFFECT: &str = "FAILED: the last steps changed nothing that can be seen in this window. Do not repeat them: try another way, or tell the user what stops you.";
+/// Not "FAILED": copying or saving changes nothing that can be seen.
+const NO_EFFECT: &str = "NOTE: the last steps changed nothing that can be seen in this window. If they should have, do not repeat them: try another way, or tell the user what stops you.";
 
 fn count_still(still: &mut Option<(Look, usize)>, now: &Look) -> bool {
     let same = still.as_ref().filter(|(l, _)| l.is_same(now)).map_or(0, |(_, n)| n + 1);

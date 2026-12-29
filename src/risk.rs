@@ -30,7 +30,7 @@ static RISKY: LazyLock<Regex> = LazyLock::new(|| {
         r"hapus|kirim|bayar|beli|wyslij|usun|kup|sil|gonder|satin al|",
         r"bhejo|bhej do|hatao|mitao|kharido|bhugtan|",
         r"bestellen|akzeptieren|zustimmen|beenden|leeren|accepteren|akkoord|bevestigen|bestelling plaatsen|afrekenen|sluiten|afsluiten|versturen|(gegevens|alles) wissen|",
-        r"accetta|chiudi|svuota|pubblica|esci|vaciar|deletar|fermer|",
+        r"accetta|chiudi|svuota|pubblica|esci|vaciar|deletar|",
         r"skicka|ta bort|betala|godkend|godkjenn|acceptera|radera|slet|slett|luk|lukk|bekreft|betal|fjern|poista|sulje|vahvista|maksa|^osta|",
         r"zamknij|akceptuj|zaloguj|",
         r"smazat|vymazat|odeslat|odstranit|poslat|koupit|zaplatit|potvrdit|",
@@ -43,7 +43,7 @@ static RISKY: LazyLock<Regex> = LazyLock::new(|| {
 static RISKY_NOT_IN_HEADLINES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)\b(destroy|deploy|upload|wipe|sell|reserve|reveal|ban|revert|roll ?back|",
-        r"quitter|sair|cerrar|fechar|publier|publicar|valider|vider)\b"
+        r"quitter|sair|cerrar|fechar|publier|publicar|valider|vider|fermer)\b"
     ))
     .unwrap()
 });
@@ -275,6 +275,7 @@ mod tests {
             "How to sell on eBay",
             "Last upload date",
             "Il va quitter le PSG",
+            "La mairie va fermer trois ecoles",
             "La empresa va a cerrar tres fabricas",
         ] {
             assert!(reason(&link(n)).is_none(), "{n:?}");

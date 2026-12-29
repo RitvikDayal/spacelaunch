@@ -369,9 +369,11 @@ const SENT_BACK: &str = "Your last step failed; see its result above. Look at th
 
 /// Whether the lines of an `act` were not all done, and not because the user said no.
 fn is_unfinished(result: &Result<Vec<Value>, String>) -> bool {
-    let has = |t: &str| t.lines().any(|l| l.starts_with("FAILED: ")) && !t.contains(SAID_NO);
     match result {
-        Ok(parts) => parts.iter().filter_map(|p| p["text"].as_str()).any(has),
+        Ok(parts) => {
+            let texts = || parts.iter().filter_map(|p| p["text"].as_str());
+            texts().flat_map(str::lines).any(|l| l.starts_with("FAILED: ")) && !texts().any(|t| t.contains(SAID_NO))
+        }
         Err(e) => !e.contains(SAID_NO),
     }
 }
@@ -445,6 +447,8 @@ fn work(
                 acted |= name == "act" && result.is_ok();
                 if name == "act" {
                     unfinished = is_unfinished(result);
+                } else if name == "open" && result.is_ok() {
+                    unfinished = false;
                 }
                 only_lessons &= name == "learn";
                 only_learned &= name == "learn" && result.is_ok();
