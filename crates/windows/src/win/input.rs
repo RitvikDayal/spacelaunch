@@ -22,7 +22,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     GA_PARENT, GUITHREADINFO, GetAncestor, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics,
     GetWindowThreadProcessId, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, WindowFromPoint,
+    SM_YVIRTUALSCREEN,
 };
 
 use super::{ax, monitor, probe};
@@ -119,11 +119,7 @@ fn window_at(x: f64, y: f64, target: TargetBinding) -> Result<(HWND, POINT), Str
         x: x.floor() as i32,
         y: y.floor() as i32,
     };
-    // SAFETY: a plain query; the result is checked before use.
-    let h = unsafe { WindowFromPoint(screen) };
-    if !owned_by(h, target) {
-        return Err("off_target_window".into());
-    }
+    let h = probe::wait_under(screen.x, screen.y, |h| owned_by(h, target)).ok_or("off_target_window")?;
     Ok((h, screen))
 }
 
@@ -273,16 +269,7 @@ impl WinInput {
                 (cursor, GetForegroundWindow())
             };
             let on_target = |x: f64, y: f64| {
-                // SAFETY: a plain query; the window is checked against the target.
-                owned_by(
-                    unsafe {
-                        WindowFromPoint(POINT {
-                            x: x.floor() as i32,
-                            y: y.floor() as i32,
-                        })
-                    },
-                    target,
-                )
+                probe::wait_under(x.floor() as i32, y.floor() as i32, |h| owned_by(h, target)).is_some()
             };
             keys::require_on_target(
                 events,

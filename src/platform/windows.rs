@@ -33,8 +33,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId,
     HWND_NOTOPMOST, HWND_TOPMOST, IDOK, IsIconic, MB_DEFBUTTON2, MB_ICONQUESTION, MB_OKCANCEL, MB_SETFOREGROUND,
     MB_TOPMOST, MessageBoxW, PEN_MASK_PRESSURE, PT_PEN, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursorPos,
-    SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_EX_TOPMOST, WindowFromPoint,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
+    SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_EX_TOPMOST, WindowFromPoint,
 };
 use windows::core::{HSTRING, w};
 
@@ -651,15 +651,13 @@ fn draw(
     let _above = Above::new(HWND(*h as *mut _));
     std::thread::sleep(Duration::from_millis(100));
     let on_app = |&(x, y): &(i64, i64)| {
-        let mut pid = 0;
-        let at = POINT {
-            x: x as i32,
-            y: y as i32,
+        let is_app = |h| {
+            let mut pid = 0;
+            // SAFETY: a plain question; `pid` outlives the call.
+            unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+            pid == target.pid && !probe::is_aside(h)
         };
-        // SAFETY: a plain question; `pid` outlives the call.
-        let at = unsafe { WindowFromPoint(at) };
-        unsafe { GetWindowThreadProcessId(at, Some(&mut pid)) };
-        pid == target.pid && !probe::is_aside(at)
+        probe::wait_under(x as i32, y as i32, is_app).is_some()
     };
     let home = pointer().ok();
     let mut pen: Box<dyn Tip> = match real {
@@ -703,9 +701,14 @@ fn draw(
         while !pointer().is_ok_and(|now| is_near(now, *end)) && Instant::now() < until {
             std::thread::sleep(PEN_PAUSE);
         }
-        if pointer().is_ok_and(|now| is_near(now, *end)) {
-            // SAFETY: a plain call.
-            let _ = unsafe { SetCursorPos(home.0 as i32, home.1 as i32) };
+        // Chromium takes each message it is sent for one of the pen's, and ignores the
+        // clicks and scrolls among them, until a mouse really moves over it.
+        if pointer().is_ok_and(|now| is_near(now, *end) || is_near(now, home)) {
+            let mut mouse = RealMouse::take()?;
+            for at in [(end.0 - 1, end.1), home] {
+                mouse.send(at, MOUSE_EVENT_FLAGS(0))?;
+                std::thread::sleep(PEN_PAUSE * 8);
+            }
         }
     }
     Ok(())

@@ -9,6 +9,10 @@ What changed for users, newest first. A pull request that users notice adds a li
 - "Every weekday at 9, refresh my report": a task it has learned in an app repeats by itself, without an AI, in the window you said it in (Windows).
 - A message on your phone when you are away: a question waits, a request is done, or an AI session needs you. It goes through ntfy, a free and open source app, or your own server. Off until you set it up under Phone in the settings (Windows).
 
+**Fixed**
+- "Scroll down", a click in the middle of the screen: these failed while your mouse was on the orb, as it is right after you click it. The orb now lets them by.
+- After a drawing in Chrome or Edge, clicks and scrolls did nothing until you moved the mouse, though the orb said they were done.
+
 ## 0.13.0 (2026-12-29)
 
 It waits until something is done and then does the next step for you, and it stays in the browser window you mean.
