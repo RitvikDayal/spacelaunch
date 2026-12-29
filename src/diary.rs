@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::sync::mpsc::{Sender, channel};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +28,9 @@ pub enum What {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Diary {
     day: String,
+    /// When it was last cleared.
+    #[serde(default)]
+    since: u64,
     /// Minutes since midnight.
     pub all: Vec<(u16, What)>,
 }
@@ -59,22 +63,39 @@ fn read_in(file: &Path) -> Diary {
 pub fn clear() -> Result<(), String> {
     let file = file().ok_or("no settings folder")?;
     let _one = config::lock(&file)?;
-    match std::fs::remove_file(file) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
-        _ => Ok(()),
-    }
+    let empty = Diary {
+        day: platform::clock().day,
+        since: now(),
+        all: vec![],
+    };
+    let text = serde_json::to_string(&empty).map_err(|e| e.to_string())?;
+    link::write_private(&file, &text).map_err(|e| e.to_string())
 }
 
-type Note = (u16, Option<isize>, What);
+/// Milliseconds, to tell what is from before Clear.
+fn now() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |d| d.as_millis() as u64)
+}
+
+struct Note {
+    at: u64,
+    day: String,
+    minute: u16,
+    window: Option<isize>,
+    what: What,
+}
 
 /// One after the other, as asking a browser whether its window is private takes a
 /// while and the steps must not overtake what was asked.
 static NOTES: LazyLock<Sender<Note>> = LazyLock::new(|| {
     let (tx, rx) = channel::<Note>();
     std::thread::spawn(move || {
-        for (minute, window, what) in rx {
-            if window.is_none_or(platform::may_note) {
-                write(minute, what);
+        for note in rx {
+            if note.window.is_none_or(platform::may_note)
+                && let Some(file) = file()
+            {
+                write(&file, note);
             }
         }
     });
@@ -83,18 +104,28 @@ static NOTES: LazyLock<Sender<Note>> = LazyLock::new(|| {
 
 /// `window`: where the user was when they asked. Nothing is kept of a private one.
 pub fn note(window: Option<isize>, what: What) {
-    let _ = NOTES.send((platform::clock().minute, window, what));
+    let clock = platform::clock();
+    let _ = NOTES.send(Note {
+        at: now(),
+        day: clock.day,
+        minute: clock.minute,
+        window,
+        what,
+    });
 }
 
-fn write(minute: u16, what: What) {
-    let Some(file) = file() else { return };
-    let _one = config::lock(&file);
-    let mut diary = read_in(&file);
-    diary.day = platform::clock().day;
-    diary.add(minute, what);
+fn write(file: &PathBuf, note: Note) {
+    let _one = config::lock(file);
+    let mut diary = read_in(file);
+    // It waited over midnight, or while the user cleared the list.
+    if note.day != platform::clock().day || note.at < diary.since {
+        return;
+    }
+    diary.day = note.day;
+    diary.add(note.minute, note.what);
     if let Ok(text) = serde_json::to_string(&diary) {
         // Work goes on without it.
-        let _ = link::write_private(&file, &text);
+        let _ = link::write_private(file, &text);
     }
 }
 
@@ -105,9 +136,9 @@ impl Diary {
             asked => asked,
         };
         match (self.all.last_mut(), what) {
-            // Its first words were done while the user still spoke.
+            // Its first words were done while the user still spoke, or it was handed on.
             (Some((at, What::Asked(first))), What::Asked(all))
-                if minute.abs_diff(*at) < 2 && all.len() > first.len() && all.starts_with(&*first) =>
+                if minute.abs_diff(*at) < 2 && all.len() >= first.len() && all.starts_with(&*first) =>
             {
                 *first = all;
             }
@@ -174,7 +205,7 @@ mod tests {
         assert_eq!(hand::shown_as(r#"press "Sign in""#), r#"press "Sign in""#);
         assert_eq!(hand::shown_as("press ctrl+s"), "press ctrl+s");
         assert_eq!(hand::shown_as("open"), "open");
-        for one_by_one in ["press s", "press shift+S", r#"press "4""#] {
+        for one_by_one in ["press s", "press shift+S", "press RightShift+s", r#"press "4""#] {
             assert_eq!(hand::shown_as(one_by_one), "another step");
         }
         for (place, shown) in [
@@ -215,7 +246,7 @@ mod tests {
         let file = std::env::temp_dir().join(format!("spacelaunch-diary-{}", std::process::id()));
         let mut d = Diary {
             day: platform::clock().day,
-            all: vec![],
+            ..Diary::default()
         };
         d.add(1, What::Asked("today".into()));
         std::fs::write(&file, serde_json::to_string(&d).unwrap()).unwrap();
@@ -224,6 +255,32 @@ mod tests {
         std::fs::write(&file, serde_json::to_string(&d).unwrap()).unwrap();
         assert!(read_in(&file).all.is_empty());
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn leaves_out_what_waited_too_long() {
+        let file = std::env::temp_dir().join(format!("spacelaunch-diary-late-{}", std::process::id()));
+        let note = |at, day: &str| Note {
+            at,
+            day: day.into(),
+            minute: 1,
+            window: None,
+            what: What::Asked("late".into()),
+        };
+        let today = platform::clock().day;
+        let mut cleared = Diary {
+            day: today.clone(),
+            since: 50,
+            ..Diary::default()
+        };
+        std::fs::write(&file, serde_json::to_string(&cleared).unwrap()).unwrap();
+        write(&file, note(49, &today));
+        write(&file, note(51, "2020-01-01"));
+        assert_eq!(read_in(&file), cleared);
+        write(&file, note(51, &today));
+        cleared.all = vec![(1, What::Asked("late".into()))];
+        assert_eq!(read_in(&file), cleared);
+        std::fs::remove_file(&file).unwrap();
     }
 
     #[test]

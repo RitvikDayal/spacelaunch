@@ -668,6 +668,7 @@ pub fn typed(raw: &str) -> Option<String> {
 /// password in a plain field. What this does not know is not shown.
 pub fn shown_as(raw: &str) -> String {
     let is_one = |t: &str| t.chars().count() == 1;
+    let is_shift = |k: &String| k.to_lowercase().ends_with("shift");
     // Told by the parts that work without lines.
     if ["open", "delegate", "sessions"].contains(&raw) {
         return raw.into();
@@ -690,10 +691,7 @@ pub fn shown_as(raw: &str) -> String {
     match lines::parse(raw.trim()) {
         Ok(Line::Type { .. } | Line::TypeElement { .. }) => "type".into(),
         // One letter after the other can be a password too.
-        Ok(Line::Press { keys })
-            if keys.iter().any(|k| !is_one(k) && !k.eq_ignore_ascii_case("shift"))
-                || keys.iter().all(|k| k.eq_ignore_ascii_case("shift")) =>
-        {
+        Ok(Line::Press { keys }) if keys.iter().any(|k| !is_one(k) && !is_shift(k)) || keys.iter().all(is_shift) => {
             format!("press {}", keys.join("+"))
         }
         Ok(Line::Open { target }) => format!("open {target}"),

@@ -679,12 +679,14 @@ impl Orb {
         self.guide.as_ref().is_some_and(|g| g.step != Step::Practice)
     }
 
-    fn open_settings(&mut self, page: &[&str]) {
+    fn open_settings(&mut self, page: &[&str]) -> bool {
         platform::let_others_show();
         let us = std::env::current_exe();
         if let Err(e) = us.and_then(|us| Command::new(us).arg("settings").args(page).spawn()) {
             self.show(State::Stopped, format!("Settings did not open: {e}"));
+            return false;
         }
+        true
     }
 
     fn start_guide(&mut self) {
@@ -760,7 +762,7 @@ impl Orb {
                     self.show(State::Stopped, e);
                 }
             }
-            Some(_) if settings => self.open_settings(&[]),
+            Some(_) if settings => _ = self.open_settings(&[]),
             Some(_) => {}
             None => self.show(State::Done, "I\u{2019}m here when you need me"),
         }
@@ -1043,10 +1045,11 @@ impl Orb {
         self.speaker.hush();
         if diary::is_asked(request) {
             self.typing = None;
-            self.open_settings(&["activity"]);
-            // Else the user's own window goes back in front of it.
-            self.front = None;
-            self.show(State::Done, "It is on the page Activity of the settings.");
+            if self.open_settings(&["activity"]) {
+                // Else the user's own window goes back in front of it.
+                self.front = None;
+                self.show(State::Done, "It is on the page Activity of the settings.");
+            }
             return true;
         }
         if limits::is_asked(request) {
@@ -1055,11 +1058,13 @@ impl Orb {
             return true;
         }
         // Sessions need no screen, so this never waits for what is on it.
+        let waiting = self.next.len();
         let took = self.wait_for(request, overheard)
             || self.order(request, overheard)
             || self.repeat(request, overheard)
             || self.submit_here(request);
-        if took {
+        // What waits is noted when it starts: the steps until then are not for it.
+        if took && self.next.len() == waiting {
             self.note_asked(request);
         }
         took
@@ -1365,6 +1370,7 @@ impl Orb {
         else {
             return;
         };
+        diary::note(asked_in, What::Asked(request.clone()));
         // Sessions need no window. When it is for none, it is about the one it was said in.
         if let Some(overheard) = order {
             let front = std::mem::replace(&mut self.front, asked_in);
