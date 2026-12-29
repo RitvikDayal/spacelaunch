@@ -70,14 +70,15 @@ pub const CORE_WINDOW_CLASS: &str = "Windows.UI.Core.CoreWindow";
 pub const FRAME_HOST_IMAGE: &str = "ApplicationFrameHost.exe";
 
 /// Top-level windows of the Windows shell that explorer.exe owns besides its
-/// folder windows: the desktop (Progman, WorkerW), the taskbars, and the
-/// desktop window's own class.
-pub const SHELL_CLASSES: [&str; 5] = [
+/// folder windows: the desktop (Progman, WorkerW), the taskbars, the desktop
+/// window's own class, and the bar between two windows that are side by side.
+pub const SHELL_CLASSES: [&str; 6] = [
     "Progman",
     "WorkerW",
     "Shell_TrayWnd",
     "Shell_SecondaryTrayWnd",
     "#32769",
+    "GhostDivider",
 ];
 
 /// The window class is one of the shell's desktop or taskbar windows.
@@ -889,6 +890,7 @@ mod shell_tests {
             "Shell_TrayWnd",
             "Shell_SecondaryTrayWnd",
             "#32769",
+            "GhostDivider",
         ] {
             assert!(is_shell_window(class), "{class}");
         }
