@@ -28,7 +28,14 @@ static RISKY: LazyLock<Regex> = LazyLock::new(|| {
         r"enviar|eliminar|borrar|pagar|comprar|aceptar|confirmar|excluir|apagar|remover|aceitar|",
         r"supprimer|envoyer|effacer|payer|acheter|accepter|confirmer|",
         r"hapus|kirim|bayar|beli|wyslij|usun|kup|sil|gonder|satin al|",
-        r"bhejo|bhej do|hatao|mitao|kharido|bhugtan)\b"
+        r"bhejo|bhej do|hatao|mitao|kharido|bhugtan|",
+        r"bestellen|akzeptieren|zustimmen|beenden|leeren|accepteren|akkoord|bevestigen|plaatsen|afrekenen|",
+        r"accetta|chiudi|svuota|pubblica|publicar|cerrar|vaciar|deletar|fechar|sair|publier|valider|fermer|quitter|vider|",
+        r"skicka|ta bort|betala|godk(ae|a)nn|radera|slet|slett|betal|fjern|poista|maksa|osta|",
+        r"usunac|zaplac|potwierdz|zamknij|akceptuj|zaloguj|zatwierdz|",
+        r"smazat|vymazat|odeslat|odoslat|odstranit|poslat|koupit|zaplatit|potvrdit|",
+        r"onayla|kabul et|kapat|temizle|trimite|sterge|cumpara|plateste|accepta|confirma|",
+        r"dzest|pirkt|apmaksat|trinti|siusti|pirkti|patvirtinti|elfogad|xoa|thanh toan|setuju|hantar|padam)\b"
     ))
     .unwrap()
 });
@@ -176,6 +183,14 @@ mod tests {
             "Bayar",
             "Usuń",
             "Bhejo",
+            "Bestellen",
+            "Ta bort",
+            "Poista",
+            "Zamknij",
+            "Zaplatit",
+            "Kabul et",
+            "Trimite",
+            "Pirkti",
             "PIN",
             "Account number",
             "Recovery phrase",
@@ -227,6 +242,11 @@ mod tests {
             "Uploads",
             "Block quote",
             "Drop shadow",
+            // Ordinary words of other languages do not.
+            "Wissen",
+            "Zoek",
+            "Anterior",
+            "Nowy",
         ] {
             assert!(reason(&button(n)).is_none(), "{n:?}");
         }
