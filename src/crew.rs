@@ -706,6 +706,19 @@ impl Deed {
     /// Do it, or only say what it would be. The answer is short enough to be read aloud.
     /// `wanted` turns false when the user stops it.
     pub fn act(self, settings: &Config, consent: Consent, wanted: &dyn Fn() -> bool) -> Result<String, String> {
+        // Looking up a session can take seconds, and the user can have chosen it since.
+        let shows_now = || !cfg!(test) && config::load().is_ok_and(|c| c.mode == Consent::Guide);
+        self.act_unless(settings, consent, wanted, &shows_now)
+    }
+
+    /// `shows_now`: whether the user chose "Only show me" by now.
+    fn act_unless(
+        self,
+        settings: &Config,
+        consent: Consent,
+        wanted: &dyn Fn() -> bool,
+        shows_now: &dyn Fn() -> bool,
+    ) -> Result<String, String> {
         if let (Consent::DryRun, Some((_, question))) = (consent, self.question()) {
             return Ok(format!("DRY RUN: would ask: {question}"));
         }
@@ -713,8 +726,6 @@ impl Deed {
         let ends = matches!(self, Deed::Stop(_) | Deed::Forget | Deed::ForgetEvery);
         const SHOWS: &str =
             "You chose \"Only show me\", so I start and tell no session anything. Right-click me to change that.";
-        // Looking up a session can take seconds, and the user can have chosen it since.
-        let shows_now = || !cfg!(test) && config::load().is_ok_and(|c| c.mode == Consent::Guide);
         if !ends && self.question().is_some() && (consent == Consent::Guide || shows_now()) {
             return Err(SHOWS.into());
         }
@@ -2460,6 +2471,11 @@ mod tests {
             terminal: false,
         };
         let refused = deed().act(&settings, Consent::Guide, &|| true).unwrap_err();
+        assert!(refused.contains("Only show me"), "{refused}");
+        // Chosen while the session was looked up.
+        let refused = deed()
+            .act_unless(&settings, Consent::NoAsk, &|| true, &|| true)
+            .unwrap_err();
         assert!(refused.contains("Only show me"), "{refused}");
         let said = deed().act(&settings, Consent::DryRun, &|| true).unwrap();
         assert!(said.starts_with("DRY RUN") && said.contains("add tests"), "{said}");

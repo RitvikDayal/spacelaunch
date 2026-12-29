@@ -136,6 +136,12 @@ pub fn now_ms() -> u64 {
     since.map_or(0, |t| t.as_millis() as u64)
 }
 
+/// Whether a status is about the task that began then, and not one before it that was
+/// held up. One from after `now` is from before the clock was set back.
+pub fn is_about(sent: u64, began: u64, now: u64) -> bool {
+    (began..=now).contains(&sent)
+}
+
 /// Whether the last step was not done, for the orb that gave the task.
 pub fn undone(is: bool) {
     if BY_ORB.load(Relaxed) {
@@ -250,6 +256,13 @@ fn hear(mut s: TcpStream, key: &str, proof: &str, news: impl Fn(News)) -> Option
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_status_that_was_held_up_is_not_about_the_next_task() {
+        assert!(super::is_about(100, 100, 100) && super::is_about(120, 100, 130));
+        assert!(!super::is_about(99, 100, 130), "from before the task");
+        assert!(!super::is_about(100, 50, 51), "the clock was set back");
+    }
+
     use super::*;
 
     fn talk(sent: &str, yes: bool) -> (Option<News>, String) {

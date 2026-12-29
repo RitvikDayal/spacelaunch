@@ -2496,8 +2496,7 @@ impl Orb {
     /// What a session says.
     fn hear(&mut self, n: News) {
         if let Some((undone, sent)) = n.undone {
-            // One that was held up is about the task before.
-            if n.by_orb && !n.no_ai && sent >= self.began {
+            if n.by_orb && !n.no_ai && link::is_about(sent, self.began, link::now_ms()) {
                 self.undone = undone;
             }
             return;

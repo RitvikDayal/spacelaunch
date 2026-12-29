@@ -187,21 +187,23 @@ pub fn is_about(name: &str, app: &str, title: &str) -> bool {
 }
 
 /// Held while an app's file is changed: the orb and an AI's session can do so at once.
-/// Without it, as on a disk that knows no locks, it goes on.
-fn lock() -> Option<fs::File> {
-    // Windows locks no file that is open only to append to it.
-    let path = match cfg!(test) {
+fn lock() -> Result<fs::File, String> {
+    lock_file(&match cfg!(test) {
         true => std::env::temp_dir().join("sl-test-skills.lock"),
-        false => crate::config::path()?.with_file_name("skills.lock"),
-    };
-    let file = fs::File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path)
-        .ok()?;
-    file.lock().ok()?;
-    Some(file)
+        false => crate::config::path()
+            .ok_or("no folder for the settings")?
+            .with_file_name("skills.lock"),
+    })
+}
+
+fn lock_file(path: &Path) -> Result<fs::File, String> {
+    // The first one of all comes before there are settings.
+    path.parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        // Windows locks no file that is open only to append to it.
+        .and_then(|()| fs::File::options().create(true).truncate(false).write(true).open(path))
+        .and_then(|f| f.lock().map(|()| f))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 impl Memory {
@@ -324,7 +326,7 @@ impl Memory {
         if name.is_empty() || app.chars().count() > 60 {
             return Err(SHORT.into());
         }
-        let _one_at_a_time = lock();
+        let _one_at_a_time = lock()?;
         let path = dir.join(format!("{name}.md"));
         let old = match fs::read_to_string(&path) {
             Ok(t) => t,
@@ -351,7 +353,7 @@ impl Memory {
     /// Take back a task that turned out wrong, when it still has just these steps.
     /// The rest of the file stays, and so does the same task in another file.
     pub fn forget(&self, app: &str, title: &str, task: &str, steps: &str) {
-        let _one_at_a_time = lock();
+        let Ok(_one_at_a_time) = lock() else { return };
         for name in self.apps().iter().filter(|n| is_about(n, app, title)) {
             let Some(path) = self.skills.as_ref().map(|d| d.join(format!("{name}.md"))) else {
                 return;
@@ -524,6 +526,18 @@ mod tests {
         );
         fs::remove_file(path).unwrap();
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn the_lock_holds_before_there_is_a_settings_folder() {
+        let d = std::env::temp_dir().join(format!("sl-lock-{}", std::process::id()));
+        let path = d.join("skills.lock");
+        let held = lock_file(&path).unwrap();
+        let other = fs::File::options().write(true).open(&path).unwrap();
+        assert!(other.try_lock().is_err());
+        drop((held, other));
+        fs::remove_file(&path).unwrap();
+        fs::remove_dir(d).unwrap();
     }
 
     #[test]
