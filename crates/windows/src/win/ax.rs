@@ -22,7 +22,7 @@ use spacelaunch_client_core::backend::{Accessibility, AxAction};
 use spacelaunch_client_core::plan::PlannedEvent;
 use spacelaunch_client_core::privacy::{AxNode, TargetBinding};
 use spacelaunch_client_core::protocol::AxElement;
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
@@ -40,7 +40,7 @@ use windows::Win32::UI::Accessibility::{
     UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETTEXTLENGTH,
+    GetForegroundWindow, GetWindowRect, IsWindowVisible, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETTEXTLENGTH,
 };
 use windows::core::{BSTR, Interface};
 
@@ -135,10 +135,7 @@ fn click_office_dialog(live: &IUIAutomationElement, target: TargetBinding) -> Op
     use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
     use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP};
     // The window that the button is in, whatever lies over it on the screen.
-    let hwnd = window_around(live)?;
-    if !probe::class_name(hwnd).starts_with("bosa_sdm") || probe::pid_of(hwnd) != target.pid || probe::is_aside(hwnd) {
-        return None;
-    }
+    let hwnd = window_around(live).filter(|h| is_office_dialog(*h, target))?;
     // SAFETY: property reads on a live element, and messages without pointers to a window
     // of the target.
     unsafe {
@@ -159,6 +156,10 @@ fn click_office_dialog(live: &IUIAutomationElement, target: TargetBinding) -> Op
             .try_for_each(|(m, held)| PostMessageW(Some(hwnd), m, WPARAM(held), place));
         Some(sent.map_err(err("act")))
     }
+}
+
+fn is_office_dialog(h: HWND, target: TargetBinding) -> bool {
+    probe::class_name(h).starts_with("bosa_sdm") && probe::pid_of(h) == target.pid && !probe::is_aside(h)
 }
 
 /// The nearest window that this control is in.
@@ -362,15 +363,20 @@ fn edit_window(e: &IUIAutomationElement, target: TargetBinding) -> Option<HWND> 
     (!h.0.is_null() && probe::pid_of(h) == target.pid && uia::types_by_message(&probe::class_name(h))).then_some(h)
 }
 
-/// The edit control inside a field that has no window of its own. Office's old dialogs show
-/// both, and the outer one takes a text without an error and does nothing with it.
+/// The edit control of a field in one of Office's old dialogs. The field has no window of its
+/// own, takes a text without an error, and does nothing with it; the control lies in it.
 fn inner_edit(e: &IUIAutomationElement, target: TargetBinding) -> Option<HWND> {
-    // SAFETY: plain calls on COM objects made here and a live element.
-    unsafe {
-        let client: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
-        let inner = client.ControlViewWalker().ok()?.GetFirstChildElement(e).ok()?;
-        edit_window(&inner, target)
-    }
+    let dialog = window_around(e).filter(|h| is_office_dialog(*h, target))?;
+    // SAFETY: a property read on a live element.
+    let field = unsafe { e.CurrentBoundingRectangle() }.ok()?;
+    probe::children(dialog).into_iter().find(|h| {
+        let mut r = RECT::default();
+        // SAFETY: plain questions, one with a valid out pointer.
+        let is_shown = unsafe { IsWindowVisible(*h).as_bool() && GetWindowRect(*h, &mut r).is_ok() };
+        is_shown
+            && (r.left >= field.left && r.top >= field.top && r.right <= field.right && r.bottom <= field.bottom)
+            && uia::types_by_message(&probe::class_name(*h))
+    })
 }
 
 /// One message, sent and waited for (so the text is in before the next

@@ -155,13 +155,18 @@ fn hosted(h: HWND, class: &str) -> Vec<(String, u32, isize)> {
     if class != winlist::FRAME_HOST_CLASS {
         return Vec::new();
     }
-    let mut children: Vec<HWND> = Vec::new();
-    // SAFETY: the callback only pushes into `children`, which outlives the call.
-    let _ = unsafe { EnumChildWindows(Some(h), Some(collect), LPARAM(&mut children as *mut Vec<HWND> as isize)) };
-    children
+    children(h)
         .into_iter()
         .map(|c| (class_name(c), pid_of(c), c.0 as isize))
         .collect()
+}
+
+/// All windows inside this one.
+pub fn children(h: HWND) -> Vec<HWND> {
+    let mut all: Vec<HWND> = Vec::new();
+    // SAFETY: the callback only pushes into `all`, which outlives the call.
+    let _ = unsafe { EnumChildWindows(Some(h), Some(collect), LPARAM(&mut all as *mut Vec<HWND> as isize)) };
+    all
 }
 
 /// The app process a top-level window belongs to, and the window UI
