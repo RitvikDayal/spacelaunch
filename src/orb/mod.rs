@@ -2599,7 +2599,8 @@ impl Orb {
     fn let_clicks_through(&mut self, ctx: &Context, pointer: Pos2, orb: Pos2, panel: Option<Rect>) {
         let busy = self.press.since.is_some() || self.held_at.is_some() || egui::Popup::is_any_open(ctx);
         self.near = pointer.distance(orb) < self.reach();
-        let acts = self.acted.is_some_and(|t| t.elapsed() < LET_BY);
+        // A click on "Allow" must never go to what is under it.
+        let acts = self.questions.is_empty() && self.acted.is_some_and(|t| t.elapsed() < LET_BY);
         let ours = busy || !acts && (self.near || panel.is_some_and(|r| r.contains(pointer)));
         if ours == self.through {
             self.through = !ours;

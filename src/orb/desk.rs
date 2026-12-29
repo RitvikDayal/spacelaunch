@@ -22,7 +22,7 @@ mod os {
         FindWindowW, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId,
         HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindow, PostMessageW, SPI_GETCLIENTAREAANIMATION, SW_SHOWNOACTIVATE,
         SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindow,
-        SystemParametersInfoW, WM_MOUSEMOVE, WS_EX_TOPMOST,
+        SystemParametersInfoW, WM_MOUSEMOVE, WS_EX_TOPMOST, WindowFromPoint,
     };
     use windows::core::{HSTRING, w};
 
@@ -60,7 +60,9 @@ mod os {
             let Ok(h) = FindWindowW(None, &HSTRING::from(title)) else {
                 return;
             };
-            if GetCursorPos(&mut p).is_ok() && ScreenToClient(h, &mut p).as_bool() {
+            // Where another window covers it, Windows says at once that the pointer
+            // left, and this would go on without end.
+            if GetCursorPos(&mut p).is_ok() && WindowFromPoint(p) == h && ScreenToClient(h, &mut p).as_bool() {
                 // The same place as the last one would count for nothing.
                 for x in [p.x + 1, p.x] {
                     let place = (p.y << 16) | (x & 0xffff);

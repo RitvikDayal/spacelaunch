@@ -22,7 +22,7 @@ use windows::Win32::UI::Controls::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetLastInputInfo, INPUT, INPUT_0, INPUT_MOUSE, LASTINPUTINFO, MOUSE_EVENT_FLAGS,
     MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK,
-    MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Input::Pointer::{
     InjectSyntheticPointerInput, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_UP,
@@ -504,6 +504,14 @@ impl Tip for SyntheticPen {
     }
 }
 
+/// A button of the mouse is down: what it holds would be dragged along.
+fn is_held() -> bool {
+    // SAFETY: only reads key state.
+    [VK_LBUTTON, VK_RBUTTON]
+        .iter()
+        .any(|k| unsafe { GetAsyncKeyState(k.0.into()) } < 0)
+}
+
 /// The user's own mouse, for apps that take nothing else. It is theirs again
 /// the moment they touch it.
 struct RealMouse {
@@ -687,8 +695,8 @@ fn draw(
                     return Err(COVERED.into());
                 }
                 pen.go(at, Touch::Move)?;
+                go_on()?;
             }
-            go_on()?;
         }
         pen.go(stroke[stroke.len() - 1], Touch::Up)?;
         std::thread::sleep(PEN_PAUSE);
@@ -703,10 +711,13 @@ fn draw(
         }
         // Chromium takes each message it is sent for one of the pen's, and ignores the
         // clicks and scrolls among them, until a mouse really moves over it.
-        if pointer().is_ok_and(|now| is_near(now, *end) || is_near(now, home)) {
+        if pointer().is_ok_and(|now| is_near(now, *end) || is_near(now, home)) && !is_held() {
             let mut mouse = RealMouse::take()?;
             for at in [(end.0 - 1, end.1), home] {
-                mouse.send(at, MOUSE_EVENT_FLAGS(0))?;
+                // What is drawn stays drawn, also when the user has the mouse or the PC is locked.
+                if mouse.go(at, Touch::Move).is_err() {
+                    break;
+                }
                 std::thread::sleep(PEN_PAUSE * 8);
             }
         }
