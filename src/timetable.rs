@@ -77,15 +77,25 @@ static EVERY: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
         r"^(?:every|each) (monday (?:to|through) friday|(?:(?:mon|tues|wednes|thurs|fri|satur|sun)days?(?:,? and |, | )?)+|day|weekday|weekend|morning|evening|afternoon|night)",
         r"( morning| afternoon| evening| night)?,?(?: at (noon|midnight|(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)",
-        r"(?:[:.]\d{2}| (?:ten|fifteen|twenty|thirty|forty[ -]five|forty|fifty))?",
+        r"(?:[:.-]\d{2}|[ -](?:ten|fifteen|twenty|thirty|forty[ -]five|forty|fifty))?",
         r"(?:\s?(?:[ap]\.?m\b\.?|o['\u{2019}]?clock))?)(?: (?:in the |at )(morning|afternoon|evening|night))?)?",
-        r"[,:.\u{2026}]*(?:\s+(?:then )?(\S.*))?$"
+        // The speech model sometimes joins the time to the next word: "at nine-start".
+        r"[,:.\u{2026}]*(?:(?:\s+|-)(?:then )?(\S.*))?$"
     ))
 });
+/// What the speech model writes for "every weekday at nine" with some voices.
+static MISHEARD: LazyLock<Regex> = LazyLock::new(|| re(r"^every week they (?:add|at) (.+)$"));
+static ORDER: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^(?:start|launch|run|open|stop|close|ask|tell|use|have|get|let|refresh|update|check|send|make|write|play|show)\b",
+    )
+});
+/// "9-10" is a range, "9-30" a time.
+static RANGE: LazyLock<Regex> = LazyLock::new(|| re(r"^[a-z0-9]+-(?:0\d|1[0-46-9]|2[0-4]|ten|twenty)"));
 /// How many are unread.
 static COUNT: LazyLock<Regex> = LazyLock::new(|| re(r"\s*\(\d[\d.,]*\+?\)"));
 static CLOCK: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"^([a-z]+|\d{1,2})(?:[:. ](\d{2}|(?:ten|fif|twen|thir|for)\S*(?: five)?))?(?:\s?([ap])\.?m\.?|\s?o\S*clock)?$")
+    re(r"^([a-z]+|\d{1,2})(?:[:. -](\d{2}|(?:ten|fif|twen|thir|for)\S*(?: five)?))?(?:\s?([ap])\.?m\.?|\s?o\S*clock)?$")
 });
 
 fn re(pattern: &str) -> Regex {
@@ -94,6 +104,15 @@ fn re(pattern: &str) -> Regex {
 
 /// When, and the words after it. None in the first: the time is missing or not clear.
 pub fn heard(said: &str) -> Option<(Option<Times>, &str)> {
+    if let Some(c) = MISHEARD.captures(said) {
+        let meant = format!("every weekday at {}", &c[1]);
+        let (times, rest) = heard(&meant)?;
+        // "Every week they add nine new products" is about something else.
+        let is_order = rest.is_empty() || ORDER.is_match(rest);
+        return times
+            .filter(|_| is_order)
+            .map(|t| (Some(t), &said[said.len() - rest.len()..]));
+    }
     let c = EVERY.captures(said)?;
     let part = c
         .get(4)
@@ -126,6 +145,7 @@ fn minute(said: &str, part: &str) -> Option<u16> {
     match said.as_str() {
         "noon" => return Some(12 * 60),
         "midnight" => return Some(0),
+        range if RANGE.is_match(range) => return None,
         _ => {}
     }
     let c = CLOCK.captures(&said)?;
@@ -395,10 +415,39 @@ mod tests {
             "every Monday night at 12",
             "every Friday night at 2",
             "every day at 9:75",
+            "every day at 9-17",
+            "every weekday at nine-ten",
+            "every weekday at 9-10am",
         ] {
             let said = format!("{unclear}, {start}");
             assert!(heard(&said).is_none_or(|(t, _)| t.is_none()), "{said}");
         }
+        // As the speech model wrote it, from a computer voice.
+        let (times, rest) = heard("Every weekday at nine-start Claude in web to run the tests.").unwrap();
+        assert_eq!(times.map(|t| t.to_string()).as_deref(), Some("Every weekday at 9:00"));
+        assert_eq!(rest, "start Claude in web to run the tests.");
+        for (at, time) in [
+            ("nine-thirty", "9:30"),
+            ("9-30", "9:30"),
+            ("nine-fifteen,", "9:15"),
+            ("7-45 pm", "19:45"),
+            ("9.30", "9:30"),
+        ] {
+            for day in ["weekday at", "week they add"] {
+                let said = format!("Every {day} {at} start Claude in web.");
+                let (times, rest) = heard(&said).unwrap();
+                assert_eq!(times.unwrap().to_string(), format!("Every weekday at {time}"), "{said}");
+                assert_eq!(rest, "start Claude in web.", "{said}");
+            }
+        }
+        let (times, rest) = heard("every day add 10 rows to the sheet").unwrap();
+        assert!(times.is_none() && rest == "add 10 rows to the sheet", "{rest}");
+        let (times, _) = heard("every Friday add two hours to my timesheet").unwrap();
+        assert!(times.is_none());
+        assert_eq!(
+            heard("every week they add nine new products, make a chart of that"),
+            None
+        );
         for other in ["everyone at 9 start", "every file in the folder", "at 9 every day"] {
             assert_eq!(heard(other), None, "{other}");
         }

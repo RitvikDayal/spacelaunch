@@ -984,7 +984,31 @@ fn is_known(roots: &[PathBuf], wanted: &str) -> bool {
         && levels(roots)
             .iter()
             .flatten()
-            .any(|p| bare(&last_part(p)).contains(&name))
+            .any(|p| is_near(&bare(&last_part(p)), &name))
+}
+
+/// The name has the other in it, or the speech model spelled a longer name nearly
+/// right: "Spassa Launch" for spacelaunch. At most one change in four letters.
+fn is_near(name: &str, said: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (name.chars().collect(), said.chars().collect());
+    if name.contains(said) {
+        return true;
+    }
+    if b.len() < 6 {
+        return false;
+    }
+    // Edit distance, one row at a time.
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut last = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let here = row[j + 1];
+            row[j + 1] = (last + usize::from(x != y)).min(row[j] + 1).min(here + 1);
+            last = here;
+        }
+    }
+    row[b.len()] <= a.len().max(b.len()) / 4
 }
 
 /// The project folder with this name, or this path when it is inside one of `roots`.
@@ -1016,7 +1040,7 @@ fn folder(roots: &[PathBuf], wanted: &str) -> Result<PathBuf, String> {
     }
     // Never a guess: it would work in the wrong place.
     let near = levels.iter().flatten().map(|p| last_part(p));
-    let near: Vec<_> = near.filter(|n| bare(n).contains(&name)).take(5).collect();
+    let near: Vec<_> = near.filter(|n| is_near(&bare(n), &name)).take(5).collect();
     Err(match &near[..] {
         [] => format!("No project is called {wanted}."),
         n => format!("No project is called {wanted}. There is {}.", n.join(", ")),
@@ -1865,6 +1889,15 @@ mod tests {
         ] {
             assert_eq!(hear(other), None, "{other}");
         }
+        // A misheard name stays a repeat, so no AI starts it now, and nothing runs in a guessed folder.
+        let misheard = hear("Every weekday at 9 start Claude in Money Manger to run the tests.");
+        let Some(misheard @ Order::Every(Some(_), _)) = misheard else {
+            panic!("not heard: {misheard:?}")
+        };
+        let told = look_up(&misheard, &settings, false).err().unwrap_or_default();
+        assert!(told.ends_with("There is money-manager."), "{told}");
+        assert!(is_near("spacelaunch", "spassalaunch") && is_near("web", "we"));
+        assert!(!is_near("work", "word") && !is_near("spacelaunch", "spaceship"));
         assert_eq!(hear("forget what repeats"), Some(Order::ForgetEvery));
         let none = config::parse("{}").unwrap();
         assert_eq!(heard("forget what repeats", &none), Some(Order::ForgetEvery));
