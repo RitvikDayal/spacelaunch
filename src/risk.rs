@@ -29,19 +29,23 @@ static RISKY: LazyLock<Regex> = LazyLock::new(|| {
         r"supprimer|envoyer|effacer|payer|acheter|accepter|confirmer|",
         r"hapus|kirim|bayar|beli|wyslij|usun|kup|sil|gonder|satin al|",
         r"bhejo|bhej do|hatao|mitao|kharido|bhugtan|",
-        r"bestellen|akzeptieren|zustimmen|beenden|leeren|accepteren|akkoord|bevestigen|plaatsen|afrekenen|",
-        r"accetta|chiudi|svuota|pubblica|publicar|cerrar|vaciar|deletar|fechar|sair|publier|valider|fermer|quitter|vider|",
-        r"skicka|ta bort|betala|godk(ae|a)nn|radera|slet|slett|betal|fjern|poista|maksa|osta|",
-        r"usunac|zaplac|potwierdz|zamknij|akceptuj|zaloguj|zatwierdz|",
-        r"smazat|vymazat|odeslat|odoslat|odstranit|poslat|koupit|zaplatit|potvrdit|",
-        r"onayla|kabul et|kapat|temizle|trimite|sterge|cumpara|plateste|accepta|confirma|",
-        r"dzest|pirkt|apmaksat|trinti|siusti|pirkti|patvirtinti|elfogad|xoa|thanh toan|setuju|hantar|padam)\b"
+        r"bestellen|akzeptieren|zustimmen|beenden|leeren|accepteren|akkoord|bevestigen|bestelling plaatsen|afrekenen|sluiten|afsluiten|versturen|(gegevens|alles) wissen|",
+        r"accetta|chiudi|svuota|pubblica|esci|vaciar|deletar|fermer|",
+        r"skicka|ta bort|betala|godkend|godkjenn|acceptera|radera|slet|slett|luk|lukk|bekreft|betal|fjern|poista|sulje|vahvista|maksa|^osta|",
+        r"zamknij|akceptuj|zaloguj|",
+        r"smazat|vymazat|odeslat|odstranit|poslat|koupit|zaplatit|potvrdit|",
+        r"onayla|kabul et|kapat|temizle|trimite|accepta|confirma|",
+        r"pirkt|trinti|pirkti|patvirtinti|elfogad(om)?|thanh toan|setuju|hantar|tutup|keluar|^padam$)\b"
     ))
     .unwrap()
 });
 /// In a link these are orders only at the start: further on they are part of a headline.
 static RISKY_NOT_IN_HEADLINES: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(destroy|deploy|upload|wipe|sell|reserve|reveal|ban|revert|roll ?back)\b").unwrap()
+    Regex::new(concat!(
+        r"(?i)\b(destroy|deploy|upload|wipe|sell|reserve|reveal|ban|revert|roll ?back|",
+        r"quitter|sair|cerrar|fechar|publier|publicar|valider|vider)\b"
+    ))
+    .unwrap()
 });
 /// The user's own words that must ask, lowercase.
 static ALWAYS_ASK: OnceLock<Vec<String>> = OnceLock::new();
@@ -191,6 +195,16 @@ mod tests {
             "Kabul et",
             "Trimite",
             "Pirkti",
+            "Godkend",
+            "Godkjenn",
+            "Sluiten",
+            "Bekreft",
+            "Esci",
+            "Tutup",
+            "Elfogadom",
+            "Quitter",
+            "Publicar",
+            "Gegevens wissen",
             "PIN",
             "Account number",
             "Recovery phrase",
@@ -244,6 +258,8 @@ mod tests {
             "Drop shadow",
             // Ordinary words of other languages do not.
             "Wissen",
+            "Plaatsen",
+            "Play Padam Padam",
             "Zoek",
             "Anterior",
             "Nowy",
@@ -258,6 +274,8 @@ mod tests {
             "Federal Reserve raises rates",
             "How to sell on eBay",
             "Last upload date",
+            "Il va quitter le PSG",
+            "La empresa va a cerrar tres fabricas",
         ] {
             assert!(reason(&link(n)).is_none(), "{n:?}");
         }
