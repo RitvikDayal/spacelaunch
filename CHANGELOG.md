@@ -4,6 +4,10 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**New**
+- "In this app, always ..." or "note for this app: ...": every AI is told so whenever it works in that app, or on that site. The notes are lines in the app's text file, which you can edit.
+- "Skip the ad" presses the button at once, without an AI.
+
 ## 0.14.1 (2026-12-29)
 
 It tells you on your phone when it needs you, repeats what it has learned, and shows what it did today. Scrolling works again right after you click the orb.

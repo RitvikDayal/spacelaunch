@@ -11,6 +11,7 @@ const LONGEST_RECALL: usize = 8000;
 const LONGEST_STEPS: usize = 2000;
 const LONGEST_FILE: u64 = 1024 * 1024;
 const FOUND: usize = 5;
+const SHORT: &str = "app and task must be short names";
 
 /// How to use a computer at all; also a skill other AI apps can load.
 /// `instructions` are the user's own, for every request.
@@ -235,14 +236,36 @@ impl Memory {
 
     /// Write one task into the app's file; the rest of the file stays.
     pub fn learn(&self, app: &str, task: &str, steps: &str) -> Result<PathBuf, String> {
-        let dir = self.skills.as_ref().ok_or("there is no folder for skills")?;
-        let (app, task, steps) = (one_line(app), one_line(task), steps.trim());
-        let name = slug(&app);
-        if name.is_empty() || app.chars().count() > 60 || task.is_empty() || task.chars().count() > 100 {
-            return Err("app and task must be short names".into());
+        let (task, steps) = (one_line(task), steps.trim());
+        if task.is_empty() || task.chars().count() > 100 {
+            return Err(SHORT.into());
         }
         if steps.is_empty() || steps.chars().count() > LONGEST_STEPS {
             return Err(format!("steps must be text of at most {LONGEST_STEPS} characters"));
+        }
+        self.edit(app, |old| with_section(old, &task, steps))
+    }
+
+    /// Keep one line that every AI gets with this app, before its tasks.
+    pub fn note(&self, app: &str, note: &str) -> Result<PathBuf, String> {
+        const LONGEST: usize = 200;
+        let note = one_line(note);
+        if note.is_empty() || note.chars().count() > LONGEST {
+            return Err(format!("a note for an app has at most {LONGEST} characters"));
+        }
+        self.edit(app, |old| {
+            let (before, tasks) = old.split_at(old.find("\n## ").unwrap_or(old.len()));
+            format!("{}\n\n- {note}\n{tasks}", before.trim_end())
+        })
+    }
+
+    /// Change the file of an app, which may not be there yet.
+    fn edit(&self, app: &str, change: impl FnOnce(&str) -> String) -> Result<PathBuf, String> {
+        let dir = self.skills.as_ref().ok_or("there is no folder for skills")?;
+        let app = one_line(app);
+        let name = slug(&app);
+        if name.is_empty() || app.chars().count() > 60 {
+            return Err(SHORT.into());
         }
         let path = dir.join(format!("{name}.md"));
         let old = match fs::read_to_string(&path) {
@@ -257,7 +280,7 @@ impl Memory {
             // Writing now would lose what is there.
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
-        let new = with_section(&old, &task, steps);
+        let new = change(&old);
         // A crash half way must not leave half a file.
         let part = dir.join(format!("{name}.md.part"));
         fs::create_dir_all(dir)
@@ -404,6 +427,24 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_note_goes_before_the_tasks_and_comes_with_the_app() {
+        let dir = std::env::temp_dir().join(format!("sl-note-{}", std::process::id()));
+        let m = Memory {
+            skills: Some(dir.clone()),
+            notes: None,
+        };
+        m.learn("Excel", "sort", "press \"Sort\"").unwrap();
+        m.note("Excel", "always use tables").unwrap();
+        let path = m.note("Excel", "## never\nmerge cells").unwrap();
+        let text = m.recall("Excel", "");
+        let at = |t: &str| text.find(t).unwrap_or_else(|| panic!("{t} in {text}"));
+        assert!(at("- always use tables") < at("- ## never merge cells") && at("- ## never") < at("\n## sort"));
+        assert!(m.note("Excel", &"x".repeat(201)).is_err());
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]

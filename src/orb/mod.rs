@@ -35,7 +35,7 @@ use crate::agent::Model;
 use crate::config::{self, Agent, Config};
 use crate::crew;
 use crate::diary::{self, What};
-use crate::hand::Consent;
+use crate::hand::{Consent, is_browser};
 use crate::instant::{self, Overheard, PEEK, Plan};
 use crate::keys;
 use crate::limits;
@@ -43,6 +43,7 @@ use crate::link::{self, News, State};
 use crate::phone;
 use crate::platform::{self, ASK_SECONDS};
 use crate::practice::{Doing, NOT_KEPT, Practice};
+use crate::sites;
 use crate::timetable;
 use crate::until;
 use brain::{Answer, Brain, Said};
@@ -1057,6 +1058,11 @@ impl Orb {
             self.say(&limits::answer());
             return true;
         }
+        if let Some(note) = instant::note_for_app(request) {
+            self.typing = None;
+            self.keep_note(&note, overheard);
+            return true;
+        }
         // Sessions need no screen, so this never waits for what is on it.
         let waiting = self.next.len();
         let took = self.wait_for(request, overheard)
@@ -1068,6 +1074,30 @@ impl Orb {
             self.note_asked(request);
         }
         took
+    }
+
+    /// "In this app, always ...": every AI gets it with the app the user is in, or the site.
+    fn keep_note(&mut self, note: &str, overheard: bool) {
+        if overheard {
+            // It stays for good, and a video can have said it.
+            return self.show(
+                State::Stopped,
+                "Click me and type that, or turn hands-free off and say it again.",
+            );
+        }
+        let Some(app) = self.front.and_then(platform::app_of) else {
+            return self.show(
+                State::Stopped,
+                "I do not see which app you mean. Click into it and say it again.",
+            );
+        };
+        let title = platform::title(&app).unwrap_or_default();
+        let site = if is_browser(&app) { sites::shown(&title) } else { None };
+        let about = site.unwrap_or(&app);
+        match config::load().and_then(|c| c.memory().note(about, note)) {
+            Ok(_) => self.say(&format!("Noted for {about}: {note}")),
+            Err(e) => self.show(State::Stopped, shorten(&e)),
+        }
     }
 
     /// For the page Activity.

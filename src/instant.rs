@@ -72,7 +72,7 @@ static YES: LazyLock<Regex> = LazyLock::new(|| {
 static STOP: LazyLock<Regex> = LazyLock::new(|| re(r"^stop(?:[,.!]? stop)*\?*$"));
 static NO: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:no|nope|don't|do not|cancel|stop|never)\b"));
 /// The same button is called differently from app to app.
-static BUTTONS: LazyLock<[(Regex, &[&str]); 4]> = LazyLock::new(|| {
+static BUTTONS: LazyLock<[(Regex, &[&str]); 5]> = LazyLock::new(|| {
     [
         (re("^(?:go )?back$"), &["Back"]),
         (re("^go forward$"), &["Forward"]),
@@ -81,6 +81,10 @@ static BUTTONS: LazyLock<[(Regex, &[&str]); 4]> = LazyLock::new(|| {
             &["Refresh", "Reload", "Reload this page"],
         ),
         (re("^(?:open )?(?:a )?new tab$"), &["New Tab", "Open a new tab"]),
+        (
+            re("^skip (?:the |this |these )?(?:ads?|advert|commercial)$"),
+            &["Skip Ad", "Skip Ads", "Skip"],
+        ),
     ]
 });
 pub static SEARCH: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:search(?: for)?|look (?:for|up)|find)\b"));
@@ -118,6 +122,19 @@ static TEACH: LazyLock<Regex> = LazyLock::new(|| {
 static WITH_WORDS: LazyLock<Regex> = LazyLock::new(|| {
     re(r"^(?:ask|dictate|email|find|look up|message|play|post|reply|say|search|send|tell|text|type|write)\b")
 });
+
+static APP_NOTE: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^(?:note for this (?:app|site|page|website)[:,]? (?P<note>.+)|in this (?:app|site|website),? (?P<rule>(?:always|never) .+))$",
+    )
+});
+
+/// What the user wants every AI to know about the app they are in.
+pub fn note_for_app(request: &str) -> Option<String> {
+    let said = plain(request);
+    let c = APP_NOTE.captures(&said)?;
+    Some(c.name("note").or(c.name("rule"))?.as_str().into())
+}
 
 /// The request without "and remember how to do this", when it ends so.
 pub fn taught(said: &str) -> Option<&str> {
@@ -594,6 +611,19 @@ pub fn serve(input: impl BufRead, mut output: impl Write, session: Session) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hears_a_note_for_the_app() {
+        for (said, note) in [
+            ("In this app, always use tables.", Some("always use tables")),
+            ("note for this site: prices are in rupees", Some("prices are in rupees")),
+            ("in this app find the total", None),
+            ("always use tables", None),
+        ] {
+            assert_eq!(note_for_app(said).as_deref(), note, "{said}");
+        }
+        assert!(matches!(plan("skip the ad", ""), Some(Plan::Press(n)) if n[0] == "Skip Ad"));
+    }
 
     #[test]
     fn a_title_cannot_add_steps() {
