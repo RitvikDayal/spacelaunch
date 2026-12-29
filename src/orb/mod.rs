@@ -899,7 +899,11 @@ impl Orb {
                 Some(Overheard::Stop | Overheard::No) => self.answer(false),
                 Some(Overheard::Request) => {
                     self.shown = self.pointed.take(Some(pointed::OLD));
-                    let _ = self.order(&t, true) || self.submit(&t, true);
+                    if self.order(&t, true) {
+                        self.note_asked(&t);
+                    } else {
+                        self.submit(&t, true);
+                    }
                 }
                 None => {}
             },
@@ -1045,11 +1049,23 @@ impl Orb {
             self.say(&limits::answer());
             return true;
         }
+        self.note_asked(request);
         // Sessions need no screen, so this never waits for what is on it.
         self.wait_for(request, overheard)
             || self.order(request, overheard)
             || self.repeat(request, overheard)
             || self.submit_here(request)
+    }
+
+    /// For the page Activity.
+    fn note_asked(&self, said: &str) {
+        let (front, said) = (self.front, said.to_string());
+        // Asking a browser whether its window is private takes a while.
+        std::thread::spawn(move || {
+            if front.is_none_or(platform::may_note) {
+                diary::note(What::Asked(said));
+            }
+        });
     }
 
     /// Whether this was "every weekday at 9, refresh my report", for the app the user is in.
@@ -1546,7 +1562,6 @@ impl Orb {
 
     /// Do the request without an AI when that is enough, else hand it to one.
     fn start(&mut self, request: &str) -> Result<(), String> {
-        diary::note(What::Asked(request.into()));
         let request = self.look_at(request);
         let memory = config::load().map(|c| c.memory()).unwrap_or_default();
         self.practice.is_wrong(&memory, &request.said);
@@ -1743,6 +1758,7 @@ impl Orb {
             ("", Some(b)) => b.ask(brain::DONE_SPEAKING),
             ("", None) => Err("The AI closed. Ask again.".into()),
             _ => {
+                self.note_asked(rest);
                 let request = self.look_at(rest);
                 self.wake(rest)
                     .and_then(|_| self.hand_over(request, brain::DONE_SPEAKING))
@@ -1973,7 +1989,10 @@ impl Orb {
             if can && self.wake_quick().and_then(|q| q.ask(&message)).is_ok() {
                 self.given = Some(request);
                 self.early.running = true;
-            } else if !self.part(request) {
+                self.note_asked(&said);
+            } else if self.part(request) {
+                self.note_asked(&said);
+            } else {
                 self.early.left.push(said);
             }
         }

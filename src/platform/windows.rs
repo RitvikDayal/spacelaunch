@@ -93,6 +93,11 @@ pub fn app_of(window: isize) -> Option<String> {
     (!is_password_manager(&path, "")).then(|| short_name(&path))
 }
 
+/// Whether to keep what the user asks there. Not in a password manager or a private window.
+pub fn may_note(window: isize) -> bool {
+    app_of(window).is_some_and(|app| !is_browser(&app) || !is_private(window, &probe::title(window)))
+}
+
 /// Their text is not among their controls.
 const TERMINALS: [&str; 3] = ["CASCADIA_HOSTING_WINDOW_CLASS", "ConsoleWindowClass", "mintty"];
 

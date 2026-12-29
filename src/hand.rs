@@ -664,6 +664,32 @@ pub fn typed(raw: &str) -> Option<String> {
     }
 }
 
+/// A line for the user to read later. Never what it typed: that can be a letter, or a
+/// password in a plain field. What this does not know is not shown.
+pub fn shown_as(raw: &str) -> String {
+    if let Some((name, what)) = by_name(raw) {
+        return match what {
+            Do::Press => format!("press {name:?}"),
+            Do::Double => format!("double-click {name:?}"),
+            Do::Fill(_) => format!("fill {name:?}"),
+            Do::Type(_) => format!("type into {name:?}"),
+        };
+    }
+    if draw::parse(raw).is_some() {
+        return "draw".into();
+    }
+    match lines::parse(raw.trim()) {
+        Ok(Line::Type { .. } | Line::TypeElement { .. }) => "type".into(),
+        // One letter after the other can be a password too.
+        Ok(Line::Press { keys }) if keys.iter().any(|k| k.chars().count() > 1) => format!("press {}", keys.join("+")),
+        Ok(Line::Open { target }) => format!("open {target}"),
+        Ok(Line::Scroll { .. }) => "scroll".into(),
+        Ok(Line::Drag { .. }) => "drag".into(),
+        Ok(Line::Click { .. } | Line::Double { .. } | Line::PressElement { .. }) => "click".into(),
+        _ => "another step".into(),
+    }
+}
+
 /// Told apart from a field's name.
 const TYPED: &str = "type, ";
 const CHECKED: &str = "check, ";

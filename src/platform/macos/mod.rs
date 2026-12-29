@@ -76,6 +76,11 @@ fn app_of_pid(pid: u32) -> Option<String> {
     (!is_secret(&path)).then(|| sys::app_name(&path))
 }
 
+// shortcut: private windows are not told apart here; do it when the list of the day gets used here.
+pub fn may_note(_: isize) -> bool {
+    true
+}
+
 /// The app a window belongs to, by the name `apps` gives it.
 pub fn app_of(window: isize) -> Option<String> {
     app_of_pid(sys::window(window as u32)?.pid)

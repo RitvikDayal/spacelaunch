@@ -217,7 +217,7 @@ struct Window {
     sends: Option<Receiver<Result<(), String>>>,
     own_phone: String,
     /// What was done today, and when that was read.
-    diary: (Diary, Instant),
+    diary: (Diary, Result<Vec<timetable::Entry>, String>, Instant),
     mics: Vec<String>,
     /// Read when they are first shown, because macOS needs a program for it.
     #[cfg(any(windows, target_os = "macos"))]
@@ -232,6 +232,11 @@ struct Window {
     getting: Option<Arc<AtomicU32>>,
     tx: Sender<Models>,
     rx: Receiver<Models>,
+}
+
+/// What was done today, what repeats, and when that was read.
+fn day() -> (Diary, Result<Vec<timetable::Entry>, String>, Instant) {
+    (diary::read(), config::load().map(|c| c.repeat), Instant::now())
 }
 
 /// Open the settings, on the page with this name.
@@ -433,7 +438,7 @@ impl Window {
             phone: (phone::address().is_some(), false),
             sends: None,
             own_phone: String::new(),
-            diary: (diary::read(), Instant::now()),
+            diary: day(),
             mics: orb::microphones(),
             #[cfg(any(windows, target_os = "macos"))]
             voices: None,
@@ -1353,12 +1358,17 @@ impl Window {
     fn activity(&mut self, ui: &mut Ui) {
         head(ui, "Activity", "What repeats, and what was done today.");
         ui.label(RichText::new("Repeats").strong());
-        // Read each time: the orb adds to it while this is open.
-        let repeats = config::load().map(|c| c.repeat).unwrap_or_default();
-        if repeats.is_empty() {
-            soft(ui, "Nothing yet. Say \"every weekday at 9, ...\" to the orb.");
+        // The orb adds to both while this is open.
+        if self.diary.2.elapsed() > Duration::from_secs(2) {
+            self.diary = day();
         }
-        for (i, e) in repeats.iter().enumerate() {
+        ui.ctx().request_repaint_after(Duration::from_secs(2));
+        match &self.diary.1 {
+            Err(e) => _ = ui.label(RichText::new(e).color(BAD)),
+            Ok(all) if all.is_empty() => soft(ui, "Nothing yet. Say \"every weekday at 9, ...\" to the orb."),
+            Ok(_) => {}
+        }
+        for (i, e) in self.diary.1.clone().unwrap_or_default().iter().enumerate() {
             let gone = ui.push_id(i, |ui| {
                 line(ui, WIDE_LABEL, &e.when.to_string(), |ui| {
                     let gone = ui.button("Remove").clicked();
@@ -1379,6 +1389,7 @@ impl Window {
                     Ok(()) => (GOOD, "Removed.".into()),
                     Err(e) => (BAD, e),
                 };
+                self.diary = day();
             }
         }
         ui.add_space(14.0);
@@ -1389,16 +1400,12 @@ impl Window {
                     Ok(()) => (GOOD, "Cleared.".into()),
                     Err(e) => (BAD, e),
                 };
-                self.diary.1 -= Duration::from_secs(5);
+                self.diary = day();
             }
         });
-        if self.diary.1.elapsed() > Duration::from_secs(2) {
-            self.diary = (diary::read(), Instant::now());
-        }
-        ui.ctx().request_repaint_after(Duration::from_secs(2));
         soft(
             ui,
-            "What you asked, and the steps in apps as they were really done. What was typed is not kept. It stays on this computer and is gone tomorrow.",
+            "Your requests in your own words, and the steps in apps as they were really done, without what was typed there. It stays on this computer and is deleted tomorrow, or the next time SpaceLaunch runs.",
         );
         ui.add_space(6.0);
         if self.diary.0.all.is_empty() {
@@ -1412,11 +1419,13 @@ impl Window {
         let starts: Vec<usize> = (0..all.len()).filter(is_start).collect();
         for (n, &from) in starts.iter().enumerate().rev() {
             let to = starts.get(n + 1).copied().unwrap_or(all.len());
-            for (i, (minute, what)) in all[from..to].iter().enumerate() {
+            let mut before = &u16::MAX;
+            for (minute, what) in &all[from..to] {
                 ui.horizontal(|ui| {
                     ui.set_height(20.0);
                     let at = format!("{}:{:02}", minute / 60, minute % 60);
-                    let at = RichText::new(if i == 0 { at } else { String::new() }).color(SOFT);
+                    let at = RichText::new(if minute != before { at } else { String::new() }).color(SOFT);
+                    before = minute;
                     ui.allocate_ui(egui::vec2(56.0, 20.0), |ui| {
                         ui.set_min_width(56.0);
                         ui.label(at);

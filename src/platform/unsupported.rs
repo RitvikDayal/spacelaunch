@@ -40,6 +40,11 @@ pub fn visit(_: &str, _: Option<&str>) -> Result<(), String> {
     Err(WHY.into())
 }
 
+// shortcut: private windows are not told apart here; do it when the list of the day gets used here.
+pub fn may_note(_: isize) -> bool {
+    true
+}
+
 /// shortcut: Windows only; without it the AI asks which app is meant.
 pub fn app_of(_: isize) -> Option<String> {
     None
