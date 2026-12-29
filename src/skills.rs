@@ -44,8 +44,8 @@ const COME_WITH: &[(&[&str], &str)] = &[
     (&["netflix"], include_str!("../skills/apps/netflix.md")),
     (&["prime video"], include_str!("../skills/apps/prime-video.md")),
     (&["google docs"], include_str!("../skills/apps/google-docs.md")),
-    (&["firefox", "zen"], include_str!("../skills/apps/firefox.md")),
-    (&["chrome", "msedge", "brave", "vivaldi", "opera", "google chrome", "microsoft edge", "brave browser", "arc"], include_str!("../skills/apps/chrome.md")),
+    (&["firefox", "zen", "librewolf", "waterfox", "floorp"], include_str!("../skills/apps/firefox.md")),
+    (&["chrome", "msedge", "brave", "vivaldi", "opera", "thorium", "google chrome", "microsoft edge", "brave browser", "arc"], include_str!("../skills/apps/chrome.md")),
     #[cfg(target_os = "macos")]
     (&["safari"], include_str!("../skills/apps/safari.md")),
     (&BROWSERS, include_str!("../skills/apps/browser.md")),

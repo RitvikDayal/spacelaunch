@@ -229,8 +229,11 @@ fn all_windows_of(app: &str) -> Vec<(isize, String)> {
 /// shortcut: in English only; add other languages when someone needs them.
 const PRIVATE: [&str; 4] = ["InPrivate", "(Incognito)", "Private Browsing", "(Private)"];
 
+/// All its windows are private. A page about it can have the name elsewhere in its title.
+const TOR: &str = "Tor Browser";
+
 fn says_private(name: &str) -> bool {
-    PRIVATE.iter().any(|p| name.contains(p))
+    PRIVATE.iter().any(|p| name.contains(p)) || name.ends_with(TOR)
 }
 
 fn is_private(window: isize, title: &str) -> bool {
@@ -327,6 +330,18 @@ pub fn is_elsewhere(app: &str, chosen: isize) -> bool {
     shown.find(|(_, w)| of_app(w)).is_some_and(|(h, _)| *h != chosen)
 }
 
+/// Not a dialog, and nothing that stays on top.
+fn is_main(h: isize) -> bool {
+    !floats(h) && !probe::is_owned(probe::hwnd(h))
+}
+
+/// The topmost ordinary window.
+fn front() -> Option<isize> {
+    let mut all = probe::all_windows().into_iter();
+    all.find(|(h, w)| w.on_screen && has_title(*h) && is_main(*h))
+        .map(|(h, _)| h)
+}
+
 /// A small video that stays on top is not what the user means.
 fn floats(h: isize) -> bool {
     // SAFETY: a plain question about a window handle.
@@ -350,11 +365,6 @@ pub fn apps() -> Result<Vec<String>, String> {
         }
     }
     Ok(out)
-}
-
-/// The same, also when the window in use is closed and only others are there.
-fn any(app: &str) -> Result<TargetBinding, String> {
-    winlist::find_target(&probe::all_windows(), app, &probe::image_path)
 }
 
 fn target(app: &str) -> Result<spacelaunch_client_core::privacy::TargetBinding, String> {
@@ -819,11 +829,44 @@ pub fn installed() -> Result<Vec<(String, String)>, String> {
     Ok(text.lines().filter_map(app).chain(PAGES.iter().map(page)).collect())
 }
 
+/// What makes this browser open a page in a private window.
+fn private_option(browser: &str) -> &'static str {
+    match browser.to_lowercase().trim_end_matches(".exe") {
+        "msedge" => "--inprivate",
+        "opera" => "--private",
+        "firefox" | "zen" | "librewolf" | "waterfox" | "floorp" => "-private-window",
+        _ => "--incognito",
+    }
+}
+
 /// Open an address or a folder, a page in this browser when it is one.
-pub fn visit(address: &str, app: Option<&str>) -> Result<(), String> {
-    let browser = app.filter(|a| address.starts_with("https:") && is_browser(a));
-    let path = browser.and_then(|a| probe::image_path(any(a).ok()?.pid));
+/// `window`: the one in use.
+pub fn visit(address: &str, app: Option<&str>, window: Option<isize>) -> Result<(), String> {
+    let is_page = address.starts_with("https:");
+    let is_it = |h: isize, a: &str| app_of(h).is_some_and(|o| o.eq_ignore_ascii_case(a.trim_end_matches(".exe")));
+    // A private window the user is in comes first: the one in use can be left from an earlier request.
+    let is_mine = |h: &isize| app_of(*h).is_some_and(|a| is_browser(&a)) && is_private(*h, &probe::title(*h));
+    let own = |a: &str| {
+        let all: Vec<_> = all_windows_of(a).into_iter().map(|(h, _)| h).collect();
+        window
+            .filter(|h| is_it(*h, a))
+            .or_else(|| all.iter().copied().find(|h| is_main(*h)))
+            .or(all.first().copied())
+    };
+    let browser = app.filter(|a| is_page && is_browser(a));
+    let from = front().filter(|h| is_page && is_mine(h)).or_else(|| own(browser?));
+    let private = from.is_some_and(|h| is_private(h, &probe::title(h)));
+    let path = from.and_then(|h| probe::image_path(probe::pid_of(probe::hwnd(h))));
+    if path.is_some() && from.is_some_and(|h| probe::title(h).ends_with(TOR)) {
+        return Err("Tor Browser does not let other programs open a page. Press ctrl+t and type the address".into());
+    }
+    // Without it the page, and what was searched for, lands in the normal window and its history.
+    let private = path
+        .as_deref()
+        .filter(|_| private)
+        .map(|p| private_option(&short_name(p)));
     Command::new(path.map_or_else(|| windows_dir().join("explorer.exe"), Into::into))
+        .args(private)
         .arg(address)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -855,6 +898,23 @@ mod tests {
     #[test]
     fn a_window_that_does_not_answer_counts_as_private() {
         assert!(is_private(0, "Bank"));
+    }
+
+    #[test]
+    fn a_page_about_tor_is_not_private() {
+        assert!(says_private("Tides \u{2014} Tor Browser"));
+        assert!(!says_private("Download Tor Browser - Google Chrome"));
+    }
+
+    #[test]
+    fn a_page_from_a_private_window_stays_private() {
+        for (browser, option) in [
+            ("chrome", "--incognito"),
+            ("MSEDGE.EXE", "--inprivate"),
+            ("zen", "-private-window"),
+        ] {
+            assert_eq!(private_option(browser), option);
+        }
     }
 
     #[test]

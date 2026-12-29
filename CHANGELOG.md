@@ -4,7 +4,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
-## 0.14.0 (2026-12-29)
+## 0.14.1 (2026-12-29)
 
 It tells you on your phone when it needs you, repeats what it has learned, and shows what it did today. Scrolling works again right after you click the orb.
 
@@ -17,6 +17,10 @@ It tells you on your phone when it needs you, repeats what it has learned, and s
 **Fixed**
 - "Scroll down", a click in the middle of the screen: these failed while your mouse was on the orb, as it is right after you click it. The orb now lets them by.
 - After a drawing in Chrome or Edge, clicks and scrolls did nothing until you moved the mouse, though the orb said they were done.
+- "Go to YouTube" said in a private window opens a private window too, instead of your normal one with its history (Windows).
+- A drawing is no longer called failed on a slow computer only because looking at it took too long.
+- LibreWolf, Waterfox, Floorp and Thorium count as browsers.
+- "Every weekday at 9, start claude in ..." is understood more often when spoken: also when the speech model writes "every week they add nine" or "at nine-start". A project name it spelled nearly right, like "Spassa Launch" for spacelaunch, gets an answer naming the folder you probably meant, instead of going to the AI, which could start it at once.
 
 ## 0.13.0 (2026-12-29)
 

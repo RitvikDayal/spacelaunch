@@ -380,7 +380,7 @@ pub fn launch(id: &str) -> Result<(), String> {
 }
 
 /// Open an address or a folder, a page in this browser when it is one.
-pub fn visit(address: &str, app: Option<&str>) -> Result<(), String> {
+pub fn visit(address: &str, app: Option<&str>, _: Option<isize>) -> Result<(), String> {
     if let Some(folder) = address.strip_prefix("~/") {
         let home = std::env::home_dir().ok_or("no home folder")?;
         return run_open(&[&home.join(folder).to_string_lossy()]);

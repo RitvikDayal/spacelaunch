@@ -37,7 +37,7 @@ const READY: Duration = Duration::from_secs(6);
 /// Their windows always hold a page; without one it is still loading.
 /// shortcut: apps built on a browser are not known here, so theirs can still look empty.
 /// The longer names are those of macOS.
-pub const BROWSERS: [&str; 12] = [
+pub const BROWSERS: [&str; 16] = [
     "zen",
     "msedge",
     "chrome",
@@ -50,6 +50,10 @@ pub const BROWSERS: [&str; 12] = [
     "microsoft edge",
     "brave browser",
     "arc",
+    "librewolf",
+    "waterfox",
+    "floorp",
+    "thorium",
 ];
 const MAC: bool = cfg!(target_os = "macos");
 /// Whether shortcuts work here. They need the app in front.
@@ -1562,8 +1566,9 @@ impl Hand {
     /// Whether the picture is another one there, and stays so: what only follows
     /// the pen is gone a moment later.
     fn has_changed(&mut self, before: &[u8], strokes: &[Stroke]) -> Result<bool, String> {
-        let (until, mut seen) = (Instant::now() + DRAWN, 0);
-        while Instant::now() < until && seen < 4 {
+        let (until, mut seen, mut looks) = (Instant::now() + DRAWN, 0, 0);
+        while looks_on(seen, looks, Instant::now() < until) {
+            looks += 1;
             std::thread::sleep(SETTLE);
             self.view()?;
             let is_other = differs(before, &self.wire.0.borrow().jpeg, strokes);
@@ -2102,6 +2107,12 @@ fn landed(text: &str, before: &[String], now: &[String]) -> bool {
     !chars.is_empty() && (has_more(&start, before, now) || has_more(&end, before, now) || now.iter().any(new_end))
 }
 
+/// Four changed pictures in a row are enough. A slow computer takes fewer in the
+/// time than it needs, so it gets six, unless four in a row are out of reach.
+fn looks_on(seen: usize, looks: usize, in_time: bool) -> bool {
+    seen < 4 && (in_time || seen + 6 >= looks + 4)
+}
+
 pub fn is_browser(app: &str) -> bool {
     BROWSERS.contains(&app.to_lowercase().trim_end_matches(".exe"))
 }
@@ -2246,6 +2257,12 @@ fn explain(code: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_computer_gets_the_pictures_it_needs() {
+        assert!(looks_on(1, 1, false) && looks_on(3, 5, false) && looks_on(0, 2, false));
+        assert!(!looks_on(4, 4, true) && !looks_on(0, 3, false) && !looks_on(3, 6, false));
+    }
 
     #[cfg(any(windows, target_os = "macos"))]
     #[test]
