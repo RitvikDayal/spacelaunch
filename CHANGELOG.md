@@ -4,6 +4,9 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**New**
+- "Only show me where to click": it points at the place and says what to do there, and presses, types and opens nothing. Right-click the orb, "Before it acts", to change this, or between asking, not asking and practice.
+
 ## 0.14.1 (2026-12-29)
 
 It tells you on your phone when it needs you, repeats what it has learned, and shows what it did today. Scrolling works again right after you click the orb.

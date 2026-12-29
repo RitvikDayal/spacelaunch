@@ -1501,6 +1501,17 @@ impl Orb {
         ok
     }
 
+    /// What runs keeps the permission it began with, so it ends here.
+    fn set_mode(&mut self, mode: &str, label: &str) {
+        if self.working() {
+            self.stop();
+        }
+        match config::change(|v| v["mode"] = mode.into()) {
+            Ok(()) => self.show(State::Done, label),
+            Err(e) => self.fail(&e),
+        }
+    }
+
     /// Start anew with settings that changed: another key, model or permission.
     fn renew(&mut self) {
         let now = config::changed();
@@ -2352,6 +2363,16 @@ impl Orb {
                     .copy_text(if crew { &self.crew_said } else { &self.answer }.clone());
                 ui.close();
             }
+            ui.menu_button("Before it acts", |ui| {
+                let now = config::raw().map_or(String::new(), |v| v["mode"].as_str().unwrap_or("ask").into());
+                for (mode, label) in config::MODES {
+                    if ui.radio(now == mode, label).clicked() {
+                        self.set_mode(mode, label);
+                        ui.close();
+                    }
+                }
+                ui.label("\"Don't ask\" also pays, sends and deletes.");
+            });
             if ui.button("Settings").clicked() {
                 self.open_settings(&[]);
                 ui.close();

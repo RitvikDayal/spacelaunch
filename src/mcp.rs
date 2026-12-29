@@ -10,7 +10,7 @@ use spacelaunch_client_core::privacy::is_password_manager;
 
 use crate::config::{self, Agent};
 use crate::crew::{self, Order};
-use crate::hand::{Consent, Hand, Look, MAX_LINES, Shown, has_fixed_place, is_browser, stopped};
+use crate::hand::{Consent, Hand, Look, MAX_LINES, ONLY_SHOWS, Shown, has_fixed_place, is_browser, stopped};
 use crate::link::{self, State};
 use crate::orb;
 use crate::platform::{self, Chosen};
@@ -201,6 +201,14 @@ impl Session {
 
     fn asks(&self) -> bool {
         self.halted || self.consent != Consent::NoAsk && !self.direct
+    }
+
+    /// Not when the user only wants to be shown.
+    fn may_do(&self) -> Result<(), String> {
+        match self.consent {
+            Consent::Guide => Err(ONLY_SHOWS.into()),
+            _ => Ok(()),
+        }
     }
 
     pub fn is_dry(&self) -> bool {
@@ -580,6 +588,7 @@ fn start_app(s: &mut Session, name: &str, id: &str) -> Result<(), String> {
 
 fn may_open(s: &mut Session, name: &str) -> Result<(), String> {
     ruled_out(&s.never, &[name.into()])?;
+    s.may_do()?;
     if s.is_dry() {
         return Ok(());
     }
@@ -771,6 +780,7 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
                     "{who} has no app of its own; name one that has, such as claude"
                 ));
             }
+            s.may_do()?;
             if s.consent == Consent::DryRun {
                 return Ok(vec![text(format!("DRY RUN: would start {who}"))]);
             }
@@ -814,6 +824,7 @@ fn sessions(s: &mut Session, args: &Value) -> Result<String, String> {
     let settings = config::load()?;
     let deed = crew::look_up(&order, &settings, true)?.ok_or("no such session in the user's project folders")?;
     if let Some((about, question)) = deed.question() {
+        s.may_do()?;
         // Always asked: a session can do more than use one app.
         if s.consent != Consent::DryRun {
             ask(s, &about, &question)?;
@@ -837,7 +848,10 @@ fn answer(session: &mut Session, images: bool, method: &str, params: &Value) -> 
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "spacelaunch", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": INSTRUCTIONS,
+                "instructions": match session.may_do() {
+                    Ok(()) => INSTRUCTIONS.to_string(),
+                    Err(why) => format!("{INSTRUCTIONS} But now {why}."),
+                },
             }))
         }
         "ping" => Ok(json!({})),
@@ -916,6 +930,12 @@ mod tests {
             jpeg: vec![1],
         };
         assert_eq!((shown(look(), true).len(), shown(look(), false).len()), (2, 1));
+    }
+
+    #[test]
+    fn only_show_me_opens_nothing() {
+        let mut s = Session::new(vec![], Consent::Guide, Memory::default());
+        assert!(may_open(&mut s, "Notes").unwrap_err().contains("Only show me"));
     }
 
     #[test]

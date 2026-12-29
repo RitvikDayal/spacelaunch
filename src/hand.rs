@@ -99,7 +99,11 @@ pub enum Consent {
     NoAsk,
     /// Say what would happen; send nothing.
     DryRun,
+    /// Point at things and explain; press, type and open nothing.
+    Guide,
 }
+
+pub const ONLY_SHOWS: &str = "the user chose \"Only show me\", so nothing is pressed, typed or opened. Show the next step with `point` and say what to do there";
 
 pub type Ask = Box<dyn FnMut(&str) -> bool>;
 
@@ -1048,6 +1052,9 @@ impl Hand {
         self.check_stop()?;
         if self.seen.is_none() {
             return Err("look first".into());
+        }
+        if self.consent == Consent::Guide {
+            return Err(ONLY_SHOWS.into());
         }
         if self.consent == Consent::DryRun {
             return Ok(self.rehearse(steps));
