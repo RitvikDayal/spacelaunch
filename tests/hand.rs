@@ -641,6 +641,33 @@ fn a_second_key_in_parts_is_asked_about_too_and_a_rehearsal_shows_none() {
     }
     let asked = r.asked.borrow().join("\n");
     assert_eq!(asked.matches("looks like a secret").count(), 2, "{asked}");
+
+    let mut r = rig_mode(true, |_| (), Consent::DryRun);
+    for parts in [vec![&*key], vec![one, two]] {
+        let lines: Vec<_> = parts.iter().map(|p| format!("type \"{p}\"")).collect();
+        let mut lines: Vec<_> = lines.iter().map(String::as_str).collect();
+        lines.insert(0, "click 150 110");
+        let out = act(&mut r, &lines).unwrap();
+        assert!(out.contains("a key or password") && !out.contains(two), "{out}");
+    }
+    assert!(r.fake.posted.borrow().is_empty());
+}
+
+#[test]
+fn a_yes_for_a_key_names_the_field_and_counts_only_while_it_stays() {
+    let key = format!("ghp_{}", "a1B2".repeat(10));
+    let swap = |t: &mut AxNode| t.children[0].title = Some("Chat".into());
+    for (change, moved) in [(None, false), (Some(swap), true)] {
+        let mut r = rig_mode(true, move |t| change.into_iter().for_each(|c| c(t)), Consent::Ask);
+        let field = n(&mut r, "Search");
+        let said = act(&mut r, &[&format!("type {field} \"{key}\"")]).unwrap_or_else(|e| e);
+        let asked = r.asked.borrow().join("\n");
+        assert!(
+            asked.contains("a key or password into") && asked.contains("Search") && !asked.contains(&key),
+            "{asked}"
+        );
+        assert_eq!(said.contains("look again"), moved, "{said}");
+    }
 }
 
 #[test]

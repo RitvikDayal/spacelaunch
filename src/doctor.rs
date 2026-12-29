@@ -80,7 +80,7 @@ fn hearing(settings: &Config) -> Vec<Finding> {
         Ok(false) => wrong(
             "Speech model",
             format!(
-                "Open the orb once with internet: it downloads {} MB.",
+                "Say something to the orb while you have internet: it downloads {} MB.",
                 local.megabytes()
             ),
         ),
@@ -95,7 +95,7 @@ fn rights() -> Vec<Finding> {
         true => fine(format!("macOS allows {}", r.name())),
         false => wrong(
             format!("macOS does not allow {}", r.name()),
-            "Turn SpaceLaunch on there: System Settings, Privacy & Security. In a terminal this is about the terminal, not the app.",
+            "Turn SpaceLaunch on there: System Settings, Privacy & Security. In a terminal this is about the terminal, not the app. If it is not listed, use the orb once, so that macOS asks.",
         ),
     };
     platform::access::ALL.map(look).into()

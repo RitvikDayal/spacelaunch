@@ -1,6 +1,7 @@
 //! Several tasks in one request: "1. ... 2. ..." or a list with boxes to tick.
 //! A line break is a space by the time it gets here.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -12,6 +13,8 @@ static INTRO: LazyLock<Regex> = LazyLock::new(|| {
         .expect("a pattern of ours")
 });
 static BOX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|\s)[-*] \[([ xX])\]\s").expect("a pattern of ours"));
+
+static MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" (\d{1,6})[.)]").expect("a pattern of ours"));
 
 /// The tasks in their order, without the ticked ones; None when it is no list.
 pub fn tasks(request: &str) -> Option<Vec<String>> {
@@ -33,38 +36,38 @@ pub fn tasks(request: &str) -> Option<Vec<String>> {
         open.retain(|t| !t.is_empty());
         return Some(open);
     }
-    let mut rest = said.strip_prefix("1. ").or_else(|| said.strip_prefix("1) "))?;
-    let mut all = Vec::new();
+    let mut from = said
+        .strip_prefix("1. ")
+        .or_else(|| said.strip_prefix("1) "))
+        .map(|_| 3)?;
+    let marks: Vec<_> = MARK
+        .captures_iter(said)
+        .filter_map(|c| Some((c.get(0)?, c[1].parse::<usize>().ok()?)))
+        .filter(|(m, _)| said[m.end()..].starts_with(' '))
+        .collect();
+    let last: HashMap<_, _> = marks.iter().enumerate().map(|(i, (_, n))| (*n, i)).collect();
+    let (mut all, mut at) = (Vec::new(), 0);
     for n in 2.. {
-        let next = [format!(" {n}. "), format!(" {n}) ")];
-        let Some((at, mark)) = next
-            .iter()
-            .filter_map(|m| Some((rest.find(m.as_str())?, m.len())))
-            .min()
-        else {
+        let Some(mut i) = (at..marks.len()).find(|i| marks[*i].1 == n) else {
             break;
         };
-        let mut from = at + mark;
-        let mut to = at;
+        let mut end = marks[i].0.start();
         // "Go to slide 2. 2. delete it": the first one belongs to the task.
-        let again = rest[from..].trim_start();
-        if next.iter().any(|m| again.starts_with(m.trim_start())) {
-            to = from;
-            from = rest.len() - again.len() + mark - 1;
-        }
-        all.push(clean(&rest[..to]));
-        rest = &rest[from..];
-        // "Go to page 2. Copy it 2. paste it": which one begins the task is a guess.
-        let after = [format!(" {}. ", n + 1), format!(" {}) ", n + 1)];
-        let end = after.iter().filter_map(|m| rest.find(m.as_str())).min();
-        if next
-            .iter()
-            .any(|m| rest[..end.unwrap_or(rest.len())].contains(m.as_str()))
+        if let Some((next, _)) = marks
+            .get(i + 1)
+            .filter(|(m, k)| *k == n && m.start() == marks[i].0.end())
         {
+            end = next.start();
+            i += 1;
+        }
+        // "Go to page 2. Copy it 2. paste it": which one begins the task is a guess.
+        if last.get(&n).is_some_and(|l| *l > i) {
             return None;
         }
+        all.push(clean(&said[from..end]));
+        (from, at) = (marks[i].0.end(), i + 1);
     }
-    all.push(clean(rest));
+    all.push(clean(&said[from..]));
     if all.len() < 2 || all.iter().any(String::is_empty) {
         return None;
     }
@@ -109,6 +112,7 @@ mod tests {
             ),
             ("Do these:  1. mute 2. scroll", Some(vec!["mute", "scroll"])),
             ("1. go to page 2. Copy the table 2. paste it into Excel", None),
+            ("1. compare page 2. with page 3. 2. save the comparison", None),
             ("1. only one", None),
             ("make a list in Word: 1. milk 2. eggs", None),
             ("open version 1. 2. of the file", None),
@@ -118,5 +122,9 @@ mod tests {
             let all = all.map(|a| a.into_iter().map(String::from).collect::<Vec<_>>());
             assert_eq!(tasks(said), all, "{said}");
         }
+        let long: Vec<_> = (1..=20_000).map(|n| format!("{n}. task")).collect();
+        let began = std::time::Instant::now();
+        assert_eq!(tasks(&long.join(" ")).unwrap().len(), 20_000);
+        assert!(began.elapsed().as_secs() < 5, "it runs while the orb is drawn");
     }
 }

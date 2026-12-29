@@ -597,8 +597,10 @@ impl Config {
 
     /// The AIs that requests go to without being named: the default one and its backup.
     pub fn used(&self) -> Vec<&str> {
-        let own = Some(self.default.as_str()).filter(|d| *d != NO_AI);
-        own.into_iter().chain(self.backup.as_deref()).collect()
+        if self.default == NO_AI {
+            return Vec::new();
+        }
+        [&*self.default].into_iter().chain(self.backup.as_deref()).collect()
     }
 
     /// The AI for a request that `failed` could not do. Not when the user named

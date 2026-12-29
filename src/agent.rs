@@ -383,9 +383,12 @@ const SENT_BACK: &str = "Your last step failed; see its result above. Look at th
 /// Whether the user did not allow it.
 fn says_no(result: &Result<Vec<Value>, String>) -> bool {
     match result {
+        // Elsewhere the words can be the app's own.
         Ok(parts) => parts
             .iter()
-            .any(|p| p["text"].as_str().is_some_and(|t| t.contains(SAID_NO))),
+            .filter_map(|p| p["text"].as_str())
+            .flat_map(str::lines)
+            .any(|l| l.starts_with("FAILED: ") && l.contains(&format!(": {SAID_NO}. Do not"))),
         Err(e) => e.contains(SAID_NO),
     }
 }
@@ -410,7 +413,7 @@ fn admits(said: &str) -> bool {
     });
     // How answers end that claim success.
     static POLITE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)((is there|do you need|can i (do|help with)) )?\banything else\b[^.!?]*[.!?]?|\blet me know\b[^.!?]*[.!?]?|\bno (problem|worries)\b")
+        Regex::new(r"(?i)((is there|do you need|can i (do|help with)) )?\banything else\b[^.!?]*[.!?]?|\blet me know\b[^.!?]*[.!?]?|\bno (problem|worrie|error|issue)s?\b")
             .expect("a pattern of ours")
     });
     NO.is_match(&POLITE.replace_all(said, ""))
@@ -677,6 +680,8 @@ pub fn talk(
             }
         };
         session.go_on();
+        // The user can have changed what it may do.
+        messages[0]["content"] = told(&computer_use(instructions), &session).into();
         let (mut acted, mut learned) = (false, false);
         let answer = run(&mut messages, images.get(), &mut ask, |what| {
             let acts = matches!(what, Use::Lines(..) | Use::Tool("act", _));
@@ -725,6 +730,7 @@ mod tests {
             "Done! Let me know if you need anything else.",
             "Done. Anything else?",
             "Done, no problem.",
+            "Done. No errors.",
             "It is saved. Do you need anything else?",
         ] {
             assert!(!admits(said), "{said}");

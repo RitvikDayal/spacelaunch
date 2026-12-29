@@ -265,13 +265,13 @@ impl Early {
         let adds = words.next() == Some("then");
         // "Tell me when this is done" is whole: what follows is another request.
         let repeats = cfg!(windows) && timetable::heard(&instant::plain(said)).is_some();
-        let begins = repeats || crew::is_open(said) || until::is_open(said);
+        let mails = crate::sites::may_begin_mail(said);
+        let begins = repeats || mails || crew::is_open(said) || until::is_open(said);
         self.later = begins || (adds || self.later) && !self.left.is_empty();
         let holds = self.later
             || diary::is_asked(said)
             || limits::is_asked(said)
             || crew::may_begin(said)
-            || crate::sites::may_begin_mail(said)
             || until::may_begin(said)
             || instant::may_begin_note(said);
         if holds {
@@ -763,6 +763,11 @@ impl Orb {
         let done = if to.is_some() { g.save() } else { g.end() };
         // What failed is said on the orb's own words, so the page has to go.
         let failed = done.err();
+        // To practise is to let it type.
+        let to = match to {
+            Some(Step::Practice) if config::load().is_ok_and(|c| c.mode == Consent::Guide) => Some(Step::Ready),
+            to => to,
+        };
         match to {
             Some(step) if failed.is_none() => g.turn(step),
             _ => self.guide = None,
@@ -1069,6 +1074,10 @@ impl Orb {
         if let Some(done) = self.about_me(request, overheard) {
             return done;
         }
+        // "No, the other one" goes on, but a plain "no" does not.
+        if self.is_asked() && request.split_whitespace().count() < 3 {
+            self.refused |= instant::yes_or_no(request) == Some(false);
+        }
         // To a question it can be the answer.
         if !self.is_asked()
             && let Some(tasks) = list::tasks(request)
@@ -1162,25 +1171,31 @@ impl Orb {
     fn begin(&mut self, n: Next) -> bool {
         let before = std::mem::replace(&mut self.front, n.front);
         self.refused = false;
-        let mut ok = true;
-        if n.order
-            .is_some_and(|o| self.about_me(&n.said, o).is_some() || self.lined_up(&n.said, o, Some(&n)))
-        {
+        let done = match n.order {
+            Some(overheard) => match self.about_me(&n.said, overheard) {
+                None => self.lined_up(&n.said, overheard, Some(&n)).then_some(true),
+                done => done,
+            },
+            None => None,
+        };
+        let ok = if let Some(done) = done {
             if self.state == State::Stopped && !self.next.is_empty() {
                 let why = self.text.clone();
                 self.fail(&why);
             }
+            done
         } else if (n.of.is_none() || n.front != before) && n.front.is_some_and(|w| !desk::raise(w)) {
             // It is about the window the user was in then, not another one of that app.
             self.fail(&format!("The window for \u{201c}{}\u{201d} is closed.", n.said));
-            ok = false;
+            false
         } else {
             self.shown = n.shown;
-            ok = self.run(&n.said);
+            let ok = self.run(&n.said);
             if ok && let Some((i, all)) = n.of {
                 self.show(State::Thinking, format!("{i} of {all}: {}", n.said));
             }
-        }
+            ok
+        };
         self.front = before;
         ok
     }

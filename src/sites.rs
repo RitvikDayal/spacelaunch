@@ -136,7 +136,9 @@ static MORE_THAN_WORDS: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// A mail that is being dictated is whole only at its end.
 static MAIL_BEGINS: LazyLock<Regex> = LazyLock::new(|| {
-    re(r"^(?:please )?(?:(?:write|start|draft|compose|open|create|new) )?(?:an? )?(?:new )?(?:e-?)?mail\b")
+    re(
+        r"^(?:please )?(?:(?:write|start|draft|compose|open|create|new) )?(?:an? )?(?:new )?(?:e-?)?mail(?: draft)?(?: to)? \S+(?:@| at )",
+    )
 });
 static WEB: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?: website| site|\.com| (?:in|on) (?:the|my|a) (?:browser|web))$"));
@@ -228,7 +230,11 @@ pub fn mail(said: &str) -> Option<Place> {
     }
     let c = MAIL.captures(said)?;
     let words = [c.name("subject"), c.name("body")];
-    if words.iter().flatten().any(|w| MORE_THAN_WORDS.is_match(w.as_str())) {
+    if words
+        .iter()
+        .flatten()
+        .any(|w| MORE_THAN_WORDS.is_match(w.as_str().trim_end_matches(['.', '!', '?'])))
+    {
         return None;
     }
     let to = format!("{}@{}", &c["who"], DOT.replace_all(&c["host"], ".")).to_lowercase();
@@ -283,6 +289,7 @@ mod tests {
             ("email a@b.org subject lunch with body see you", None),
             ("email a@b.org saying hi, cc c@d.org", None),
             ("email a@b.org saying hello in french", None),
+            ("email a@b.org saying hello in french.", None),
             ("email a@b.org saying hi in Swedish", None),
             ("email a@b.org saying I will be late, keep it short", None),
             ("email a@b.org subject the summary of this page", None),

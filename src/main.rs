@@ -94,7 +94,11 @@ fn main() {
         (false, false) => settings.mode,
     };
     let mut session = Session::new(settings.never_apps.clone(), consent, settings.memory());
-    session.follow_settings((no_ask || dry_run).then_some(consent));
+    session.follow_settings(match (no_ask, dry_run) {
+        (true, _) => Some(Consent::NoAsk),
+        (_, true) => Some(Consent::DryRun),
+        _ => None,
+    });
     session.front = settings.front;
     session.sessions = !settings.projects.is_empty();
     session.by_orb = std::env::var_os(orb::BY_ORB).is_some();

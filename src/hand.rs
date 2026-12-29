@@ -1919,8 +1919,9 @@ impl Hand {
                 Action::Allow => Ok(None),
             };
         }
-        if secret {
-            return Ok(Some((what, "what it types looks like a secret".into())));
+        let looks_secret = "what it types looks like a secret";
+        if secret && !matches!(line, Line::TypeElement { .. }) {
+            return Ok(Some((what, looks_secret.into())));
         }
         let seen = self.seen.clone().ok_or("look first")?;
         let named =
@@ -1950,7 +1951,7 @@ impl Hand {
                     .find(twin)
                     .ok_or("that control changed or is gone; look again")?;
                 // The same button can now belong to another question or another row.
-                if same.dialog != el.dialog || (risk::reason(el).is_some() && now.row(el) != seen.row(el)) {
+                if same.dialog != el.dialog || ((secret || risk::reason(el).is_some()) && now.row(el) != seen.row(el)) {
                     return Err("what is around that control changed; look again".into());
                 }
                 let verb = if matches!(line, Line::TypeElement { .. }) {
@@ -1958,7 +1959,11 @@ impl Hand {
                 } else {
                     "press".into()
                 };
-                named(el, &verb)
+                let risky = named(el, &verb);
+                if secret && risky.as_ref().is_none_or(|(_, why)| why != risk::OWN_WORD) {
+                    return Ok(Some((format!("{verb} {}", risk::describe(el)), looks_secret.into())));
+                }
+                risky
             }
             Line::Click { .. } | Line::Double { .. } | Line::Drag { .. } | Line::Scroll { .. } => {
                 let now = self.view()?;
