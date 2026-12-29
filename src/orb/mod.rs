@@ -269,6 +269,7 @@ impl Early {
             || diary::is_asked(said)
             || limits::is_asked(said)
             || crew::may_begin(said)
+            || crate::sites::may_begin_mail(said)
             || until::may_begin(said);
         if holds {
             self.left.push(said.into());

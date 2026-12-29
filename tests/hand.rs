@@ -608,6 +608,28 @@ fn a_dry_run_sends_nothing() {
 }
 
 #[test]
+fn a_key_is_typed_only_after_a_yes_that_does_not_show_it() {
+    let key = format!("ghp_{}", "a1B2".repeat(10));
+    let (one, two) = key.split_at(12);
+    // On its own, in two parts, and after something else was typed.
+    for parts in [vec![key.as_str()], vec![one, two], vec!["OpenAI", key.as_str()]] {
+        for yes in [false, true] {
+            let mut r = rig(yes);
+            r.fake.tree.borrow_mut()[0].children[0].focused = true;
+            act(&mut r, &["click 150 110"]).unwrap();
+            let mut said = String::new();
+            for part in &parts {
+                said = act(&mut r, &[&format!("type \"{part}\"")]).unwrap_or_else(|e| e);
+            }
+            assert_eq!(said.contains("the user said no"), !yes, "{said}");
+            let _ = act(&mut r, &["press enter"]);
+            let asked = r.asked.borrow().join("\n");
+            assert!(asked.contains("looks like a secret") && !asked.contains(two), "{asked}");
+        }
+    }
+}
+
+#[test]
 fn return_runs_a_search_without_a_question() {
     let mut r = rig(false);
     r.fake.tree.borrow_mut()[0].children[0].focused = true;

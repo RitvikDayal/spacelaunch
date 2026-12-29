@@ -5,6 +5,7 @@ pub mod agent;
 pub mod config;
 pub mod crew;
 mod diary;
+pub mod doctor;
 pub mod draw;
 pub mod hand;
 pub mod instant;

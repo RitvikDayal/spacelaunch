@@ -14,6 +14,7 @@ Hold the orb or **Ctrl+Space**, say what you want, and let go. A short click ope
 | "undo that", right after it typed or drew something | At once, without an AI |
 | "dictate thanks, see you tomorrow" | Types those words where your cursor is, without an AI |
 | "open YouTube", "search Amazon for a desk lamp", "google how to tie a tie", "go to example.com", "open the downloads folder" | At once: it opens the address, in the browser you are in |
+| "email bob@example.com", "..., subject lunch, saying see you at noon" | At once: it opens a draft in your mail app and does not send it |
 | "next tab", "mute", "new slide", "go to cell C7", "open file notes.txt" | At once, by a skill that came with it |
 | Something it learned before, such as "search for tides" | At once, when the saved steps are only lines to send |
 | "tell me when this is done", "let me know when it says Build succeeded" | It watches that window without an AI and without a picture, for up to 12 hours, and speaks when the progress bar, the percentage, the Stop button or your words say so. It tells you what it waits for, or that it found nothing; if you named something, such as "the download", your AI gets the request then. In a browser, only while that tab is on show and a part of the window is in view. "Forget what waits" drops it. Not in a terminal. Windows only so far |

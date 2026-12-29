@@ -219,6 +219,10 @@ pub fn plan(request: &str, learned: &str) -> Option<Plan> {
     if taught(request).is_some() {
         return None;
     }
+    // Its words stay as they were said, too.
+    if let Some(place) = sites::mail(request) {
+        return Some(Plan::Visit(place));
+    }
     let said = plain(request);
     if UNDO.is_match(&said) {
         return Some(Plan::Undo(learned.into()));

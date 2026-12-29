@@ -118,6 +118,26 @@ static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
         r"^(?:https?://)?((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|org|net|edu|gov|io|ai|dev|app|co|in|uk|de|eu|fr|me|tv)(?:/[\w./~-]*)?)$",
     )
 });
+/// "Email bob at example dot com, subject lunch, saying see you at noon". What it should
+/// be about is for an AI to write.
+static MAIL: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"^(?:please )?(?:(?:(?:write|start|draft|compose|open|create|new) )?(?:an? )?(?:new )?(?:e-?)?mail(?: draft)?(?: to)? |(?:open )?mailto:)",
+        r"(?P<who>[a-z0-9_][a-z0-9._+-]*)(?:@| at )(?P<host>(?:[a-z0-9-]+(?:\.| dot ))+[a-z]{2,})",
+        r"(?:,? (?:and |with )?(?:the )?subject(?: line)?:? (?P<subject>.+?))?(?:,? (?:and )?saying:? (?P<body>.+)|[.!]?)$"
+    ))
+});
+/// More than words for the mail: something to do, or how to write it.
+static MORE_THAN_WORDS: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"\bb?cc\b|(?:,|\band\b|\bwith\b) (?:also |then |the |a )*(?:attach|ask|body|text|use|include|remind|mention|tell|sign|translate|thank)|",
+        r"\bin (?:an? .{2,20} (?:tone|way|style|voice)|english|french|german|spanish|italian|portuguese|dutch|hindi|chinese|japanese)$"
+    ))
+});
+/// A mail that is being dictated is whole only at its end.
+static MAIL_BEGINS: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"^(?:please )?(?:(?:write|start|draft|compose|open|create|new) )?(?:an? )?(?:new )?(?:e-?)?mail\b")
+});
 static WEB: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?: website| site|\.com| (?:in|on) (?:the|my|a) (?:browser|web))$"));
 
@@ -199,6 +219,35 @@ pub fn asked(said: &str) -> Option<Place> {
         .find_map(|c| search(&c["site"], &c["words"]))
 }
 
+/// A draft in the user's own mail app, which sends nothing. Only for the user's words: an AI
+/// could put into it what it has read.
+pub fn mail(said: &str) -> Option<Place> {
+    let said = said.trim();
+    if NEXT_STEP.is_match(said) {
+        return None;
+    }
+    let c = MAIL.captures(said)?;
+    let words = [c.name("subject"), c.name("body")];
+    if words.iter().flatten().any(|w| MORE_THAN_WORDS.is_match(w.as_str())) {
+        return None;
+    }
+    let to = format!("{}@{}", &c["who"], DOT.replace_all(&c["host"], ".")).to_lowercase();
+    let part = |name: &str| c.name(name).map(|w| encoded(w.as_str()));
+    let parts: Vec<_> = ["subject", "body"]
+        .into_iter()
+        .filter_map(|n| Some(format!("{n}={}", part(n)?)))
+        .collect();
+    let more = if parts.is_empty() { "" } else { "?" };
+    Some(place(
+        &format!("a mail to {to}"),
+        format!("mailto:{to}{more}{}", parts.join("&")),
+    ))
+}
+
+pub fn may_begin_mail(said: &str) -> bool {
+    MAIL_BEGINS.is_match(said.trim())
+}
+
 /// The site a browser shows, by the title of its window: "Tides - YouTube — Zen Browser".
 pub fn shown(title: &str) -> Option<&'static str> {
     // The site's name comes last, before the browser's own.
@@ -213,6 +262,39 @@ pub fn shown(title: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn starts_a_mail_only_from_plain_words() {
+        for (said, address) in [
+            ("email bob@example.com", Some("mailto:bob@example.com")),
+            (
+                "write an email to Bob.Lee at example dot co dot uk",
+                Some("mailto:bob.lee@example.co.uk"),
+            ),
+            (
+                "new mail to a@b.org, subject lunch & more, saying See you at 5?",
+                Some("mailto:a@b.org?subject=lunch%20%26%20more&body=See%20you%20at%205%3F"),
+            ),
+            (
+                "Email a@b.org with the subject line Lunch, saying See you there!",
+                Some("mailto:a@b.org?subject=Lunch&body=See%20you%20there%21"),
+            ),
+            ("email a@b.org, subject lunch, and ask him when he is free", None),
+            ("email a@b.org subject lunch with body see you", None),
+            ("email a@b.org saying hi, cc c@d.org", None),
+            ("email a@b.org saying hello in french", None),
+            ("mailbox at example.com", None),
+            ("emails@example.com", None),
+            ("mailto:a@b.org", Some("mailto:a@b.org")),
+            ("mailto:a@b.org?attach=C:/secret.txt", None),
+            ("email bob@example.com about the delay", None),
+            ("email bob@example.com saying hi and send it", None),
+            ("email bob", None),
+        ] {
+            assert_eq!(mail(said).map(|p| p.address).as_deref(), address, "{said}");
+            assert!(known(said).is_none(), "an AI cannot: {said}");
+        }
+    }
 
     #[test]
     fn opens_sites_folders_and_addresses() {
