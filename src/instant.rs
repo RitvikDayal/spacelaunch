@@ -131,7 +131,7 @@ static APP_NOTE: LazyLock<Regex> = LazyLock::new(|| {
 /// Something to do now, or no rule at all.
 static NO_NOTE: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"^never ?mind\b|[.!?;] |\bthis one\b|\bnow$|(?:,|\band\b|\bthen\b) (?:now |then |also )*(?:make|do|create|write|open|sort|find|show|tell|give|send|add|change|start|go|delete|copy|reply|put|email|scroll)\b",
+        r"^never ?mind\b|[.!?;] |\bthis one\b|\bnow$|(?:,|\band\b|\bthen\b) (?:now |then |also )*(?:make|do|create|write|open|sort|find|show|tell|give|send|add|change|start|go|delete|copy|reply|put|email|scroll)\b|(?:\bthen|, and) (?:now |also )*(?:close|quit|play|press|click|print|save|search|move|rename|remove)\b",
     )
 });
 static NOTE_BEGINS: LazyLock<Regex> =
@@ -140,7 +140,9 @@ static NOTE_BEGINS: LazyLock<Regex> =
 /// What the user wants every AI to know, and whether it is about the site they are on
 /// and not the app.
 pub fn note_for_app(request: &str) -> Option<(String, bool)> {
-    let said = plain(request);
+    // Not `plain`: "never say please" ends like a polite request.
+    let said = POLITE.replace(request.trim().trim_end_matches(['.', '!']), "");
+    let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
     let c = APP_NOTE.captures(&said)?;
     let note = c.name("note").or(c.name("rule"))?.as_str();
     let about = c.name("a").or(c.name("b"))?.as_str();
@@ -242,7 +244,8 @@ pub fn is_plain_no(said: &str) -> bool {
             r"(?:[,.!]* (?:no|nope|thanks|thank you|please|do|it|that|stop|cancel|don't|never mind))*[.!]*$"
         ))
     });
-    PLAIN.is_match(said.trim())
+    static GO_ON: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:don't|do not|never) (?:stop|cancel)\b"));
+    PLAIN.is_match(said.trim()) && !GO_ON.is_match(said)
 }
 
 /// The request without what is only politeness.
@@ -655,6 +658,8 @@ mod tests {
                 "on this website never use the search",
                 Some(("never use the search", true)),
             ),
+            ("note for this app: never say please", Some(("never say please", false))),
+            ("in this app, always use tables, then close Notepad", None),
             ("in this app find the total", None),
             ("in this app never mind", None),
             ("in this app, always use tables, and make one from this", None),
@@ -720,7 +725,14 @@ mod tests {
         ] {
             assert!(is_plain_no(no), "{no}");
         }
-        for goes_on in ["No, tomorrow", "No, the other one", "Stop at 5", "Not that one"] {
+        for goes_on in [
+            "No, don't stop",
+            "Don't cancel it",
+            "No, tomorrow",
+            "No, the other one",
+            "Stop at 5",
+            "Not that one",
+        ] {
             assert!(!is_plain_no(goes_on), "{goes_on}");
         }
     }
