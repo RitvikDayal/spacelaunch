@@ -781,6 +781,8 @@ pub struct Hand {
     menu: bool,
     /// Every line that worked since this was last taken, by name where there is one.
     pub did: Vec<String>,
+    /// A private window was open around the last lines, so nothing is kept of them.
+    pub private: bool,
 }
 
 impl Hand {
@@ -827,6 +829,7 @@ impl Hand {
             worked: VecDeque::new(),
             menu: false,
             did: vec![],
+            private: false,
         })
     }
 

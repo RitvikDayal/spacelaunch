@@ -403,6 +403,9 @@ fn learn(s: &mut Session, args: &Value) -> Result<String, String> {
             hand.app()
         ));
     }
+    if hand.private || platform::has_private(hand.app()) {
+        return Err("not saved: nothing is remembered while the browser has a private window open".into());
+    }
     // Some models send the lines as a list, or as the text of one.
     let list: Option<Vec<String>> = serde_json::from_value(args["steps"].clone()).ok();
     let steps = list
@@ -611,10 +614,13 @@ fn act(
         (_, true) => Shown::Picture,
         _ => Shown::Controls,
     };
+    // The lines can open the private window, or close it.
+    hand.private = platform::has_private(hand.app());
     let ran = run(hand, seen);
+    hand.private |= platform::has_private(hand.app());
     let did = std::mem::take(&mut hand.did);
     if !did.is_empty() {
-        link::did(hand.app(), &did);
+        link::did(hand.app(), &did, hand.private);
     }
     let done = match ran {
         Err(e) if new => e,
@@ -684,7 +690,11 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
                 let front = s.hand.as_ref().map(|h| h.app().to_string());
                 let mut done = visit(s, &place, front.as_deref())?;
                 if !s.is_dry() {
-                    link::did(&place.name, &["open".into()]);
+                    // The name can hold what was searched for.
+                    let private = front
+                        .as_ref()
+                        .is_none_or(|a| !is_browser(a) || platform::has_private(a));
+                    link::did(&place.name, &["open".into()], private);
                     std::thread::sleep(Duration::from_millis(1500));
                     // The page can be in another window than the one in use.
                     if let Some(app) = front.filter(|a| is_browser(a)) {
@@ -710,7 +720,7 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
             if s.is_dry() {
                 return Ok(vec![text(format!("DRY RUN: would open {name:?}"))]);
             }
-            link::did(&name, &["open".into()]);
+            link::did(&name, &["open".into()], false);
             let until = Instant::now() + Duration::from_secs(3);
             while platform::apps()? == before && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(100));
@@ -766,7 +776,7 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
             let question = format!("Start {who} in its own window with this?\n\n{request}");
             ask(s, &format!("start {who}"), &question)?;
             config::open_window(request)?;
-            link::did(&who, &["delegate".into()]);
+            link::did(&who, &["delegate".into()], false);
             Ok(vec![text(format!("started {who}; it works on its own from here"))])
         }
         "sessions" => sessions(s, args).map(|t| vec![text(t)]),
@@ -811,7 +821,7 @@ fn sessions(s: &mut Session, args: &Value) -> Result<String, String> {
     let answer = deed.act(&settings, s.consent, &|| true);
     // Also when it failed, for a part of it can be done: this AI is not one that did nothing yet.
     if changes {
-        link::did("sessions", &["sessions".into()]);
+        link::did("sessions", &["sessions".into()], false);
     }
     answer
 }

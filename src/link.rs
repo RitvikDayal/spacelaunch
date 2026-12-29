@@ -116,11 +116,12 @@ pub fn point(text: &str, at: [f32; 2], ring: f32, marks: &[Mark]) {
 }
 
 /// These lines worked in this app; the orb learns from them.
-pub fn did(app: &str, lines: &[String]) {
+/// `private`: it is told, but nothing of it is kept.
+pub fn did(app: &str, lines: &[String], private: bool) {
     // Lines that do not fit have to count as something it cannot learn.
     let fits = lines.iter().map(String::len).sum::<usize>() < MAX_MESSAGE as usize / 4;
     let lines = if fits { json!(lines) } else { json!(["too long"]) };
-    let _ = send(json!({ "state": "thinking", "text": app, "did": lines, "private": platform::has_private(app) }));
+    let _ = send(json!({ "state": "thinking", "text": app, "did": lines, "private": private }));
 }
 
 /// Ask on the orb, or in a system dialog when no orb is open.

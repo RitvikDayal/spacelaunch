@@ -32,10 +32,10 @@ use windows::Win32::UI::Input::Pointer::{
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, FindWindowW, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetCursorPos,
     GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId,
-    HWND_NOTOPMOST, HWND_TOPMOST, IDOK, IsIconic, MB_DEFBUTTON2, MB_ICONQUESTION, MB_OKCANCEL, MB_SETFOREGROUND,
-    MB_TOPMOST, MessageBoxW, PEN_MASK_PRESSURE, PT_PEN, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursorPos,
-    SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_EX_TOPMOST, WindowFromPoint,
+    HWND_NOTOPMOST, HWND_TOPMOST, IDOK, IsIconic, IsWindow, MB_DEFBUTTON2, MB_ICONQUESTION, MB_OKCANCEL,
+    MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW, PEN_MASK_PRESSURE, PT_PEN, PostMessageW, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_EX_TOPMOST, WindowFromPoint,
 };
 use windows::core::{HSTRING, w};
 
@@ -182,26 +182,39 @@ pub fn windows_of(app: &str) -> Vec<(isize, String)> {
 /// Whether this is a browser with a private window open. One program can have both
 /// kinds, and a step does not tell which it was done in.
 pub fn has_private(app: &str) -> bool {
-    // A window never changes its kind, and asking takes a while.
-    static PLAIN: Mutex<Vec<isize>> = Mutex::new(vec![]);
+    // Asking takes a while, and a window never changes its kind. A new one can still
+    // be without the name that tells, so it is asked again until it is a bit older.
+    static PLAIN: Mutex<Vec<(isize, Instant)>> = Mutex::new(vec![]);
     if !is_browser(app) {
         return false;
     }
     let Ok(mut plain) = PLAIN.lock() else { return true };
     let all = all_windows_of(app);
-    plain.retain(|h| all.iter().any(|(a, _)| a == h));
+    // Closed, or not found: nothing is known then.
+    if all.is_empty() {
+        return true;
+    }
+    // One list for all browsers, so only what is closed goes.
+    // SAFETY: a plain question about a window handle.
+    plain.retain(|(h, _)| unsafe { IsWindow(Some(HWND(*h as *mut _))) }.as_bool());
     for (h, title) in all {
-        if !plain.contains(&h) {
-            if is_private(h, &title) {
-                return true;
-            }
-            plain.push(h);
+        let since = plain.iter().find(|(p, _)| *p == h).map(|(_, since)| *since);
+        if since.is_some_and(|s| s.elapsed() > Duration::from_secs(5)) && !says_private(&title) {
+            continue;
+        }
+        if is_private(h, &title) {
+            return true;
+        }
+        if since.is_none() {
+            plain.push((h, Instant::now()));
         }
     }
     false
 }
 
 fn all_windows_of(app: &str) -> Vec<(isize, String)> {
+    let app = app.to_lowercase();
+    let app = app.trim_end_matches(".exe");
     let all = probe::all_windows().into_iter();
     let own = all.filter(|(h, w)| {
         // SAFETY: a plain question about a window handle.
@@ -215,10 +228,14 @@ fn all_windows_of(app: &str) -> Vec<(isize, String)> {
 /// shortcut: in English only; add other languages when someone needs them.
 const PRIVATE: [&str; 4] = ["InPrivate", "(Incognito)", "Private Browsing", "(Private)"];
 
+fn says_private(name: &str) -> bool {
+    PRIVATE.iter().any(|p| name.contains(p))
+}
+
 fn is_private(window: isize, title: &str) -> bool {
-    let marked = |t: &str| PRIVATE.iter().any(|p| t.contains(p));
     // Chrome says it only to those who ask what is in the window. No answer counts as private.
-    marked(title) || win::ax::names(probe::hwnd(window)).is_none_or(|n| n.is_empty() || n.iter().any(|n| marked(n)))
+    says_private(title)
+        || win::ax::names(probe::hwnd(window)).is_none_or(|n| n.is_empty() || n.iter().any(|n| says_private(n)))
 }
 
 /// Windows Explorer's folders and the desktop.
