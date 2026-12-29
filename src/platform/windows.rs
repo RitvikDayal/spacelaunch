@@ -352,12 +352,9 @@ fn floats(h: isize) -> bool {
 /// title it is a helper that draws nothing for the user.
 pub fn apps() -> Result<Vec<String>, String> {
     let mut out: Vec<String> = Vec::new();
-    // SAFETY: a plain question; none is a null handle.
-    let front = unsafe { GetForegroundWindow() }.0 as isize;
-    // Windows' question which app should open a file has no title.
     for (_, w) in probe::all_windows()
         .iter()
-        .filter(|(h, w)| w.on_screen && (has_title(*h) || *h == front))
+        .filter(|(h, w)| w.on_screen && (has_title(*h) || probe::is_open_with(HWND(*h as *mut _))))
     {
         let Some(path) = probe::image_path(w.owner.pid) else {
             continue;

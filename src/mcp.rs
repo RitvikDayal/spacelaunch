@@ -740,25 +740,36 @@ fn act(
 fn came_up(s: &mut Session) -> Option<Value> {
     let known = s.around.as_mut()?;
     let own = s.hand.as_ref().map(Hand::app).unwrap_or_default();
-    let mut new = platform::apps().ok()?;
-    new.retain(|a| !same_app(a, own) && !known.contains(a) && not_us(a).is_ok());
-    known.extend(new.iter().cloned());
-    new.retain(|a| ruled_out(&s.never, std::slice::from_ref(a)).is_ok());
+    let mut new = new_apps(known, platform::apps().ok()?, own);
+    new.retain(|a| not_us(a).is_ok() && ruled_out(&s.never, std::slice::from_ref(a)).is_ok());
     beside(&new).map(text)
 }
+
+/// Those of `now` that are not known yet; they are from here on, and so is the one in use.
+fn new_apps(known: &mut Vec<String>, now: Vec<String>, own: &str) -> Vec<String> {
+    // Each of these questions is about another file.
+    known.retain(|a| !same_app(a, OPEN_WITH) || now.contains(a));
+    let (mut new, mine): (Vec<_>, Vec<_>) = now.into_iter().partition(|a| !same_app(a, own));
+    new.retain(|a| !known.contains(a));
+    known.extend(mine.into_iter().chain(new.iter().cloned()));
+    new
+}
+
+/// The program that asks which app should open a file.
+const OPEN_WITH: &str = "OpenWith";
 
 fn beside(new: &[String]) -> Option<String> {
     if new.is_empty() {
         return None;
     }
-    let asks = match new.iter().any(|a| same_app(a, "OpenWith")) {
+    let asks = match new.iter().any(|a| same_app(a, OPEN_WITH)) {
         true => {
             " OpenWith is Windows asking which app should open the file, so nothing is open yet: attach it and press \"Just once\", or ask the user which app."
         }
         false => "",
     };
     Some(format!(
-        "NOTE: a window of {new:?} came up meanwhile, outside this app.{asks} When it belongs to the request, attach it and see before you say that it is done."
+        "NOTE: {new:?} came up meanwhile, outside this app.{asks} When it belongs to the request, attach it and see before you say that it is done."
     ))
 }
 
@@ -863,6 +874,10 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
             // Its window is there, but still empty.
             std::thread::sleep(Duration::from_millis(500));
             let now = platform::apps()?;
+            // This answer tells of them.
+            if let Some(known) = &mut s.around {
+                known.extend(now.iter().cloned());
+            }
             let new = if now == before {
                 " No new app has shown up: it was open already, maybe under another name, or is still starting."
             } else {
@@ -1042,6 +1057,21 @@ pub fn serve(input: impl BufRead, mut output: impl Write, images: bool, mut sess
 mod tests {
     use super::*;
     use crate::hand::STOPPED;
+
+    #[test]
+    fn an_app_is_new_once_and_a_question_each_time() {
+        let all = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let mut known = all(&["explorer"]);
+        assert!(new_apps(&mut known, all(&["explorer", "WINWORD"]), "winword.exe").is_empty());
+        // The AI is in Explorer again; it was the one that used Word.
+        assert!(new_apps(&mut known, all(&["explorer", "WINWORD"]), "explorer").is_empty());
+        let asks = all(&["OpenWith", "explorer"]);
+        assert_eq!(new_apps(&mut known, asks.clone(), "explorer"), ["OpenWith"]);
+        assert!(new_apps(&mut known, asks.clone(), "explorer").is_empty());
+        // Closed, and one for the next file.
+        assert!(new_apps(&mut known, all(&["explorer"]), "explorer").is_empty());
+        assert_eq!(new_apps(&mut known, asks, "explorer"), ["OpenWith"]);
+    }
 
     #[test]
     fn tells_which_app_came_up_and_when_it_asks() {

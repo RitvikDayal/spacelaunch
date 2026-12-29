@@ -14,12 +14,12 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GA_ROOT, GUITHREADINFO, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW,
-    GetForegroundWindow, GetGUIThreadInfo, GetWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
+    EnumChildWindows, EnumWindows, FindWindowExW, GA_ROOT, GUITHREADINFO, GW_OWNER, GWL_EXSTYLE, GetAncestor,
+    GetClassNameW, GetGUIThreadInfo, GetWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
     GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED,
     WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WindowFromPoint,
 };
-use windows::core::{BOOL, PWSTR};
+use windows::core::{BOOL, PCWSTR, PWSTR, w};
 
 use crate::winlist::{self, RawWindow};
 
@@ -104,6 +104,15 @@ unsafe extern "system" fn collect(h: HWND, lparam: LPARAM) -> BOOL {
     BOOL(1)
 }
 
+/// Windows' question which app should open a file.
+const OPEN_WITH: PCWSTR = w!("Open With");
+
+/// Such a question has no title, as other windows have that a user can see.
+pub fn is_open_with(h: HWND) -> bool {
+    // SAFETY: a constant of ours that ends in 0.
+    class_name(h) == unsafe { OPEN_WITH.to_string() }.unwrap_or_default()
+}
+
 /// Every top-level window, topmost first.
 pub fn raw_windows() -> Vec<RawWindow> {
     let mut hwnds: Vec<HWND> = Vec::new();
@@ -111,12 +120,15 @@ pub fn raw_windows() -> Vec<RawWindow> {
     if unsafe { EnumWindows(Some(collect), LPARAM(&mut hwnds as *mut Vec<HWND> as isize)) }.is_err() {
         return Vec::new();
     }
-    // Windows leaves some of its own out of that list, such as the question which app
-    // should open a file.
-    // SAFETY: a plain question; none is a null handle.
-    let front = unsafe { GetForegroundWindow() };
-    if !front.is_invalid() && !hwnds.contains(&front) {
-        hwnds.insert(0, front);
+    // Windows leaves this one out of that list. It is always on top.
+    let mut question = None;
+    // SAFETY: a plain question; the end is an error.
+    while let Ok(h) = unsafe { FindWindowExW(None, question, OPEN_WITH, None) } {
+        if hwnds.contains(&h) {
+            break;
+        }
+        hwnds.insert(0, h);
+        question = Some(h);
     }
     hwnds.into_iter().map(raw_window).collect()
 }

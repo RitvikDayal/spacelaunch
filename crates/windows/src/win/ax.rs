@@ -129,27 +129,27 @@ fn click_forms_button(live: &IUIAutomationElement) -> Option<Result<(), String>>
 
 /// Press a button in one of Office's old dialogs, such as Find and Replace, with a posted
 /// click. `Invoke` there returns only once the message that it opens is closed, and until
-/// then Office answers no other question, so nobody could close that. None: another window.
+/// then Office answers no other question, so nobody could close that. None: not such a button.
 fn click_office_dialog(live: &IUIAutomationElement, target: TargetBinding) -> Option<Result<(), String>> {
     use windows::Win32::Graphics::Gdi::ScreenToClient;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WindowFromPoint,
-    };
-    // SAFETY: property reads on a live element, a class name into our buffer, and
-    // messages without pointers to a window of the target.
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP};
+    // The window that the button is in, whatever lies over it on the screen.
+    let hwnd = window_around(live)?;
+    if !probe::class_name(hwnd).starts_with("bosa_sdm") || probe::pid_of(hwnd) != target.pid || probe::is_aside(hwnd) {
+        return None;
+    }
+    // SAFETY: property reads on a live element, and messages without pointers to a window
+    // of the target.
     unsafe {
+        if !IsWindowEnabled(hwnd).as_bool() || !live.CurrentIsEnabled().is_ok_and(|b| b.as_bool()) {
+            return None;
+        }
         let r = live.CurrentBoundingRectangle().ok()?;
         let mut at = POINT {
             x: (r.left + r.right) / 2,
             y: (r.top + r.bottom) / 2,
         };
-        let hwnd = WindowFromPoint(at);
-        let mut class = [0u16; 32];
-        let n = GetClassNameW(hwnd, &mut class) as usize;
-        let is_office = String::from_utf16_lossy(&class[..n]).starts_with("bosa_sdm");
-        if !is_office || probe::owner_of(hwnd).0 != target.pid || !live.CurrentIsEnabled().is_ok_and(|b| b.as_bool()) {
-            return None;
-        }
         if !ScreenToClient(hwnd, &mut at).as_bool() {
             return None;
         }
@@ -158,6 +158,18 @@ fn click_office_dialog(live: &IUIAutomationElement, target: TargetBinding) -> Op
             .into_iter()
             .try_for_each(|(m, held)| PostMessageW(Some(hwnd), m, WPARAM(held), place));
         Some(sent.map_err(err("act")))
+    }
+}
+
+/// The nearest window that this control is in.
+fn window_around(e: &IUIAutomationElement) -> Option<HWND> {
+    // SAFETY: plain calls on COM objects made here and live elements.
+    unsafe {
+        let client: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
+        let walker = client.ControlViewWalker().ok()?;
+        std::iter::successors(Some(e.clone()), |e| walker.GetParentElement(e).ok())
+            .take(32)
+            .find_map(|e| e.CurrentNativeWindowHandle().ok().filter(|h| !h.is_invalid()))
     }
 }
 
@@ -350,6 +362,17 @@ fn edit_window(e: &IUIAutomationElement, target: TargetBinding) -> Option<HWND> 
     (!h.0.is_null() && probe::pid_of(h) == target.pid && uia::types_by_message(&probe::class_name(h))).then_some(h)
 }
 
+/// The edit control inside a field that has no window of its own. Office's old dialogs show
+/// both, and the outer one takes a text without an error and does nothing with it.
+fn inner_edit(e: &IUIAutomationElement, target: TargetBinding) -> Option<HWND> {
+    // SAFETY: plain calls on COM objects made here and a live element.
+    unsafe {
+        let client: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
+        let inner = client.ControlViewWalker().ok()?.GetFirstChildElement(e).ok()?;
+        edit_window(&inner, target)
+    }
+}
+
 /// One message, sent and waited for (so the text is in before the next
 /// command runs), with a bound in case the app hangs.
 fn send(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<usize, String> {
@@ -525,7 +548,7 @@ impl Accessibility for WinAx {
         // would bring the app to the front (#747).
         if self.background
             && let (UiaAct::SetValue(_), AxAction::Insert(text) | AxAction::Replace(text)) = (&act, action)
-            && let Some(h) = edit_window(&live, target)
+            && let Some(h) = edit_window(&live, target).or_else(|| inner_edit(&live, target))
         {
             type_into(h, text, matches!(action, AxAction::Replace(_)))?;
             take_keyboard(&live, target);
