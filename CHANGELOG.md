@@ -21,6 +21,12 @@ What changed for users, newest first. A pull request that users notice adds a li
 - "Replace All" in Word no longer stops everything until somebody closes the message that Word shows after it.
 - It asks before an AI types something that looks like a key, such as an API key or access token, and before it joins or starts a call or a recording.
 
+## 0.14.2 (2026-12-29)
+
+**New**
+- The orb tells you when a new version is out. "Install now" downloads it, checks it against its published checksum, installs it and opens the orb again; "Later" leaves it in the orb's right-click menu. Nothing is installed before you say so. Copies that did not come from the Windows installer open the download page instead.
+- For this it asks GitHub for the number of the newest version when it starts and once a day. "Updates" on the Permissions page of the settings turns that off.
+
 ## 0.14.1 (2026-12-29)
 
 It tells you on your phone when it needs you, repeats what it has learned, and shows what it did today. Scrolling works again right after you click the orb.
