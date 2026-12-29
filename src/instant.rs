@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use spacelaunch_lines::keys::normalize_key;
 
 use crate::agent::said_in;
-use crate::hand::{Hand, MAX_LINES, SAID_NO, STOPPED, Shown, named, needs_no_look};
+use crate::hand::{Hand, MAX_LINES, SAID_NO, STOPPED, named, needs_no_look};
 use crate::link;
 use crate::mcp::{Session, is_installed, open_exactly, visit};
 use crate::platform;
@@ -549,7 +549,7 @@ impl Runner {
         let from_home = ribbon.then(|| from_home(lines, |n| hand.count(n))).flatten();
         // The lines can open the private window, or close it.
         let before = platform::has_private(app);
-        let done = hand.act(from_home.as_deref().unwrap_or(lines), Shown::Nothing);
+        let done = hand.act_taught(from_home.as_deref().unwrap_or(lines));
         let did = std::mem::take(&mut hand.did);
         if !did.is_empty() {
             link::did(app, &did, before || platform::has_private(app));

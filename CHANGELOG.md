@@ -12,6 +12,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 - "Open mailto:bob@example.com saying ..." waits until you have finished speaking before it opens the draft.
 - An AI with an API key that says "done" after a failed step is sent back also when it could not save what it learned.
 - The hints of `spacelaunch doctor` can be pasted into PowerShell, or a terminal on Mac and Linux, as they are: they name the full path, because the installer does not make `spacelaunch` a command of its own.
+- A task it has learned is done to its end when it takes longer than 8 seconds. Before, the rest was left out and the request went to your AI, for example when sorting a table in Excel.
 - Linux: a newer zbus, the library for talking to the desktop, with a fix for a security notice (RUSTSEC-2026-0740). Before, another program of yours could cut that connection.
 
 ## 0.15.0 (2026-12-30)
