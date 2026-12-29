@@ -37,6 +37,7 @@ use crate::crew;
 use crate::hand::Consent;
 use crate::instant::{self, Overheard, PEEK, Plan};
 use crate::keys;
+use crate::limits;
 use crate::link::{self, News, State};
 use crate::phone;
 use crate::platform::{self, ASK_SECONDS};
@@ -261,7 +262,7 @@ impl Early {
         let repeats = cfg!(windows) && timetable::heard(&instant::plain(said)).is_some();
         let begins = repeats || crew::is_open(said) || until::is_open(said);
         self.later = begins || (adds || self.later) && !self.left.is_empty();
-        let holds = self.later || crew::may_begin(said) || until::may_begin(said);
+        let holds = self.later || limits::is_asked(said) || crew::may_begin(said) || until::may_begin(said);
         if holds {
             self.left.push(said.into());
         }
@@ -1026,6 +1027,11 @@ impl Orb {
     /// False when it could not be handed over. `overheard`: see `order`.
     fn submit(&mut self, request: &str, overheard: bool) -> bool {
         self.speaker.hush();
+        if limits::is_asked(request) {
+            self.typing = None;
+            self.say(&limits::answer());
+            return true;
+        }
         // Sessions need no screen, so this never waits for what is on it.
         self.wait_for(request, overheard)
             || self.order(request, overheard)

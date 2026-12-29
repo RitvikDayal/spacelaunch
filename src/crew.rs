@@ -859,7 +859,7 @@ pub fn look_up(order: &Order, settings: &Config, by_ai: bool) -> Result<Option<D
     })
 }
 
-fn length(minutes: u64) -> String {
+pub fn length(minutes: u64) -> String {
     let of = |n: u64, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
     match (minutes / 60, minutes % 60) {
         (0, m) => of(m, "minute"),
