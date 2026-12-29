@@ -1,0 +1,1 @@
+import"./modulepreload-polyfill-BnyTyFZV.js";/* empty css             */var e=document.getElementById(`film`);for(let t of document.querySelectorAll(`[data-t]`))t.onclick=()=>{e.currentTime=+t.dataset.t,e.play(),e.scrollIntoView({block:`center`})};
