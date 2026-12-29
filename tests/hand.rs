@@ -597,6 +597,21 @@ fn a_dry_run_sends_nothing() {
 }
 
 #[test]
+fn a_key_is_typed_only_after_a_yes_that_does_not_show_it() {
+    let mut r = rig(false);
+    r.fake.tree.borrow_mut()[0].children[0].focused = true;
+    let key = format!("ghp_{}", "a1B2".repeat(10));
+    act(&mut r, &["click 150 110"]).unwrap();
+    // In two parts it is the same key.
+    let (one, two) = key.split_at(12);
+    for part in [one, two] {
+        let _ = act(&mut r, &[&format!("type \"{part}\"")]);
+    }
+    let asked = r.asked.borrow().join("\n");
+    assert!(asked.contains("looks like a secret") && !asked.contains(two), "{asked}");
+}
+
+#[test]
 fn return_runs_a_search_without_a_question() {
     let mut r = rig(false);
     r.fake.tree.borrow_mut()[0].children[0].focused = true;

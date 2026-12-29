@@ -1857,6 +1857,17 @@ impl Hand {
                 Action::Allow => Ok(None),
             };
         }
+        if let Line::Type { text } | Line::TypeElement { text, .. } = line
+            // What follows an allowed one is not asked about again.
+            && !risk::is_secret(&self.typed)
+            && risk::is_secret(&format!("{}{text}", self.typed))
+        {
+            // Without the text: the question can be on a shared screen.
+            return Ok(Some((
+                "type a key or password".into(),
+                "what it types looks like a secret".into(),
+            )));
+        }
         let seen = self.seen.clone().ok_or("look first")?;
         let named =
             |el: &AxElement, verb: &str| risk::reason(el).map(|why| (format!("{verb} {}", risk::describe(el)), why));

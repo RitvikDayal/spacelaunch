@@ -118,6 +118,15 @@ static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
         r"^(?:https?://)?((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|org|net|edu|gov|io|ai|dev|app|co|in|uk|de|eu|fr|me|tv)(?:/[\w./~-]*)?)$",
     )
 });
+/// "Email bob at example dot com, subject lunch, saying see you at noon". What it should
+/// be about is for an AI to write.
+static MAIL: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"^(?:(?:write|start|draft|compose|open|create|new) )?(?:an? )?(?:new )?(?:(?:e-?)?mail|mailto:)(?: draft)?(?: to)? ?",
+        r"(?P<who>[a-z0-9._+-]+)(?:@| at )(?P<host>(?:[a-z0-9-]+(?:\.| dot ))+[a-z]{2,})",
+        r"(?:,? (?:and |with )?(?:the )?subject (?P<subject>.+?))?(?:,? (?:and )?saying (?P<body>.+))?$"
+    ))
+});
 static WEB: LazyLock<Regex> =
     LazyLock::new(|| re(r"(?: website| site|\.com| (?:in|on) (?:the|my|a) (?:browser|web))$"));
 
@@ -199,6 +208,26 @@ pub fn asked(said: &str) -> Option<Place> {
         .find_map(|c| search(&c["site"], &c["words"]))
 }
 
+/// A draft in the user's own mail app, which sends nothing. Only for the user's words: an AI
+/// could put into it what it has read.
+pub fn mail(said: &str) -> Option<Place> {
+    if NEXT_STEP.is_match(said) {
+        return None;
+    }
+    let c = MAIL.captures(said)?;
+    let to = format!("{}@{}", &c["who"], DOT.replace_all(&c["host"], ".")).to_lowercase();
+    let part = |name: &str| c.name(name).map(|w| encoded(w.as_str()));
+    let parts: Vec<_> = ["subject", "body"]
+        .into_iter()
+        .filter_map(|n| Some(format!("{n}={}", part(n)?)))
+        .collect();
+    let more = if parts.is_empty() { "" } else { "?" };
+    Some(place(
+        &format!("a mail to {to}"),
+        format!("mailto:{to}{more}{}", parts.join("&")),
+    ))
+}
+
 /// The site a browser shows, by the title of its window: "Tides - YouTube — Zen Browser".
 pub fn shown(title: &str) -> Option<&'static str> {
     // The site's name comes last, before the browser's own.
@@ -213,6 +242,29 @@ pub fn shown(title: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn starts_a_mail_only_from_plain_words() {
+        for (said, address) in [
+            ("email bob@example.com", Some("mailto:bob@example.com")),
+            (
+                "write an email to Bob.Lee at example dot co dot uk",
+                Some("mailto:bob.lee@example.co.uk"),
+            ),
+            (
+                "new mail to a@b.org, subject lunch & more, saying See you at 5?",
+                Some("mailto:a@b.org?subject=lunch%20%26%20more&body=See%20you%20at%205%3F"),
+            ),
+            ("mailto:a@b.org", Some("mailto:a@b.org")),
+            ("mailto:a@b.org?attach=C:/secret.txt", None),
+            ("email bob@example.com about the delay", None),
+            ("email bob@example.com saying hi and send it", None),
+            ("email bob", None),
+        ] {
+            assert_eq!(mail(said).map(|p| p.address).as_deref(), address, "{said}");
+            assert!(known(said).is_none(), "an AI cannot: {said}");
+        }
+    }
 
     #[test]
     fn opens_sites_folders_and_addresses() {

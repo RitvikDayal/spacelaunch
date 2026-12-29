@@ -4,6 +4,12 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**New**
+- "Email bob@example.com, subject lunch, saying see you at noon" opens a draft in your mail app at once, without an AI. It is never sent.
+
+**Better**
+- It asks before an AI types something that looks like a key, such as an API key or access token, and before it joins or starts a call or a recording.
+
 ## 0.14.1 (2026-12-29)
 
 It tells you on your phone when it needs you, repeats what it has learned, and shows what it did today. Scrolling works again right after you click the orb.
