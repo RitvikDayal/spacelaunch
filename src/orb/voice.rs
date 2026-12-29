@@ -653,7 +653,14 @@ pub fn drop_parts(dir: &Path, age: Duration) {
     }
 }
 
-fn fetch(dir: &Path, from: &str, name: &str, size: u64, hash: &str, mut more: impl FnMut(u64)) -> Result<(), String> {
+pub fn fetch(
+    dir: &Path,
+    from: &str,
+    name: &str,
+    size: u64,
+    hash: &str,
+    mut more: impl FnMut(u64),
+) -> Result<(), String> {
     let mut from = ureq::get(format!("{from}{name}"))
         .config()
         .timeout_connect(Some(Duration::from_secs(20)))

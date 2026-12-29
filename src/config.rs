@@ -39,6 +39,8 @@ pub struct Config {
     pub front: bool,
     /// Start on a request while the user still speaks.
     pub live: bool,
+    /// Tell of a newer version.
+    pub updates: bool,
     /// Read answers aloud.
     pub speak: bool,
     /// The voice that reads them.
@@ -334,6 +336,7 @@ pub(crate) fn parse(text: &str) -> Result<Config, String> {
         "size",
         "animation",
         "shrink",
+        "updates",
         "speech",
         "languages",
         "words",
@@ -392,6 +395,7 @@ pub(crate) fn parse(text: &str) -> Result<Config, String> {
         f => f.as_bool().ok_or(format!("{key:?} must be true or false")),
     };
     let (front, live, speak) = (on("front")?, on("live")?, on("speak")?);
+    let updates = on("updates")?;
     let voice = read_voice(&v)?;
     let look = Look {
         size: match &v["size"] {
@@ -474,6 +478,7 @@ pub(crate) fn parse(text: &str) -> Result<Config, String> {
         voice,
         hands_free: on("hands_free")?,
         look,
+        updates,
         speech,
         local_speech,
         words: own,
@@ -1025,6 +1030,7 @@ mod tests {
             r#"{"voice_speed":2}"#,
             r#"{"size":2}"#,
             r#"{"shrink":"yes"}"#,
+            r#"{"updates":"no"}"#,
             r#"{"hands_free":1}"#,
             r#"{"mode":true}"#,
             r#"{"speech":{"run":["x"]}}"#,

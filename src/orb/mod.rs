@@ -18,6 +18,7 @@ pub mod voice;
 pub mod words;
 
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -45,6 +46,7 @@ use crate::platform::{self, ASK_SECONDS};
 use crate::practice::{Doing, NOT_KEPT, Practice};
 use crate::timetable;
 use crate::until;
+use crate::updates::{self, Way};
 use brain::{Answer, Brain, Said};
 use guide::{Go, Guide, Step};
 use paint::{Liquid, Mood, NOWHERE, Pose};
@@ -309,6 +311,19 @@ fn runs_alone(r: &Request) -> bool {
     r.app.is_some() && plan.is_some_and(|p| !matches!(p, Plan::Again(_) | Plan::Undo(_) | Plan::Type(_)))
 }
 
+/// About a newer version of SpaceLaunch.
+enum Update {
+    /// There is one, or what became of the last one.
+    Newer(String),
+    Said(String),
+    /// So many bytes of the installer came.
+    Got(u64),
+    Ready(Result<PathBuf, String>),
+}
+
+/// The user stopped it when nobody listens any more.
+type Download = Receiver<Update>;
+
 /// From the other AI sessions on this computer. The number says which stop it came after.
 enum Crew {
     Answer(u64, Result<String, String>),
@@ -402,6 +417,11 @@ struct Orb {
     orders: Orders,
     /// Shown once nothing else is.
     crew_news: VecDeque<String>,
+    updates: Receiver<Update>,
+    /// The number of a newer version, and whether the orb still has to tell of it.
+    newer: Option<(String, bool)>,
+    /// How many bytes came.
+    download: Option<(Download, u64)>,
     phone: phone::Watch,
     /// What was last said about them, until the AI answers. Not `answer` itself:
     /// a question mark there has the next request taken for a reply.
@@ -577,6 +597,34 @@ impl Orb {
             };
             crew::watch(|n| send(Crew::News(n)), |e| send(Crew::Due(e)));
         });
+        let (tx, updates) = channel();
+        let wake = ctx.clone();
+        std::thread::spawn(move || {
+            let send = |u| {
+                let heard = tx.send(u).is_ok();
+                wake.request_repaint();
+                heard
+            };
+            if let Some(said) = updates::done()
+                && !send(Update::Said(said))
+            {
+                return;
+            }
+            // Not while everything else starts.
+            std::thread::sleep(Duration::from_secs(20));
+            loop {
+                let is_on = updates::way().is_some() && config::load().is_ok_and(|c| c.updates);
+                // Without internet there is nothing to tell.
+                let found = if is_on { updates::look() } else { Ok(None) };
+                let again = if found.is_ok() { 24 } else { 1 };
+                if let Ok(Some(v)) = found
+                    && !send(Update::Newer(v))
+                {
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs(again * 3600));
+            }
+        });
         let manager = hotkey.parse::<HotKey>().ok().and_then(|key| {
             let m = GlobalHotKeyManager::new().ok()?;
             m.register(key).ok()?;
@@ -634,6 +682,9 @@ impl Orb {
             crew,
             orders: Orders::default(),
             crew_news: VecDeque::new(),
+            updates,
+            newer: None,
+            download: None,
             phone: phone::Watch::default(),
             crew_said: String::new(),
             keys,
@@ -991,6 +1042,7 @@ impl Orb {
             && self.text.is_empty()
             && self.typing.is_none()
             && self.questions.is_empty()
+            && !self.newer.as_ref().is_some_and(|(_, tells)| *tells)
             && self.since.elapsed().as_secs() >= 2;
         if self.look.shrinks && resting && !self.near && self.press.since.is_none() && self.held_at.is_none() {
             return ROUND.1;
@@ -1312,6 +1364,97 @@ impl Orb {
         if self.questions.is_empty() && self.guide.is_none() {
             let news: Vec<_> = self.crew_news.drain(..).collect();
             self.say(&news.join("\n"));
+        }
+    }
+
+    fn hear_updates(&mut self) {
+        while let Ok(u) = self.updates.try_recv() {
+            match u {
+                Update::Newer(v) if self.newer.as_ref().is_none_or(|(known, _)| *known != v) => {
+                    self.newer = Some((v, true));
+                }
+                Update::Said(what) => self.crew_news.push_back(what),
+                _ => {}
+            }
+        }
+        while let Some((from, bytes)) = &mut self.download {
+            let bytes = match from.try_recv() {
+                Ok(Update::Got(n)) => {
+                    *bytes += n;
+                    *bytes
+                }
+                Ok(Update::Ready(setup)) => {
+                    self.download = None;
+                    return match setup {
+                        Ok(setup) => self.install(&setup),
+                        Err(e) => self.show(State::Stopped, format!("The update did not download: {}", shorten(&e))),
+                    };
+                }
+                _ => break,
+            };
+            // Over nothing else that came up since.
+            if self.state == State::Thinking && !self.working() {
+                self.text = format!("Downloading the new version: {} MB", bytes >> 20);
+            }
+        }
+    }
+
+    /// The user wants the newer version.
+    fn update_us(&mut self) {
+        let Some((version, tells)) = &mut self.newer else {
+            return;
+        };
+        *tells = false;
+        let version = version.clone();
+        if self.download.is_some() {
+            return;
+        }
+        if updates::way() != Some(Way::Installer) {
+            return self.ctx.open_url(egui::OpenUrl::new_tab(updates::page(&version)));
+        }
+        if !self.may_end() {
+            return;
+        }
+        self.show(State::Thinking, "Downloading the new version");
+        let (tx, rx) = channel();
+        let wake = self.ctx.clone();
+        self.download = Some((rx, 0));
+        std::thread::spawn(move || {
+            let mut news = 0;
+            let setup = updates::get(&version, |n| {
+                news += n;
+                if news >= 1 << 20 {
+                    let _ = tx.send(Update::Got(std::mem::take(&mut news)));
+                    wake.request_repaint();
+                }
+            });
+            let _ = tx.send(Update::Ready(setup));
+            wake.request_repaint();
+        });
+    }
+
+    /// An update ends everything that runs here.
+    fn may_end(&mut self) -> bool {
+        let busy = self.has_work() || self.talk.on || self.talk.reading || !self.questions.is_empty();
+        let may = !busy && crew::waiting() + until::waiting() == 0 && !crew::is_ours_busy();
+        if !may {
+            let why = "Something still works or waits here, and an update would end it. Right-click me to update once it is done, or stop it first.";
+            self.show(State::Stopped, why);
+        }
+        may
+    }
+
+    fn install(&mut self, setup: &Path) {
+        if !self.may_end() {
+            return;
+        }
+        match updates::install(setup) {
+            Ok(()) => {
+                self.stop();
+                self.show(State::Thinking, "Installing. I will be back in a moment.");
+                self.ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
+            Err(e) => self.show(State::Stopped, format!("The update could not start: {e}")),
         }
     }
 
@@ -1790,6 +1933,7 @@ impl Orb {
     /// End the work, but go on listening when hands-free.
     fn halt(&mut self) {
         self.orders.stop();
+        self.download = None;
         self.phone = phone::Watch::default();
         // Dropping it ends it, and with it the sharing.
         (self.brain, self.doing, self.untouched) = (None, None, None);
@@ -1893,6 +2037,7 @@ impl Orb {
             self.hear(n);
         }
         self.hear_crew();
+        self.hear_updates();
         while let Ok((id, said)) = self.answers.1.try_recv() {
             let (answer, taken) = match said {
                 Said::Last(answer, taken) => (answer, taken),
@@ -2346,6 +2491,12 @@ impl Orb {
             _ => {}
         }
         r.context_menu(|ui| {
+            if let Some((v, _)) = &self.newer
+                && ui.button(format!("Update to {v}")).clicked()
+            {
+                self.update_us();
+                ui.close();
+            }
             if ui.button("Copy the last answer").clicked() {
                 let crew = !self.crew_said.is_empty();
                 ui.ctx()
@@ -2384,6 +2535,14 @@ impl Orb {
         let question = self.questions.front().map(|q| (q.text.clone(), q.since));
         let free = self.state == State::Idle && self.text.is_empty() && self.typing.is_none() && question.is_none();
         let cue = self.guide.as_ref().filter(|_| free).and_then(Guide::cue);
+        let newer = self
+            .newer
+            .as_ref()
+            .filter(|(_, tells)| *tells && free && self.guide.is_none());
+        let newer = newer.map(|(v, _)| v.clone());
+        let offer = newer
+            .as_ref()
+            .map(|v| format!("SpaceLaunch {v} is here. You have {}.", env!("CARGO_PKG_VERSION")));
         let typing = self.typing.is_some() && question.is_none();
         let title = match self.mood_state() {
             _ if typing => "",
@@ -2401,9 +2560,9 @@ impl Orb {
         let body = match &cue {
             Some(c) => c.1,
             None if typing => "",
-            None => body,
+            None => offer.as_deref().unwrap_or(body),
         };
-        let answers = question.is_some() || typing || cue.is_some();
+        let answers = question.is_some() || typing || cue.is_some() || newer.is_some();
         if title.is_empty() && body.is_empty() && !answers {
             return None;
         }
@@ -2434,7 +2593,11 @@ impl Orb {
         let area = Rect::from_min_size(pos2(orb.x - TEXT_WIDTH / 2.0, top), vec2(TEXT_WIDTH, height));
         // Typing has a field of its own to stand on.
         if tall(&title) + tall(&body) > 0.0 {
-            let least = if answers { 200.0 } else { 0.0 };
+            let least = match newer {
+                Some(_) => 300.0,
+                None if answers => 200.0,
+                None => 0.0,
+            };
             let text = if long.is_some() {
                 TEXT_WIDTH
             } else {
@@ -2495,6 +2658,31 @@ impl Orb {
             let place = Rect::from_center_size(pos2(orb.x, row), vec2(130.0, 34.0));
             if ui.put(place, skip).clicked() {
                 self.go(Go::To(Step::Ready));
+            }
+        } else if let Some(v) = newer {
+            let installs = updates::way() == Some(Way::Installer);
+            let all = [
+                (if installs { "Install now" } else { "Download" }, -97.0, 106.0, true),
+                ("What's new", 14.0, 100.0, false),
+                ("Later", 109.0, 74.0, false),
+            ];
+            for (n, (label, dx, wide, first)) in all.into_iter().enumerate() {
+                let (text, fill) = match first {
+                    true => (Color32::from_gray(17), Color32::WHITE),
+                    false => (Color32::WHITE, Color32::from_gray(45)),
+                };
+                let button = Button::new(egui::RichText::new(label).size(15.0).color(text))
+                    .fill(fill)
+                    .corner_radius(CornerRadius::same(17));
+                let place = Rect::from_center_size(pos2(orb.x + dx, row), vec2(wide, 34.0));
+                if ui.put(place, button).clicked() {
+                    match n {
+                        0 => self.update_us(),
+                        1 => ui.ctx().open_url(egui::OpenUrl::new_tab(updates::page(&v))),
+                        _ => self.newer = Some((v.clone(), false)),
+                    }
+                    self.give_back();
+                }
             }
         } else if let Some(text) = &mut self.typing {
             let field = Rect::from_center_size(pos2(orb.x, row), vec2(340.0, 42.0));

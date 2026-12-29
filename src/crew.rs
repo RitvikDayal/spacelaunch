@@ -611,6 +611,13 @@ pub fn waiting() -> usize {
     LATER.lock().map_or(0, |l| l.len()) + TIMED.lock().map_or(0, |t| t.len())
 }
 
+/// Whether a session works that is a program of ours, and ends with it.
+pub fn is_ours_busy() -> bool {
+    all()
+        .iter()
+        .any(|w| w.kept == Kept::Ours && matches!(w.stand, Stand::Working | Stand::NeedsYou))
+}
+
 impl Deed {
     /// A few words on it.
     fn brief(&self) -> String {

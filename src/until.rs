@@ -288,6 +288,11 @@ fn shows(words: &str, w: &Window) -> bool {
 /// What waits, and whether it knows what for.
 static WAITING: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
 
+/// How many requests wait for something in a window.
+pub fn waiting() -> usize {
+    WAITING.lock().map_or(0, |w| w.len())
+}
+
 /// Drop all that waits, and say how many that were.
 pub fn forget() -> usize {
     WAITING.lock().map_or(0, |mut w| std::mem::take(&mut *w).len())
