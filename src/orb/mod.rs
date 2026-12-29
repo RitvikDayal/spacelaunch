@@ -2607,6 +2607,7 @@ impl Orb {
             State::Idle | State::Done => "",
             State::Listening if self.state == State::Idle => "",
             State::Listening => "Listening",
+            State::Thinking if self.download.is_some() && !self.working() => "Updating",
             State::Thinking => "Thinking",
             State::Acting => "Working",
             State::Asking if self.talk.on => "Say yes or no",
