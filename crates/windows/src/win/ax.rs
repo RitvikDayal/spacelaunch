@@ -356,6 +356,79 @@ fn type_into(h: HWND, text: &str, replace: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// How long a press may take before we ask whether the app waits for the user.
+const PRESS_WAIT: std::time::Duration = std::time::Duration::from_millis(1200);
+
+/// `perform`, but not for as long as a message is open that the press brought up: Word
+/// answers "Replace All" only once somebody closes "We made 3 replacements".
+fn press(live: &IUIAutomationElement, act: &UiaAct) -> windows::core::Result<()> {
+    struct Across<T>(T);
+    // SAFETY: made in the multithreaded apartment, where every thread may use it.
+    unsafe impl<T> Send for Across<T> {}
+    impl<T> Across<T> {
+        fn get(&self) -> &T {
+            &self.0
+        }
+    }
+    let (it, what) = (Across(live.clone()), act.clone());
+    returns(
+        move || {
+            // SAFETY: this thread joins that apartment; a live element of the target.
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                perform(it.get(), &what)
+            }
+        },
+        // SAFETY: a plain property read.
+        || unsafe { live.CurrentProcessId() }.is_ok_and(|p| answers(p as u32)),
+    )
+    .unwrap_or_else(|| Err(windows::core::HRESULT(UIA_E_TIMEOUT as i32).into()))
+}
+
+/// What `work` gives, or that all is well when it goes on although the app answers.
+/// None: neither came back in time.
+fn returns<E: Send + 'static>(
+    work: impl FnOnce() -> Result<(), E> + Send + 'static,
+    app_answers: impl Fn() -> bool,
+) -> Option<Result<(), E>> {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    let (tx, rx) = channel();
+    std::thread::spawn(move || tx.send(work()));
+    let end = std::time::Instant::now() + CLICK_WAIT;
+    while std::time::Instant::now() < end {
+        match rx.recv_timeout(PRESS_WAIT) {
+            Ok(done) => return Some(done),
+            Err(RecvTimeoutError::Timeout) if app_answers() => return Some(Ok(())),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+    None
+}
+
+/// Whether every window of this app takes messages, so it waits and does not work.
+fn answers(pid: u32) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL};
+    let mut its = probe::windows();
+    its.retain(|(_, w)| w.owner.pid == pid);
+    !its.is_empty()
+        && its.iter().all(|(h, _)| {
+            // SAFETY: an empty message to a window; a stale handle is an error.
+            unsafe {
+                SendMessageTimeoutW(
+                    HWND(*h as *mut _),
+                    WM_NULL,
+                    WPARAM(0),
+                    LPARAM(0),
+                    SMTO_ABORTIFHUNG,
+                    300,
+                    None,
+                )
+                .0 != 0
+            }
+        })
+}
+
 /// Do one chosen action on a live element of the bound target.
 unsafe fn perform(live: &IUIAutomationElement, act: &UiaAct) -> windows::core::Result<()> {
     // SAFETY: pattern calls on a live element; the caller checked whose it is.
@@ -502,12 +575,24 @@ impl Accessibility for WinAx {
         {
             return clicked.map(|()| act.via());
         }
-        // SAFETY: a live element of the bound target.
-        unsafe { perform(&live, &act) }.map_err(err("act"))?;
+        if matches!(act, UiaAct::SetValue(_) | UiaAct::Focus) {
+            // SAFETY: a live element of the bound target.
+            unsafe { perform(&live, &act) }.map_err(err("act"))?;
+        } else {
+            press(&live, &act).map_err(late("act"))?;
+        }
         if matches!(act, UiaAct::SetValue(_)) {
             take_keyboard(&live, target);
         }
         Ok(act.via())
+    }
+}
+
+/// Of a press: it may still happen, so nobody must press a second time.
+fn late(what: &'static str) -> impl Fn(windows::core::Error) -> String {
+    move |e| match e.code().0 as u32 {
+        UIA_E_TIMEOUT => "click sent, effect unknown: the app has not answered for 20 seconds".into(),
+        _ => err(what)(e),
     }
 }
 
@@ -788,14 +873,7 @@ impl AtPoint {
                 ..Default::default()
             };
             let act = surface::click(&found, Self::expanded(e))?;
-            perform(e, &act).map_err(|e| {
-                if e.code().0 as u32 == UIA_E_TIMEOUT {
-                    // It may still happen: nobody must press a second time.
-                    "click sent, effect unknown: the app has not answered for 20 seconds".into()
-                } else {
-                    err("click")(e)
-                }
-            })?;
+            press(e, &act).map_err(late("click"))?;
             Ok(Some(act.via()))
         }
     }
@@ -844,5 +922,29 @@ impl AtPoint {
                 "it did not scroll; something open in the app may hold it",
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_press_does_not_wait_for_its_own_message() {
+        use std::time::{Duration, Instant};
+        let slow = || {
+            std::thread::sleep(Duration::from_secs(8));
+            Err("late")
+        };
+        let began = Instant::now();
+        assert_eq!(returns(slow, || true), Some(Ok(())), "the app shows a message");
+        assert!(began.elapsed() < Duration::from_secs(4));
+        assert_eq!(returns(|| Err("no"), || true), Some(Err("no")), "a refusal is told");
+        // Busy at first: only what it says in the end counts.
+        let busy = || {
+            std::thread::sleep(Duration::from_secs(3));
+            Err("in the end")
+        };
+        assert_eq!(returns(busy, || false), Some(Err("in the end")));
     }
 }
