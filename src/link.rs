@@ -131,17 +131,18 @@ pub fn did(app: &str, lines: &[String], private: bool) {
     let _ = send(json!({ "state": "thinking", "text": app, "did": lines, "private": private }));
 }
 
-/// The same clock for every process.
+/// Time since the start of the computer: the same for every process, and nobody can set it back.
 pub fn now_ms() -> u64 {
-    // Since the start of the computer, so nobody can set it back.
     #[cfg(windows)]
     // SAFETY: it only reads a counter.
     return unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
-    // shortcut: this one can be set back; a status held up by then can count for the next task.
-    #[cfg(not(windows))]
-    std::time::SystemTime::now()
-        .duration_since(std::time::SystemTime::UNIX_EPOCH)
-        .map_or(0, |t| t.as_millis() as u64)
+    #[cfg(unix)]
+    {
+        let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: it fills in the struct, which is ours.
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+        t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000
+    }
 }
 
 /// Whether a status is about the task that began then, and not one before it that was
