@@ -121,15 +121,15 @@ pub fn raw_windows() -> Vec<RawWindow> {
         return Vec::new();
     }
     // Windows leaves this one out of that list. It is always on top.
-    let mut question = None;
+    let mut questions: Vec<HWND> = Vec::new();
     // SAFETY: a plain question; the end is an error.
-    while let Ok(h) = unsafe { FindWindowExW(None, question, OPEN_WITH, None) } {
-        if hwnds.contains(&h) {
+    while let Ok(h) = unsafe { FindWindowExW(None, questions.last().copied(), OPEN_WITH, None) } {
+        if hwnds.contains(&h) || questions.contains(&h) {
             break;
         }
-        hwnds.insert(0, h);
-        question = Some(h);
+        questions.push(h);
     }
+    hwnds.splice(0..0, questions);
     hwnds.into_iter().map(raw_window).collect()
 }
 

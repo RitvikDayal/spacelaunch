@@ -755,8 +755,8 @@ fn came_up(s: &mut Session) -> Option<Value> {
 
 /// Those of `now` that are not known yet; they are from here on, and so is the one in use.
 fn new_apps(known: &mut Vec<String>, now: Vec<String>, own: &str) -> Vec<String> {
-    // Each of these questions is about another file.
-    known.retain(|a| !same_app(a, OPEN_WITH) || now.contains(a));
+    // One that was closed is news again, above all the question about the next file.
+    known.retain(|a| now.contains(a));
     let (mut new, mine): (Vec<_>, Vec<_>) = now.into_iter().partition(|a| !same_app(a, own));
     new.retain(|a| !known.contains(a));
     known.extend(mine.into_iter().chain(new.iter().cloned()));
@@ -859,10 +859,11 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
                         }
                         (s.chosen, s.window) = (one.window, None);
                     }
-                    done += &format!(
-                        " It is in the browser. Open apps now:\n{}",
-                        platform::apps()?.join("\n")
-                    );
+                    let now = platform::apps()?;
+                    done += &format!(" It is in the browser. Open apps now:\n{}", now.join("\n"));
+                    if let Some(known) = &mut s.around {
+                        known.extend(now);
+                    }
                 }
                 return Ok(vec![text(done)]);
             }
