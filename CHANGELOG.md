@@ -4,6 +4,9 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**Fixed**
+- The hints of `spacelaunch doctor` can be pasted into a terminal as they are: they name the full path, because the installer does not make `spacelaunch` a command of its own.
+
 ## 0.15.0 (2026-12-30)
 
 Give it a whole list of tasks, or let it only show you where to click. "Replace All" in Word works again.
