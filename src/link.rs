@@ -68,6 +68,8 @@ pub struct News {
     pub marks: Vec<Mark>,
     /// Lines that worked, in the app `text` names.
     pub did: Vec<String>,
+    /// They can have been done in a private window: nothing is kept of them.
+    pub private: bool,
     /// Set for a question: where the answer goes.
     pub reply: Option<Sender<bool>>,
     /// From the part that needs no AI.
@@ -114,11 +116,12 @@ pub fn point(text: &str, at: [f32; 2], ring: f32, marks: &[Mark]) {
 }
 
 /// These lines worked in this app; the orb learns from them.
-pub fn did(app: &str, lines: &[String]) {
+/// `private`: it is told, but nothing of it is kept.
+pub fn did(app: &str, lines: &[String], private: bool) {
     // Lines that do not fit have to count as something it cannot learn.
     let fits = lines.iter().map(String::len).sum::<usize>() < MAX_MESSAGE as usize / 4;
     let lines = if fits { json!(lines) } else { json!(["too long"]) };
-    let _ = send(json!({ "state": "thinking", "text": app, "did": lines }));
+    let _ = send(json!({ "state": "thinking", "text": app, "did": lines, "private": private }));
 }
 
 /// Ask on the orb, or in a system dialog when no orb is open.
@@ -208,6 +211,7 @@ fn hear(mut s: TcpStream, key: &str, proof: &str, news: impl Fn(News)) -> Option
         marks,
         reply: (state == State::Asking).then_some(reply),
         no_ai: message["no_ai"] == true,
+        private: message["private"] == true,
     });
     if state == State::Asking {
         let yes = answer.recv_timeout(Duration::from_secs(ASK_SECONDS)).unwrap_or(false);

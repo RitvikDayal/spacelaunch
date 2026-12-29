@@ -494,10 +494,12 @@ impl Runner {
         let hand = attach(&mut self.session, &self.only, app)?;
         let ribbon = RIBBON.iter().any(|r| app.eq_ignore_ascii_case(r)) && hand.look().is_ok();
         let from_home = ribbon.then(|| from_home(lines, |n| hand.count(n))).flatten();
+        // The lines can open the private window, or close it.
+        let before = platform::has_private(app);
         let done = hand.act(from_home.as_deref().unwrap_or(lines), Shown::Nothing);
         let did = std::mem::take(&mut hand.did);
         if !did.is_empty() {
-            link::did(app, &did);
+            link::did(app, &did, before || platform::has_private(app));
         }
         self.outcome(done, answer)
     }

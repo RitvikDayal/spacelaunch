@@ -55,8 +55,8 @@ fn main() {
         }
     }
     // Opens even when the settings are wrong, because it says what is.
-    if std::env::args().skip(1).eq(["settings"]) {
-        return or_fail(window::run());
+    if std::env::args().nth(1).is_some_and(|a| a == "settings") {
+        return or_fail(window::run(std::env::args().nth(2).as_deref()));
     }
     #[cfg(windows)]
     if std::env::args_os().nth(1).is_some_and(|a| a == "in-window") {
@@ -67,7 +67,7 @@ fn main() {
     // An orb that does not start would leave nobody to say why.
     let is_orb = std::env::args().skip(1).eq(["orb"]);
     if (is_app || is_orb) && config::load().is_err() {
-        return or_fail(window::run());
+        return or_fail(window::run(None));
     }
     let settings = or_fail(config::load());
     risk::always_ask(&settings.always_ask);

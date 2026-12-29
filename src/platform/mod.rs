@@ -22,8 +22,9 @@ mod os;
 mod settings_pages;
 
 pub use os::{
-    Bar, Family, NAME, STOP_HINT, app_of, apps, ask, bar, choose, find, idle, init, installed, is_elsewhere, is_front,
-    is_unreadable, launch, let_others_show, names, open, raise, show, signs, title, under, visit, windows_of,
+    Bar, Family, NAME, STOP_HINT, app_of, apps, ask, bar, choose, find, has_private, idle, init, installed,
+    is_elsewhere, is_front, is_unreadable, launch, let_others_show, may_note, names, open, raise, show, signs, title,
+    under, visit, windows_of,
 };
 
 #[cfg(target_os = "macos")]
