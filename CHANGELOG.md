@@ -6,6 +6,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 **Fixed**
 - A task it has learned is done to its end when it takes longer than 8 seconds. Before, the rest was left out and the request went to your AI, for example when sorting a table in Excel.
+- What you say with a pause while a learned task runs waits until it is done. Before, your AI could begin in the middle of it.
 - Linux: a newer zbus, the library for talking to the desktop, with a fix for a security notice (RUSTSEC-2026-0740). Before, another program of yours could cut that connection.
 
 ## 0.15.0 (2026-12-30)
