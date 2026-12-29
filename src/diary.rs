@@ -118,7 +118,7 @@ fn write(file: &PathBuf, note: Note) {
     let _one = config::lock(file);
     let mut diary = read_in(file);
     // It waited over midnight, or while the user cleared the list.
-    if note.day != platform::clock().day || note.at < diary.since {
+    if note.day != platform::clock().day || note.at <= diary.since {
         return;
     }
     diary.day = note.day;
@@ -274,7 +274,7 @@ mod tests {
             ..Diary::default()
         };
         std::fs::write(&file, serde_json::to_string(&cleared).unwrap()).unwrap();
-        write(&file, note(49, &today));
+        write(&file, note(50, &today));
         write(&file, note(51, "2020-01-01"));
         assert_eq!(read_in(&file), cleared);
         write(&file, note(51, &today));

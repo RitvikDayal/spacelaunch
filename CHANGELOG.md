@@ -4,6 +4,10 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+## 0.14.0 (2026-12-29)
+
+It tells you on your phone when it needs you, repeats what it has learned, and shows what it did today. Scrolling works again right after you click the orb.
+
 **New**
 - "What did you do today?": a page with what you asked and the steps in apps as they were really done, without what was typed there. It is deleted the next day, or when SpaceLaunch runs again after that. What repeats is there too, and each can be removed.
 - "How much quota is left?": what is left of your Claude and Codex plans, and when they are full again. It uses none of them to find out.
