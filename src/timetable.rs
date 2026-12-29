@@ -37,11 +37,31 @@ pub struct Times {
 #[serde(deny_unknown_fields)]
 pub struct Entry {
     pub when: Times,
+    /// The AI to start, and where.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub who: String,
+    #[serde(default, skip_serializing_if = "is_none")]
     pub folder: PathBuf,
+    /// Or the app to do it in, by the steps learned for it and without an AI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    /// The title of its window then.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
     pub task: String,
     #[serde(default)]
     pub terminal: bool,
+}
+
+fn is_none(folder: &std::path::Path) -> bool {
+    folder.as_os_str().is_empty()
+}
+
+/// The window that is still the one with this title. In a browser "Inbox (3)" is "Inbox (12)".
+pub fn same_window<'a>(all: &'a [(isize, String)], title: &str, is_browser: bool) -> Option<&'a (isize, String)> {
+    let bare = |t: &str| COUNT.replace_all(t, "").trim().to_lowercase();
+    let same = all.iter().find(|(_, t)| t == title);
+    same.or_else(|| all.iter().find(|(_, t)| is_browser && bare(t) == bare(title)))
 }
 
 /// The clock on the wall, where the user is.
@@ -62,6 +82,8 @@ static EVERY: LazyLock<Regex> = LazyLock::new(|| {
         r"[,:.\u{2026}]*(?:\s+(?:then )?(\S.*))?$"
     ))
 });
+/// How many are unread.
+static COUNT: LazyLock<Regex> = LazyLock::new(|| re(r"\s*\(\d[\d.,]*\+?\)"));
 static CLOCK: LazyLock<Regex> = LazyLock::new(|| {
     re(r"^([a-z]+|\d{1,2})(?:[:. ](\d{2}|(?:ten|fif|twen|thir|for)\S*(?: five)?))?(?:\s?([ap])\.?m\.?|\s?o\S*clock)?$")
 });
@@ -188,9 +210,18 @@ pub fn read(v: &Value) -> Result<Vec<Entry>, String> {
         Value::Null => vec![],
         v => serde_json::from_value(v.clone()).map_err(|e| format!("{KEY:?}: {e}"))?,
     };
-    match all.iter().any(|e| e.task.trim().is_empty()) {
-        true => Err(format!("{KEY:?}: every entry needs a \"task\"")),
-        false => Ok(all),
+    if all.iter().any(|e| e.task.trim().is_empty()) {
+        return Err(format!("{KEY:?}: every entry needs a \"task\""));
+    }
+    let is_session = |e: &Entry| !e.who.is_empty() && !is_none(&e.folder);
+    match all.iter().all(|e| match &e.app {
+        Some(app) => !app.trim().is_empty() && e.who.is_empty() && is_none(&e.folder),
+        None => is_session(e),
+    }) {
+        true => Ok(all),
+        false => Err(format!(
+            "{KEY:?}: every entry needs a \"who\" and a \"folder\", or an \"app\""
+        )),
     }
 }
 
@@ -202,6 +233,9 @@ impl Entry {
     /// The quotes keep the parts apart.
     fn name(&self) -> String {
         let when = self.when.to_string();
+        if let Some(app) = &self.app {
+            return format!("{:?}", (when, app, &self.title, &self.task));
+        }
         format!("{:?}", (when, &self.who, &self.folder, &self.task, self.terminal))
     }
 }
@@ -272,15 +306,18 @@ pub fn clear() -> Result<usize, String> {
 }
 
 /// The next one whose time has come today. It counts as done before it begins, so
-/// it never runs twice.
+/// it never runs twice. Sessions only while a folder is allowed.
 pub fn take_due(now: &Now) -> Result<Option<Entry>, String> {
-    if config::load()?.repeat.is_empty() {
+    let may = |c: &config::Config, e: &Entry| e.app.is_some() || !c.projects.is_empty();
+    let settings = config::load()?;
+    if !settings.repeat.iter().any(|e| may(&settings, e)) {
         return Ok(None);
     }
     let _one = config::lock(&done_file()?)?;
-    let all = config::load()?.repeat;
+    let settings = config::load()?;
+    let all = &settings.repeat;
     let mut done = read_done()?;
-    let Some(entry) = first_due(&all, &mut done, now) else {
+    let Some(entry) = first_due(all, |e| may(&settings, e), &mut done, now) else {
         return Ok(None);
     };
     done.retain(|name, _| all.iter().any(|e| e.name() == *name));
@@ -288,10 +325,14 @@ pub fn take_due(now: &Now) -> Result<Option<Entry>, String> {
     Ok(Some(entry))
 }
 
-fn first_due(all: &[Entry], done: &mut Done, now: &Now) -> Option<Entry> {
+fn first_due(all: &[Entry], may: impl Fn(&Entry) -> bool, done: &mut Done, now: &Now) -> Option<Entry> {
     let is_due =
         |e: &&Entry| e.when.days[now.weekday] && e.when.minute <= now.minute && done.get(&e.name()) != Some(&now.day);
-    let entry = all.iter().filter(is_due).min_by_key(|e| e.when.minute)?;
+    let entry = all
+        .iter()
+        .filter(|e| may(e))
+        .filter(is_due)
+        .min_by_key(|e| e.when.minute)?;
     done.insert(entry.name(), now.day.clone());
     Some(entry.clone())
 }
@@ -354,6 +395,47 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_is_for_a_session_or_for_an_app() {
+        let read = |e: &str| read(&serde_json::from_str(&format!("[{{\"when\":\"every day at 9\",{e}}}]")).unwrap());
+        let app = read(r#""app":"explorer","task":"refresh my report""#).unwrap();
+        assert_eq!(app[0].app.as_deref(), Some("explorer"));
+        let kept = serde_json::to_value(&app).unwrap();
+        assert_eq!(super::read(&kept).unwrap(), app, "it reads what it wrote");
+        assert!(read(r#""who":"claude","folder":"web","task":"t""#).is_ok());
+        for bad in [
+            r#""task":"t""#,
+            r#""who":"claude","task":"t""#,
+            r#""who":"claude","folder":"web","app":"explorer","task":"t""#,
+            r#""app":" ","task":"t""#,
+        ] {
+            assert!(read(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn repeats_in_the_window_it_was_said_in() {
+        let same = |titles: &[&str], title: &str, is_browser| {
+            let all: Vec<_> = (1..).zip(titles.iter().map(|t| t.to_string())).collect();
+            same_window(&all, title, is_browser).map(|(n, _)| *n)
+        };
+        let two = ["News - Google Chrome", "Inbox (12) - Google Chrome"];
+        assert_eq!(same(&two, "Inbox (3) - Google Chrome", true), Some(2));
+        assert_eq!(same(&two, "Inbox - Google Chrome", true), Some(2));
+        assert_eq!(same(&two, "Orders - Google Chrome", true), None);
+        assert_eq!(
+            same(&["Home (1)", "Home (2)"], "Home (2)", true),
+            Some(2),
+            "just that one first"
+        );
+        assert_eq!(
+            same(&["Report (1).xlsx"], "Report (2).xlsx", false),
+            None,
+            "another file"
+        );
+        assert_eq!(same(&["Invoices.xlsx"], "Report.xlsx", false), None, "its only window");
+    }
+
+    #[test]
     fn each_day_once_and_late_rather_than_never() {
         let at = |day: &str, weekday, hour: u16| Now {
             day: day.into(),
@@ -365,16 +447,19 @@ mod tests {
             when: times,
             who: "claude".into(),
             folder: "web".into(),
+            app: None,
+            title: String::new(),
             task: "t".into(),
             terminal: false,
         }];
         let mut done = Done::new();
-        let mut due = |now: Now| first_due(&all, &mut done, &now).is_some();
+        let mut due = |now: Now| first_due(&all, |_| true, &mut done, &now).is_some();
         assert!(!due(at("2026-12-28", 0, 8)));
         assert!(due(at("2026-12-28", 0, 11)), "the computer slept until then");
         assert!(!due(at("2026-12-28", 0, 12)), "once a day");
         assert!(!due(at("2026-12-29", 1, 8)), "not yesterday's");
         assert!(due(at("2026-12-29", 1, 9)));
         assert!(!due(at("2027-01-02", 5, 10)), "a Saturday");
+        assert!(first_due(&all, |e| e.app.is_some(), &mut Done::new(), &at("2026-12-29", 1, 9)).is_none());
     }
 }

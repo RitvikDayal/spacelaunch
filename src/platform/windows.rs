@@ -166,6 +166,18 @@ pub fn title(app: &str) -> Option<String> {
     Some(probe::title(*h)).filter(|t| !t.trim().is_empty())
 }
 
+/// The app's windows and their titles, the topmost first, also those set aside. No private ones.
+pub fn windows_of(app: &str) -> Vec<(isize, String)> {
+    let all = probe::all_windows().into_iter();
+    let own = all.filter(|(h, w)| {
+        // SAFETY: a plain question about a window handle.
+        let is_open = w.on_screen || unsafe { IsIconic(HWND(*h as *mut _)) }.as_bool();
+        is_open && has_title(*h) && app_of(*h).is_some_and(|a| a.eq_ignore_ascii_case(app))
+    });
+    let titled = own.map(|(h, _)| (h, probe::title(h)));
+    titled.filter(|(h, t)| !is_browser(app) || !is_private(*h, t)).collect()
+}
+
 /// How browsers mark a private window in its title or its name.
 /// shortcut: in English only; add other languages when someone needs them.
 const PRIVATE: [&str; 4] = ["InPrivate", "(Incognito)", "Private Browsing", "(Private)"];
@@ -227,7 +239,11 @@ pub fn choose(app: &str, part: Option<&str>) -> Chosen {
     let named = part.and_then(|part| {
         let part = part.to_lowercase();
         own.iter()
-            .position(|(_, title, _)| title.to_lowercase().contains(&part))
+            .position(|(_, title, _)| title.trim().to_lowercase() == part)
+            .or_else(|| {
+                own.iter()
+                    .position(|(_, title, _)| title.to_lowercase().contains(&part))
+            })
     });
     // Not the foreground window: a request can have waited, and the user gone elsewhere.
     let first = |is: &dyn Fn(isize) -> bool| own.iter().position(|(h, _, on_screen)| *on_screen && is(*h));
