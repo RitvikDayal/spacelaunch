@@ -125,15 +125,31 @@ static WITH_WORDS: LazyLock<Regex> = LazyLock::new(|| {
 
 static APP_NOTE: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"^(?:note for this (?:app|site|page|website)[:,]? (?P<note>.+)|in this (?:app|site|website),? (?P<rule>(?:always|never) .+))$",
+        r"^(?:note for this (?P<a>app|site|website)[:,]? (?P<note>.+)|(?:in|on) this (?P<b>app|site|website),? (?P<rule>(?:always|never) .+))$",
     )
 });
+/// Something to do now, or no rule at all.
+static NO_NOTE: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^never ?mind\b|[.!?;] |(?:,|\band\b|\bthen\b) (?:now |then |also )*(?:make|do|create|write|open|sort|find|show|tell|give|send|add|change|start|go|delete|copy)\b",
+    )
+});
+static NOTE_BEGINS: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^(?:note for this (?:app|site|website)|(?:in|on) this (?:app|site|website)\b)"));
 
-/// What the user wants every AI to know about the app they are in.
-pub fn note_for_app(request: &str) -> Option<String> {
+/// What the user wants every AI to know, and whether it is about the site they are on
+/// and not the app.
+pub fn note_for_app(request: &str) -> Option<(String, bool)> {
     let said = plain(request);
     let c = APP_NOTE.captures(&said)?;
-    Some(c.name("note").or(c.name("rule"))?.as_str().into())
+    let note = c.name("note").or(c.name("rule"))?.as_str();
+    let about = c.name("a").or(c.name("b"))?.as_str();
+    (!NO_NOTE.is_match(note)).then(|| (note.into(), !about.eq_ignore_ascii_case("app")))
+}
+
+/// It is whole only once all is said.
+pub fn may_begin_note(said: &str) -> bool {
+    NOTE_BEGINS.is_match(&plain(said))
 }
 
 /// The request without "and remember how to do this", when it ends so.
@@ -615,13 +631,25 @@ mod tests {
     #[test]
     fn hears_a_note_for_the_app() {
         for (said, note) in [
-            ("In this app, always use tables.", Some("always use tables")),
-            ("note for this site: prices are in rupees", Some("prices are in rupees")),
+            ("In this app, always use tables.", Some(("always use tables", false))),
+            (
+                "note for this site: prices are in rupees",
+                Some(("prices are in rupees", true)),
+            ),
+            (
+                "on this website never use the search",
+                Some(("never use the search", true)),
+            ),
             ("in this app find the total", None),
+            ("in this app never mind", None),
+            ("in this app, always use tables, and make one from this", None),
+            ("note for this page: call mom at 5", None),
             ("always use tables", None),
         ] {
-            assert_eq!(note_for_app(said).as_deref(), note, "{said}");
+            let note = note.map(|(n, site)| (n.to_string(), site));
+            assert_eq!(note_for_app(said), note, "{said}");
         }
+        assert!(may_begin_note("In this app,") && !may_begin_note("open this app"));
         assert!(matches!(plan("skip the ad", ""), Some(Plan::Press(n)) if n[0] == "Skip Ad"));
     }
 

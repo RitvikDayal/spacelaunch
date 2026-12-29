@@ -270,7 +270,8 @@ impl Early {
             || diary::is_asked(said)
             || limits::is_asked(said)
             || crew::may_begin(said)
-            || until::may_begin(said);
+            || until::may_begin(said)
+            || instant::may_begin_note(said);
         if holds {
             self.left.push(said.into());
         }
@@ -1058,10 +1059,10 @@ impl Orb {
             self.say(&limits::answer());
             return true;
         }
-        if let Some(note) = instant::note_for_app(request) {
-            self.typing = None;
-            self.keep_note(&note, overheard);
-            return true;
+        if let Some((note, site)) = instant::note_for_app(request)
+            && let Some(kept) = self.keep_note(&note, site, overheard)
+        {
+            return kept;
         }
         // Sessions need no screen, so this never waits for what is on it.
         let waiting = self.next.len();
@@ -1077,27 +1078,29 @@ impl Orb {
     }
 
     /// "In this app, always ...": every AI gets it with the app the user is in, or the site.
-    fn keep_note(&mut self, note: &str, overheard: bool) {
-        if overheard {
-            // It stays for good, and a video can have said it.
-            return self.show(
-                State::Stopped,
-                "Click me and type that, or turn hands-free off and say it again.",
-            );
-        }
-        let Some(app) = self.front.and_then(platform::app_of) else {
-            return self.show(
-                State::Stopped,
-                "I do not see which app you mean. Click into it and say it again.",
-            );
-        };
+    /// None when it is not known which app that is, so an AI has to see to it.
+    fn keep_note(&mut self, note: &str, of_site: bool, overheard: bool) -> Option<bool> {
+        let app = self.front.and_then(platform::app_of)?;
         let title = platform::title(&app).unwrap_or_default();
         let site = if is_browser(&app) { sites::shown(&title) } else { None };
-        let about = site.unwrap_or(&app);
-        match config::load().and_then(|c| c.memory().note(about, note)) {
-            Ok(_) => self.say(&format!("Noted for {about}: {note}")),
-            Err(e) => self.show(State::Stopped, shorten(&e)),
+        let kept = match site.or((!of_site).then_some(&*app)) {
+            // It stays for good, and a video can have said it.
+            _ if overheard => Err("Click me and type that, or turn hands-free off and say it again.".into()),
+            // For the browser it would count on every page.
+            None => Err("I can keep notes only for sites I know by name, and not for this one.".into()),
+            Some(about) => config::load()
+                .and_then(|c| c.memory().note(about, note))
+                .map(|_| format!("Noted for {about}: {note}")),
+        };
+        let ok = kept.is_ok();
+        match kept {
+            Ok(said) => {
+                self.typing = None;
+                self.say(&said);
+            }
+            Err(e) => self.show(State::Stopped, e),
         }
+        Some(ok)
     }
 
     /// For the page Activity.

@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::hand::BROWSERS;
+use crate::hand::{BROWSERS, is_browser};
 use crate::sites;
 
 const LONGEST_RECALL: usize = 8000;
@@ -178,6 +178,10 @@ fn one_line(s: &str) -> String {
 /// because every web app is "msedge".
 pub fn is_about(name: &str, app: &str, title: &str) -> bool {
     let name = slug(name);
+    // Browsers and other names hold these too.
+    if ["google", "x"].contains(&&*name) {
+        return name == slug(app) || is_browser(app) && sites::shown(title) == Some(&*name);
+    }
     !name.is_empty() && (name == slug(app) || format!("-{}-", slug(title)).contains(&format!("-{name}-")))
 }
 
@@ -249,14 +253,38 @@ impl Memory {
     /// Keep one line that every AI gets with this app, before its tasks.
     pub fn note(&self, app: &str, note: &str) -> Result<PathBuf, String> {
         const LONGEST: usize = 200;
+        // They come with every request about the app, before its tasks.
+        const MOST: usize = 20;
         let note = one_line(note);
         if note.is_empty() || note.chars().count() > LONGEST {
             return Err(format!("a note for an app has at most {LONGEST} characters"));
         }
-        self.edit(app, |old| {
-            let (before, tasks) = old.split_at(old.find("\n## ").unwrap_or(old.len()));
-            format!("{}\n\n- {note}\n{tasks}", before.trim_end())
-        })
+        let line = format!("- {note}");
+        let mut full = false;
+        let path = self.edit(app, |old| {
+            let first = if old.starts_with("## ") {
+                Some(0)
+            } else {
+                old.find("\n## ")
+            };
+            let (before, tasks) = old.split_at(first.unwrap_or(old.len()));
+            if before.lines().any(|l| l == line) {
+                return old.into();
+            }
+            full = before.lines().filter(|l| l.starts_with("- ")).count() >= MOST;
+            if full {
+                return old.into();
+            }
+            let gap = if tasks.starts_with("## ") { "\n" } else { "" };
+            format!("{}\n\n{line}\n{gap}{tasks}", before.trim_end())
+        })?;
+        match full {
+            true => Err(format!(
+                "{app} has {MOST} notes already. Take some out of {}",
+                path.display()
+            )),
+            false => Ok(path),
+        }
     }
 
     /// Change the file of an app, which may not be there yet.
@@ -443,6 +471,22 @@ mod tests {
         let at = |t: &str| text.find(t).unwrap_or_else(|| panic!("{t} in {text}"));
         assert!(at("- always use tables") < at("- ## never merge cells") && at("- ## never") < at("\n## sort"));
         assert!(m.note("Excel", &"x".repeat(201)).is_err());
+        let before = fs::read_to_string(&path).unwrap();
+        m.note("Excel", "always use tables").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), before, "it is there already");
+        fs::write(&path, "## mute\n\npress m\n").unwrap();
+        m.note("Excel", "one").unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .ends_with("- one\n\n## mute\n\npress m\n")
+        );
+        let kept = (0..25).filter(|i| m.note("Excel", &format!("n {i}")).is_ok()).count();
+        assert_eq!(kept, 19, "more would push out the tasks");
+        assert!(is_about("google", "chrome", "tides - Google - Google Chrome"));
+        assert!(
+            !is_about("google", "chrome", "My bank - Google Chrome") && !is_about("x", "notepad", "Plan X - Notepad")
+        );
         fs::remove_file(path).unwrap();
         fs::remove_dir(dir).unwrap();
     }

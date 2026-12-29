@@ -48,7 +48,7 @@ Skills that come with it are in [`skills/apps`](../skills/apps): browsers, YouTu
 
 SpaceLaunch keeps the steps that worked for a request, with what you said as a blank: "search for tides" becomes "search for ...". The next time, the AI gets them as a hint. When the same steps have worked twice, or at once when you add "and remember how to do this", they are saved in a small text file per app that you can read and change, and from then on the task runs without an AI. The orb tells you when it could not save one: that happens when a request has two different values ("replace red with blue"), goes through several apps, or uses a button named after your words. If it stops working, the AI takes over, and its new way replaces the old one once it has worked twice. On a website it does not know by name, this starts once there is a file for that site; the AI can write the first one. Requests with "this" or "again", places on the screen, and text the AI made up are not kept. When it is stuck it asks you how you do it, and remembers the answer.
 
-Say "in this app, always use tables" or "note for this app: the totals are in column F", and every AI is told so when it works in that app or on that site. It becomes a line in the same file. While hands-free is on, type it, because a video could say it.
+Say "in this app, always use tables" or "note for this app: the totals are in column F", and every AI is told so when it works in that app or on that site. For a site it has to be one that SpaceLaunch knows by name, and up to 20 notes fit. It becomes a line in the same file. While hands-free is on, type it, because a video could say it.
 
 ## Your voice
 
