@@ -321,8 +321,15 @@ enum Update {
     Ready(Result<PathBuf, String>),
 }
 
-/// The user stopped it when nobody listens any more.
-type Download = Receiver<Update>;
+struct Download {
+    from: Receiver<Update>,
+    bytes: u64,
+    /// It is there since then, and the user reads that the orb goes away.
+    ready: Option<(PathBuf, Instant)>,
+}
+
+/// What another program did so short a time ago can go on.
+const JUST: Duration = Duration::from_secs(15);
 
 /// From the other AI sessions on this computer. The number says which stop it came after.
 enum Crew {
@@ -420,8 +427,9 @@ struct Orb {
     updates: Receiver<Update>,
     /// The number of a newer version, and whether the orb still has to tell of it.
     newer: Option<(String, bool)>,
-    /// How many bytes came.
-    download: Option<(Download, u64)>,
+    /// When it told of that; it goes away while there is something else to show.
+    offered: Option<Instant>,
+    download: Option<Download>,
     phone: phone::Watch,
     /// What was last said about them, until the AI answers. Not `answer` itself:
     /// a question mark there has the next request taken for a reply.
@@ -684,6 +692,7 @@ impl Orb {
             crew_news: VecDeque::new(),
             updates,
             newer: None,
+            offered: None,
             download: None,
             phone: phone::Watch::default(),
             crew_said: String::new(),
@@ -952,7 +961,7 @@ impl Orb {
             Heard::Text(t) if self.over_answer(&t) => {}
             Heard::Text(t) => match instant::overheard(&t, !self.questions.is_empty()) {
                 Some(Overheard::StopListening) => self.flip_hands_free(),
-                Some(Overheard::Stop) if self.has_work() => self.halt(),
+                Some(Overheard::Stop) if self.has_work() || self.download.is_some() => self.halt(),
                 Some(Overheard::Stop) if self.questions.is_empty() => self.speaker.hush(),
                 Some(Overheard::Stop | Overheard::No) => self.answer(false),
                 Some(Overheard::Request) => {
@@ -1377,25 +1386,56 @@ impl Orb {
                 _ => {}
             }
         }
-        while let Some((from, bytes)) = &mut self.download {
-            let bytes = match from.try_recv() {
-                Ok(Update::Got(n)) => {
-                    *bytes += n;
-                    *bytes
-                }
-                Ok(Update::Ready(setup)) => {
+        let Some(d) = &mut self.download else { return };
+        while let Ok(u) = d.from.try_recv() {
+            match u {
+                Update::Got(n) => d.bytes += n,
+                Update::Ready(Ok(setup)) => d.ready = Some((setup, Instant::now())),
+                Update::Ready(Err(e)) => {
                     self.download = None;
-                    return match setup {
-                        Ok(setup) => self.install(&setup),
-                        Err(e) => self.show(State::Stopped, format!("The update did not download: {}", shorten(&e))),
-                    };
+                    return self.tell_update(format!("The update did not download: {}", shorten(&e)));
                 }
-                _ => break,
-            };
-            // Over nothing else that came up since.
-            if self.state == State::Thinking && !self.working() {
-                self.text = format!("Downloading the new version: {} MB", bytes >> 20);
+                _ => {}
             }
+        }
+        let text = match &d.ready {
+            Some((setup, since)) if since.elapsed().as_secs() >= 3 => {
+                let setup = setup.clone();
+                self.download = None;
+                return self.install(&setup);
+            }
+            Some(_) => {
+                self.ctx.request_repaint_after(Duration::from_millis(200));
+                "Installing now. I close and come back in a moment.".into()
+            }
+            None => format!("Downloading the new version: {} MB", d.bytes >> 20),
+        };
+        // Over nothing else that came up since.
+        if self.is_free() {
+            self.show(State::Thinking, text);
+        }
+    }
+
+    /// Nothing is on show but the download, and nobody speaks or types.
+    fn is_free(&self) -> bool {
+        matches!(self.state, State::Thinking | State::Idle) && !self.is_taken()
+    }
+
+    fn is_taken(&self) -> bool {
+        self.has_work()
+            || self.talk.on
+            || self.talk.reading
+            || self.typing.is_some()
+            || !self.questions.is_empty()
+            || self.guide.is_some()
+    }
+
+    /// Later, when something else is on show.
+    fn tell_update(&mut self, text: String) {
+        if self.is_free() {
+            self.show(State::Stopped, text);
+        } else {
+            self.crew_news.push_back(text);
         }
     }
 
@@ -1416,9 +1456,13 @@ impl Orb {
             return;
         }
         self.show(State::Thinking, "Downloading the new version");
-        let (tx, rx) = channel();
+        let (tx, from) = channel();
         let wake = self.ctx.clone();
-        self.download = Some((rx, 0));
+        self.download = Some(Download {
+            from,
+            bytes: 0,
+            ready: None,
+        });
         std::thread::spawn(move || {
             let mut news = 0;
             let setup = updates::get(&version, |n| {
@@ -1433,13 +1477,15 @@ impl Orb {
         });
     }
 
-    /// An update ends everything that runs here.
+    /// An update ends everything that runs here, also what other AI apps do through us.
     fn may_end(&mut self) -> bool {
-        let busy = self.has_work() || self.talk.on || self.talk.reading || !self.questions.is_empty();
-        let may = !busy && crew::waiting() + until::waiting() == 0 && !crew::is_ours_busy();
+        let may = !self.is_taken()
+            && self.acted.is_none_or(|t| t.elapsed() > JUST)
+            && crew::waiting() + until::waiting() == 0
+            && !crew::is_ours_busy();
         if !may {
             let why = "Something still works or waits here, and an update would end it. Right-click me to update once it is done, or stop it first.";
-            self.show(State::Stopped, why);
+            self.tell_update(why.into());
         }
         may
     }
@@ -1451,10 +1497,9 @@ impl Orb {
         match updates::install(setup) {
             Ok(()) => {
                 self.stop();
-                self.show(State::Thinking, "Installing. I will be back in a moment.");
                 self.ctx.send_viewport_cmd(ViewportCommand::Close);
             }
-            Err(e) => self.show(State::Stopped, format!("The update could not start: {e}")),
+            Err(e) => self.tell_update(format!("The update could not start: {e}")),
         }
     }
 
@@ -2338,7 +2383,9 @@ impl Orb {
             {
                 self.show(State::Thinking, STILL_WORKING);
             }
-            State::Thinking if !self.working() && quiet > QUIET => self.show(State::Idle, ""),
+            State::Thinking if !self.working() && self.download.is_none() && quiet > QUIET => {
+                self.show(State::Idle, "")
+            }
             State::Stopped | State::Done | State::Idle
                 if (self.state != State::Idle || !self.text.is_empty()) && quiet > reading_time(&self.text) =>
             {
@@ -2361,7 +2408,13 @@ impl Orb {
                 // A mouse button that is still down starts nothing any more.
                 self.press.is_used();
             }
-            if twice && (self.has_work() || self.talk.on || self.talk.reading || !self.questions.is_empty()) {
+            if twice
+                && (self.has_work()
+                    || self.download.is_some()
+                    || self.talk.on
+                    || self.talk.reading
+                    || !self.questions.is_empty())
+            {
                 self.stop();
             } else if twice && self.hands_free.is_some() {
                 self.flip_hands_free();
@@ -2540,6 +2593,7 @@ impl Orb {
             .as_ref()
             .filter(|(_, tells)| *tells && free && self.guide.is_none());
         let newer = newer.map(|(v, _)| v.clone());
+        self.offered = newer.as_ref().map(|_| self.offered.unwrap_or_else(Instant::now));
         let offer = newer
             .as_ref()
             .map(|v| format!("SpaceLaunch {v} is here. You have {}.", env!("CARGO_PKG_VERSION")));
@@ -2675,7 +2729,9 @@ impl Orb {
                     .fill(fill)
                     .corner_radius(CornerRadius::same(17));
                 let place = Rect::from_center_size(pos2(orb.x + dx, row), vec2(wide, 34.0));
-                if ui.put(place, button).clicked() {
+                // It comes up by itself, and a click can be on its way to what is under it.
+                let is_meant = self.offered.is_some_and(|t| t.elapsed() > TOO_SOON);
+                if ui.put(place, button).clicked() && is_meant {
                     match n {
                         0 => self.update_us(),
                         1 => ui.ctx().open_url(egui::OpenUrl::new_tab(updates::page(&v))),

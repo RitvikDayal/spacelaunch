@@ -2,7 +2,6 @@
 
 use crate::orb::voice;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 const RELEASES: &str = "https://github.com/RitvikDayal/spacelaunch/releases";
@@ -101,21 +100,45 @@ pub fn get(version: &str, more: impl FnMut(u64)) -> Result<PathBuf, String> {
     Ok(dir.join(SETUP))
 }
 
+/// In the folder of an installer that was started.
+const STARTED: &str = "started";
+
 /// Install it once this program has ended, and open the orb again, the old one if that failed.
 #[cfg(windows)]
 pub fn install(setup: &Path) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
+    use windows::Win32::Foundation::{HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation};
+    use windows::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
     let orb = std::env::current_exe()
         .map_err(|e| e.to_string())?
         .with_file_name("spacelaunch-orb.exe");
     let line = after_us(setup, &orb).ok_or("the name of a folder has a sign that Windows would read as a command")?;
-    let root = std::env::var_os("SystemRoot").ok_or("no Windows folder")?;
-    Command::new(Path::new(&root).join("System32/cmd.exe"))
+    // The program that opened us waits until nobody holds these, and is replaced too.
+    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: our own handles; one that is missing only gives an error.
+        unsafe {
+            if let Ok(h) = GetStdHandle(which) {
+                let _ = SetHandleInformation(h, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0));
+            }
+        }
+    }
+    std::fs::write(setup.with_file_name(STARTED), "").map_err(|e| e.to_string())?;
+    run_hidden(&line).map(drop)
+}
+
+/// With a slash in its own path, cmd would take the rest of that for a switch.
+#[cfg(windows)]
+fn run_hidden(line: &str) -> Result<std::process::Child, String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let root = PathBuf::from(std::env::var_os("SystemRoot").ok_or("no Windows folder")?);
+    Command::new(root.join(r"System32\cmd.exe"))
         .raw_arg(line)
         .current_dir(&root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .spawn()
-        .map(drop)
         .map_err(|e| e.to_string())
 }
 
@@ -133,7 +156,7 @@ fn after_us(setup: &Path, orb: &Path) -> Option<String> {
     }
     // The orb first gets the time to close itself.
     Some(format!(
-        "/d /v:off /s /c \"ping -n 3 127.0.0.1 >nul & start \"\" /wait \"{setup}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART & start \"\" \"{orb}\"\""
+        "/d /v:off /s /c \"ping -n 4 127.0.0.1 >nul & start \"\" /wait \"{setup}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART & start \"\" \"{orb}\"\""
     ))
 }
 
@@ -144,7 +167,9 @@ pub fn done() -> Option<String> {
     }
     let mut said = None;
     for dir in std::fs::read_dir(folder()?).ok()?.flatten() {
-        let there = std::fs::remove_file(dir.path().join(SETUP)).is_ok();
+        // One that was never started, as the user stopped it, is no failed update.
+        let _ = std::fs::remove_file(dir.path().join(SETUP));
+        let there = std::fs::remove_file(dir.path().join(STARTED)).is_ok();
         voice::drop_parts(&dir.path(), Duration::from_secs(3600));
         let _ = std::fs::remove_dir(dir.path());
         if there {
@@ -194,6 +219,46 @@ mod tests {
         assert_eq!(sum_in(&format!("short  {SETUP}\n")), None);
     }
 
+    /// With stand-ins for the installer and the orb: each notes that it ran. No sign
+    /// like & in the folder: `start` runs a script, unlike a program, through another cmd.
+    #[test]
+    #[cfg(windows)]
+    fn waits_then_installs_then_opens_the_orb() {
+        let dir = std::env::temp_dir().join(format!("spacelaunch Tom \u{e9} {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (setup, orb, log) = (dir.join("setup.cmd"), dir.join("orb.cmd"), dir.join("log.txt"));
+        // `exit`, as `start` leaves a window open after a script.
+        std::fs::write(
+            &setup,
+            "@echo setup %1>>\"%~dp0log.txt\"\r\n@ping -n 2 127.0.0.1 >nul\r\n@echo end>>\"%~dp0log.txt\"\r\n@exit\r\n",
+        )
+        .unwrap();
+        std::fs::write(&orb, "@echo orb>>\"%~dp0log.txt\"\r\n@exit\r\n").unwrap();
+        let began = std::time::Instant::now();
+        let line = after_us(&setup, &orb).unwrap().replace("start \"\"", "start \"\" /b");
+        let mut child = run_hidden(&line).unwrap();
+        while !log.exists() && began.elapsed().as_secs() < 20 {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let waited = began.elapsed();
+        child.wait().unwrap();
+        let mut said = String::new();
+        while !said.contains("orb") && began.elapsed().as_secs() < 30 {
+            std::thread::sleep(Duration::from_millis(100));
+            said = std::fs::read_to_string(&log).unwrap_or_default();
+        }
+        let lines: Vec<_> = said.lines().map(str::trim).collect();
+        assert_eq!(lines, ["setup /VERYSILENT", "end", "orb"]);
+        assert!(
+            waited > Duration::from_secs(2),
+            "{waited:?}: the orb is still open then"
+        );
+        for f in [setup, orb, log] {
+            std::fs::remove_file(f).unwrap();
+        }
+        let _ = std::fs::remove_dir(&dir);
+    }
+
     #[test]
     fn a_folder_cannot_add_a_command() {
         let orb = Path::new(r"C:\Users\Tom & Ann\spacelaunch-orb.exe");
@@ -208,6 +273,15 @@ mod tests {
     #[test]
     fn knows_how_a_copy_is_updated() {
         assert_eq!(way_of(Path::new("/nowhere/spacelaunch")), Some(Way::Page));
+        #[cfg(windows)]
+        {
+            let dir = std::env::temp_dir().join(format!("spacelaunch-way-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("unins000.exe"), "").unwrap();
+            assert_eq!(way_of(&dir.join("spacelaunch.exe")), Some(Way::Installer));
+            std::fs::remove_file(dir.join("unins000.exe")).unwrap();
+            std::fs::remove_dir(&dir).unwrap();
+        }
         assert_eq!(way_of(Path::new("/Program Files/WindowsApps/x/spacelaunch.exe")), None);
         assert!(told(OURS).contains("is installed") && told("99.0.0").contains("did not work"));
     }
