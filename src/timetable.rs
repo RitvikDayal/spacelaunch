@@ -399,7 +399,7 @@ mod tests {
     #[test]
     fn an_entry_is_for_a_session_or_for_an_app() {
         let read = |e: &str| read(&serde_json::from_str(&format!("[{{\"when\":\"every day at 9\",{e}}}]")).unwrap());
-        let app = read(r#""app":"explorer","task":"sort my downloads""#).unwrap();
+        let app = read(r#""app":"explorer","task":"refresh my report""#).unwrap();
         assert_eq!(app[0].app.as_deref(), Some("explorer"));
         let kept = serde_json::to_value(&app).unwrap();
         assert_eq!(super::read(&kept).unwrap(), app, "it reads what it wrote");

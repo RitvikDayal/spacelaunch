@@ -1031,7 +1031,7 @@ impl Orb {
             || self.submit_here(request)
     }
 
-    /// Whether this was "every Friday at 5, sort my downloads", for the app the user is in.
+    /// Whether this was "every weekday at 9, refresh my report", for the app the user is in.
     fn repeat(&mut self, request: &str, overheard: bool) -> bool {
         let said = instant::plain(request);
         let Some((when, task)) = timetable::heard(&said).filter(|(_, task)| cfg!(windows) && !task.is_empty()) else {
