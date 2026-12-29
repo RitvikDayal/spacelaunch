@@ -65,7 +65,7 @@ fn ai(settings: &Config, name: &str) -> Finding {
             app(name, found, program, needs, settings.mode == Consent::Guide)
         }
         Agent::Model { model, .. } => {
-            let what = format!("AI {name}: {} at {}", model.name, model.url);
+            let what = format!("AI {name}: {} at {}", model.name, agent::server_of(&model.url));
             match agent::models(&model.url, model.key.as_deref()) {
                 Ok(all) if all.is_empty() || all.contains(&model.name) => fine(what + " answers"),
                 // Some lists leave out models that work, or name them with a tag.
