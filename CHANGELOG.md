@@ -5,7 +5,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 ## Unreleased
 
 **Better**
-- When several steps in a row change nothing that it can see, an AI with an API key or a local model stops and asks you whether they worked.
+- When several steps in a row change nothing that it can see, an AI with an API key or a local model stops and asks you what you see or how to do it.
 
 ## 0.15.0 (2026-12-30)
 

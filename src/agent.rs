@@ -438,10 +438,17 @@ pub(crate) fn is_unfinished(result: &Result<Vec<Value>, String>) -> bool {
     }
 }
 
-/// Whether the result says that several steps in a row changed nothing.
-fn is_still(result: &Result<Vec<Value>, String>) -> bool {
-    let mut parts = result.iter().flatten();
-    parts.any(|p| p["text"].as_str() == Some(crate::mcp::NO_EFFECT))
+/// Whether several steps in a row changed nothing by now. None: it only waited, checked or failed.
+fn is_still(result: &Result<Vec<Value>, String>) -> Option<bool> {
+    let texts = || result.iter().flatten().filter_map(|p| p["text"].as_str());
+    if texts().any(|t| t == crate::mcp::NO_EFFECT) {
+        return Some(true);
+    }
+    let acts = |l: &str| {
+        l.strip_prefix("ok: ")
+            .is_some_and(|l| !l.starts_with("wait") && !l.starts_with("check"))
+    };
+    texts().flat_map(str::lines).any(acts).then_some(false)
 }
 
 /// Whether an answer asks something or says that it did not work, so it claims nothing.
@@ -519,7 +526,13 @@ fn work(
                 acted |= name == "act" && result.is_ok();
                 if name == "act" {
                     unfinished = !refused && is_unfinished(result);
-                    still = if is_still(result) { still + 1 } else { 0 };
+                    still = match is_still(result) {
+                        // The user took part.
+                        _ if refused => 0,
+                        Some(true) => still + 1,
+                        Some(false) => 0,
+                        None => still,
+                    };
                 } else if name == "open" && result.is_ok() {
                     unfinished = false;
                 }
@@ -588,11 +601,14 @@ fn work(
             return Ok(said);
         }
         if still >= MAX_STILL {
-            // It can have worked: a saved file or the volume is not in the picture.
-            let said =
-                "My last steps changed nothing that I can see, so I stopped. Did they work, or how do you do this?";
+            // They can have worked: a saved file or the volume is not in the picture.
+            let why = why.map_or(String::new(), |w| format!(", and the last one did not work: {w}"));
+            // Not a question that a plain "no" answers: that ends a list of tasks.
+            let said = format!(
+                "My last steps changed nothing that I can see{why}. So I stopped. What do you see, or how do you do this?"
+            );
             messages.push(json!({ "role": "assistant", "content": said }));
-            return Ok(said.into());
+            return Ok(said);
         }
         if failed >= MAX_FAILED {
             let why = why.map_or(String::new(), |w| format!(": {w}"));
@@ -1250,8 +1266,9 @@ mod tests {
 
     #[test]
     fn steps_that_change_nothing_end_in_a_question() {
-        let run_with = |changes_at: usize| {
-            let mut n = 0;
+        // What each `act` says, and whether the note is there.
+        let run_with = |say: fn(usize) -> (&'static str, bool)| {
+            let (mut n, mut done) = (0, 0);
             let answer = run(
                 &mut vec![],
                 false,
@@ -1259,28 +1276,57 @@ mod tests {
                     n += 1;
                     let args = json!({ "app": "x", "lines": [format!("press a{n}")] });
                     says(match n {
-                        9 => json!({ "content": "Done." }),
+                        15 => json!({ "content": "It is done." }),
                         _ => json!({ "tool_calls": [{ "id": "1", "function": { "name": "act", "arguments": args } }] }),
                     })
                 },
-                {
-                    let mut done = 0;
-                    move |_| {
-                        done += 1;
-                        let mut parts = vec![json!({ "type": "text", "text": "ok: press a" })];
-                        if done != changes_at {
-                            parts.push(json!({ "type": "text", "text": crate::mcp::NO_EFFECT }));
-                        }
-                        Ok(parts)
+                |_| {
+                    done += 1;
+                    let (said, noted) = say(done);
+                    let mut parts = vec![json!({ "type": "text", "text": said })];
+                    if noted {
+                        parts.push(json!({ "type": "text", "text": crate::mcp::NO_EFFECT }));
                     }
+                    if said.contains("the user said no") {
+                        parts.push(json!({ "type": NO }));
+                    }
+                    Ok(parts)
                 },
             );
             (answer.unwrap(), n)
         };
-        let (said, n) = run_with(0);
+        let (said, n) = run_with(|_| ("ok: press a", true));
         assert!(said.ends_with('?') && !said.contains("did not work"), "{said}");
         assert_eq!(n, MAX_STILL);
-        assert_eq!(run_with(3).1, 3 + MAX_STILL, "it counts anew");
+        let n = run_with(|i| ("ok: press a", i != 3)).1;
+        assert_eq!(n, 3 + MAX_STILL, "it changed, so it counts anew");
+        let n = run_with(|i| {
+            if i % 2 == 0 {
+                ("ok: wait 500", false)
+            } else {
+                ("ok: press a", true)
+            }
+        })
+        .1;
+        assert_eq!(n, 2 * MAX_STILL - 1, "waiting changes nothing");
+        let said = run_with(|i| {
+            if i == MAX_STILL {
+                ("ok: a\nFAILED: press b: gone", true)
+            } else {
+                ("ok: a", true)
+            }
+        })
+        .0;
+        assert!(said.contains("did not work: press b: gone"), "{said}");
+        let said = run_with(|i| {
+            if i == MAX_STILL {
+                ("FAILED: the user said no", true)
+            } else {
+                ("ok: a", i < MAX_STILL)
+            }
+        })
+        .0;
+        assert_eq!(said, "It is done.", "a no is no reason to ask that");
     }
 
     #[test]
