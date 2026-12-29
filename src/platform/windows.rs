@@ -582,7 +582,7 @@ impl Tip for RealMouse {
             },
         )?;
         self.at = Some(at);
-        self.down = touch != Touch::Up;
+        self.down = touch == Touch::Down || self.down && touch == Touch::Move;
         // It has to be there before the next look at where it is.
         std::thread::sleep(PEN_PAUSE);
         Ok(())
