@@ -54,7 +54,7 @@ Use the plan you already pay for, your own key, or [a local AI model](https://ri
 
 <picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/media/ask-still.webp"><img src="docs/media/ask.webp" width="100%" alt="The request stops at a gate until Allow is pressed: first to use the app, then before Place order"></picture>
 
-You allow each app before your AI sees it. It asks again before a button that may send, pay or delete, and Esc twice stops everything.
+You allow each app before your AI sees it. It asks again before a button that may send, pay or delete, and Esc twice stops everything. Or choose "Only show me where to click": then it points and explains, and you do the clicking.
 
 ## Teach it once
 
