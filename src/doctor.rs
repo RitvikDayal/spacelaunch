@@ -100,7 +100,8 @@ fn rights() -> Vec<Finding> {
                 "Turn SpaceLaunch on there: System Settings, Privacy & Security, {}. In a terminal this is about the terminal, not the app. {}",
                 r.name(),
                 match r {
-                    Right::Hear => "If it is not listed, hold the orb and speak once, so that macOS asks.",
+                    Right::Hear =>
+                        "If it is not listed, hold the orb and speak, so that macOS asks; the first time that can only download the speech model, so then do it again.",
                     Right::Control | Right::See => "If it is not listed, add it there with the plus.",
                 }
             ),
