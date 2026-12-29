@@ -67,7 +67,7 @@ const APPS: [(&str, Found); 2] = [
     ("claude", ("Claude Code", "claude", "Uses the plan you pay for")),
     ("codex-acp", ("Codex", "codex", "Uses your ChatGPT plan")),
 ];
-const MODES: [&str; 3] = ["ask", "no-ask", "dry-run"];
+const MODES: [&str; 4] = ["ask", "no-ask", "dry-run", "guide"];
 
 pub struct Guide {
     pub step: Step,
@@ -444,6 +444,7 @@ impl Guide {
                     ("Before anything risky", risky, "Recommended"),
                     ("Never", "I just do it, sending and deleting too", ""),
                     ("Only rehearse", "I say what I would do, and touch nothing", ""),
+                    ("Only show me", "I point at where to click, and touch nothing", ""),
                 ];
                 choices(ui, &rows, &mut self.mode, accent);
                 self.ways(ui, "Continue", true, Go::To(self.next(1)))
