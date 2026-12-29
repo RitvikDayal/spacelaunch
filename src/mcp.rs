@@ -151,6 +151,8 @@ pub struct Session {
     chosen: Option<isize>,
     /// The process that the hand is for.
     process: u32,
+    /// The app after the last steps, and how many in a row left it like that.
+    still: Option<(Look, usize)>,
     /// The app where `share` ended up in another window than before, until the AI is told.
     moved: Option<String>,
 }
@@ -211,6 +213,7 @@ impl Session {
     /// Only for a new request of the user: it also ends what Esc twice stopped.
     pub fn detach(&mut self) {
         self.go_on();
+        self.still = None;
         self.hand = None;
     }
 
@@ -628,16 +631,39 @@ fn act(
         Err(e) if new => e,
         done => done?,
     };
+    let failed = done.lines().any(|l| l.starts_with("FAILED: "));
+    let failed = if failed {
+        "\nDo not say that it is done unless the screenshot shows it."
+    } else {
+        ""
+    };
     let elsewhere = match s.chosen.is_some_and(|c| platform::is_elsewhere(hand.app(), c)) {
         true => "\nAnother window of this app is in front by now. If the request is about that one, attach again.",
         false => "",
     };
-    let mut out = vec![text(done + elsewhere + &std::mem::take(&mut s.others))];
+    let mut out = vec![text(done + failed + elsewhere + &std::mem::take(&mut s.others))];
     match hand.look() {
-        Ok(look) => out.extend(shown(look, images)),
+        Ok(look) => {
+            // Waiting and checking are meant to change nothing.
+            if did.iter().any(|d| !d.starts_with("wait") && !d.starts_with("check")) && count_still(&mut s.still, &look)
+            {
+                out.push(text(NO_EFFECT));
+            }
+            out.extend(shown(look, images));
+        }
         Err(e) => out.push(text(format!("no new screenshot: {e}"))),
     }
     Ok(out)
+}
+
+/// Whether this many steps in a row have changed nothing.
+const MOST_STILL: usize = 3;
+const NO_EFFECT: &str = "FAILED: the last steps changed nothing that can be seen in this window. Do not repeat them: try another way, or tell the user what stops you.";
+
+fn count_still(still: &mut Option<(Look, usize)>, now: &Look) -> bool {
+    let same = still.as_ref().filter(|(l, _)| l.is_same(now)).map_or(0, |(_, n)| n + 1);
+    *still = Some((now.clone(), same));
+    same >= MOST_STILL
 }
 
 /// `act`, while the model still writes the lines.
@@ -729,9 +755,15 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
             }
             // Its window is there, but still empty.
             std::thread::sleep(Duration::from_millis(500));
+            let now = platform::apps()?;
+            let new = if now == before {
+                " No new app has shown up: it was open already, maybe under another name, or is still starting."
+            } else {
+                ""
+            };
             Ok(vec![text(format!(
-                "opened {name:?}. Open apps now:\n{}",
-                platform::apps()?.join("\n")
+                "opened {name:?}.{new} Open apps now:\n{}",
+                now.join("\n")
             ))])
         }
         "look" => Ok(shown(s.hand.as_mut().ok_or(NOT_ATTACHED)?.look()?, images)),
@@ -894,6 +926,24 @@ pub fn serve(input: impl BufRead, mut output: impl Write, images: bool, mut sess
 mod tests {
     use super::*;
     use crate::hand::STOPPED;
+
+    #[test]
+    fn steps_that_change_nothing_are_told_at_the_third() {
+        let look = |text: &str| Look {
+            text: text.into(),
+            plain: String::new(),
+            jpeg: vec![1],
+        };
+        let mut still = None;
+        let mut told = |l: &Look| count_still(&mut still, l);
+        // The first one is what the others are held against.
+        assert_eq!([0; 5].map(|_| told(&look("a"))), [false, false, false, true, true]);
+        assert_eq!(
+            [0; 3].map(|_| told(&look("b"))),
+            [false; 3],
+            "it moved, so it counts anew"
+        );
+    }
 
     #[test]
     fn base64_matches_the_rfc_examples() {

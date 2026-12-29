@@ -742,11 +742,21 @@ fn did(worked: &VecDeque<String>, steps: &str) -> bool {
     })
 }
 
+#[derive(Clone)]
 pub struct Look {
     pub text: String,
     /// The same without places, for a model that gets no picture.
     pub plain: String,
     pub jpeg: Vec<u8>,
+}
+
+impl Look {
+    /// The same controls and picture, but for a text cursor that blinks.
+    pub fn is_same(&self, other: &Look) -> bool {
+        const CURSOR: usize = 40;
+        let whole = [vec![(0, 0), (i64::MAX / 2, i64::MAX / 2)]];
+        self.text == other.text && !differs(&self.jpeg, &other.jpeg, &whole, CURSOR)
+    }
 }
 
 pub struct Hand {
@@ -1571,7 +1581,7 @@ impl Hand {
             looks += 1;
             std::thread::sleep(SETTLE);
             self.view()?;
-            let is_other = differs(before, &self.wire.0.borrow().jpeg, strokes);
+            let is_other = differs(before, &self.wire.0.borrow().jpeg, strokes, 8);
             seen = if is_other { seen + 1 } else { 0 };
         }
         Ok(seen >= 4)
@@ -1990,9 +2000,8 @@ fn edits(el: &AxElement) -> bool {
 
 /// Whether two pictures differ around these strokes. Elsewhere a text cursor
 /// blinks or a video plays. A picture that cannot be read counts as changed.
-fn differs(before: &[u8], after: &[u8], strokes: &[Stroke]) -> bool {
+fn differs(before: &[u8], after: &[u8], strokes: &[Stroke], pixels: usize) -> bool {
     const AROUND: i64 = 12;
-    const PIXELS: usize = 8;
     const BY: u8 = 40;
     if before == after {
         return false;
@@ -2018,7 +2027,7 @@ fn differs(before: &[u8], after: &[u8], strokes: &[Stroke]) -> bool {
     let (across, down) = (span(|p| p.0, width), span(|p| p.1, height));
     let is_other = |i: usize| (i * 3..i * 3 + 3).any(|c| old[c].abs_diff(new[c]) > BY);
     let places = down.flat_map(|y| across.clone().map(move |x| y * width + x));
-    places.filter(|i| is_other(*i)).nth(PIXELS).is_some()
+    places.filter(|i| is_other(*i)).nth(pixels).is_some()
 }
 
 /// Places on the picture of the app as pixels of the screen.
@@ -2290,9 +2299,9 @@ mod tests {
         };
         let stroke = [vec![(20, 20), (60, 30)]];
         let (blank, near, far) = (picture(None), picture(Some((30, 20))), picture(Some((150, 80))));
-        assert!(differs(&blank, &near, &stroke));
-        assert!(!differs(&blank, &far, &stroke) && !differs(&blank, &blank, &stroke));
-        assert!(differs(&blank, b"no picture", &stroke));
+        assert!(differs(&blank, &near, &stroke, 8));
+        assert!(!differs(&blank, &far, &stroke, 8) && !differs(&blank, &blank, &stroke, 8));
+        assert!(differs(&blank, b"no picture", &stroke, 8));
     }
 
     #[test]
