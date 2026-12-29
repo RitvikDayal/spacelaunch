@@ -4,6 +4,9 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**Fixed**
+- Linux: a newer zbus, the library for talking to the desktop, with a fix for a security notice (RUSTSEC-2026-0740). Before, another program of yours could cut that connection.
+
 ## 0.15.0 (2026-12-30)
 
 Give it a whole list of tasks, or let it only show you where to click. "Replace All" in Word works again.
