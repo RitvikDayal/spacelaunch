@@ -1,0 +1,76 @@
+# SpaceLaunch
+
+> SpaceLaunch is a free, open source AI agent for Windows and Mac, and an alternative to OpenAI Skydive. The user talks or types to a small orb, and it works in the apps on their computer with the AI they choose. It is also an MCP server, so an AI app such as Claude Code can see and use the user's desktop apps. MIT licence, written in Rust. It has nothing to do with rocket launches.
+
+## Set it up for a user
+
+These steps are for an AI agent that was asked to set up SpaceLaunch. Tell the user what you are about to run, and get a yes before each step that installs something or changes a setting (steps 2 and 3).
+
+### 1. Check the computer
+
+- Windows 11, 64-bit: works.
+- macOS 14 or newer on Apple silicon: works, but is newer and tried with fewer apps. There is no version for Intel Macs.
+- Linux: read https://github.com/RitvikDayal/spacelaunch/blob/main/docs/install.md first. It is limited there.
+
+If SpaceLaunch is already at the path in step 3, it only needs step 2 to update it. Ask first, because the Windows installer closes an open SpaceLaunch. The latest version is at https://github.com/RitvikDayal/spacelaunch/releases/latest.
+
+### 2. Install
+
+Windows, in PowerShell. It installs for this user only and needs no administrator:
+
+    irm https://ritvikdayal.github.io/spacelaunch/install.ps1 | iex
+
+You can download that script and read it first; it is short. It fetches the installer from GitHub Releases, compares it with the checksum published there, and runs it silently. The installer adds the program folder from step 3, a Start menu entry and an entry under Installed apps, where the user can remove it again.
+
+Mac: download https://github.com/RitvikDayal/spacelaunch/releases/latest/download/spacelaunch-macos-arm64.zip, unpack it and move SpaceLaunch.app to /Applications. The app is not signed by Apple, so macOS stops it the first time. The user has to allow it in System Settings, under Privacy & Security. Do not get around that check for them.
+
+### 3. Connect it to the AI app you run in
+
+The full path of the program, called PATH below:
+
+- Windows: `C:\Users\NAME\AppData\Local\Programs\SpaceLaunch\spacelaunch.exe`. In PowerShell, `"$env:LOCALAPPDATA\Programs\SpaceLaunch\spacelaunch.exe"` gives the real path. Put it in quotes if it has a space.
+- Mac: `/Applications/SpaceLaunch.app/Contents/MacOS/spacelaunch`
+
+Then, for the app you run in:
+
+- Claude Code: `claude mcp add --scope user spacelaunch -- PATH`
+- Codex: `codex mcp add spacelaunch -- PATH`
+- OpenCode: `opencode mcp add spacelaunch --global -- PATH`
+- Cursor, Claude Desktop and others: add this to the app's MCP settings file and keep what is already there. In JSON, write each backslash twice.
+
+      { "mcpServers": { "spacelaunch": { "command": "PATH", "args": [] } } }
+
+Claude Code is tested. The others follow each app's documentation.
+
+### 4. Check it
+
+- In Claude Code, `claude mcp list` should show spacelaunch as connected. This starts it as a tool server, without the orb. `claude mcp remove --scope user spacelaunch` undoes step 3.
+- Do not run the program by itself in a terminal to test it: that opens the orb.
+- New tools usually appear only in a new session, so tell the user to start one.
+
+### 5. Hand over to the user
+
+- Open SpaceLaunch from the Start menu or from Applications for the orb. It tries the microphone, asks which AI to use and has them practise once.
+- In a new session of this AI app they can say: "use spacelaunch to fill in the form open in Chrome".
+- On a Mac they are asked for Accessibility and for Screen & System Audio Recording. When an AI app starts SpaceLaunch, macOS asks for that app instead.
+- They approve each app before an AI sees it. Leave that on: do not add `--no-ask` or change the mode unless they ask for it.
+- Screenshots of an approved app go to the AI they use. The risk check is not a guarantee, so they should stay close for anything that cannot be undone.
+
+## Documentation
+
+- [README](https://github.com/RitvikDayal/spacelaunch/blob/main/README.md): what it does, with examples
+- [Install](https://github.com/RitvikDayal/spacelaunch/blob/main/docs/install.md): every system, and building it yourself
+- [The orb](https://github.com/RitvikDayal/spacelaunch/blob/main/docs/orb.md): everything the user can say, skills, AI sessions
+- [Connect an AI](https://github.com/RitvikDayal/spacelaunch/blob/main/docs/connect-an-ai.md): Claude, ChatGPT, Gemini, local models, MCP
+- [Settings](https://github.com/RitvikDayal/spacelaunch/blob/main/docs/settings.md): every setting, and how keys are kept
+- [Safety and limits](https://github.com/RitvikDayal/spacelaunch/blob/main/docs/safety.md): what it asks before doing, and what it cannot do
+- [Benchmarks](https://github.com/RitvikDayal/spacelaunch/blob/main/BENCHMARKS.md): what was measured, and how
+
+## Website
+
+- [Home](https://ritvikdayal.github.io/spacelaunch/)
+- [Compared with OpenAI Skydive](https://ritvikdayal.github.io/spacelaunch/skydive-alternative/)
+- [Use a local AI model](https://ritvikdayal.github.io/spacelaunch/local-skydive/)
+- [Manage several Claude Code sessions](https://ritvikdayal.github.io/spacelaunch/claude-code-sessions/)
+- [What is new](https://ritvikdayal.github.io/spacelaunch/changelog/)
+- [Privacy](https://ritvikdayal.github.io/spacelaunch/privacy/)
