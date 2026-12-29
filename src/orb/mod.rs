@@ -34,6 +34,7 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use crate::agent::Model;
 use crate::config::{self, Agent, Config};
 use crate::crew;
+use crate::diary::{self, What};
 use crate::hand::Consent;
 use crate::instant::{self, Overheard, PEEK, Plan};
 use crate::keys;
@@ -262,7 +263,11 @@ impl Early {
         let repeats = cfg!(windows) && timetable::heard(&instant::plain(said)).is_some();
         let begins = repeats || crew::is_open(said) || until::is_open(said);
         self.later = begins || (adds || self.later) && !self.left.is_empty();
-        let holds = self.later || limits::is_asked(said) || crew::may_begin(said) || until::may_begin(said);
+        let holds = self.later
+            || diary::is_asked(said)
+            || limits::is_asked(said)
+            || crew::may_begin(said)
+            || until::may_begin(said);
         if holds {
             self.left.push(said.into());
         }
@@ -669,10 +674,10 @@ impl Orb {
         self.guide.as_ref().is_some_and(|g| g.step != Step::Practice)
     }
 
-    fn open_settings(&mut self) {
+    fn open_settings(&mut self, page: &[&str]) {
         platform::let_others_show();
         let us = std::env::current_exe();
-        if let Err(e) = us.and_then(|us| Command::new(us).arg("settings").spawn()) {
+        if let Err(e) = us.and_then(|us| Command::new(us).arg("settings").args(page).spawn()) {
             self.show(State::Stopped, format!("Settings did not open: {e}"));
         }
     }
@@ -750,7 +755,7 @@ impl Orb {
                     self.show(State::Stopped, e);
                 }
             }
-            Some(_) if settings => self.open_settings(),
+            Some(_) if settings => self.open_settings(&[]),
             Some(_) => {}
             None => self.show(State::Done, "I\u{2019}m here when you need me"),
         }
@@ -1027,6 +1032,12 @@ impl Orb {
     /// False when it could not be handed over. `overheard`: see `order`.
     fn submit(&mut self, request: &str, overheard: bool) -> bool {
         self.speaker.hush();
+        if diary::is_asked(request) {
+            self.typing = None;
+            self.open_settings(&["activity"]);
+            self.show(State::Done, "It is on the page Activity of the settings.");
+            return true;
+        }
         if limits::is_asked(request) {
             self.typing = None;
             self.say(&limits::answer());
@@ -1379,6 +1390,7 @@ impl Orb {
         self.renew();
         self.unmark();
         self.show(State::Thinking, &e.task);
+        diary::note(What::Asked(format!("{}: {}", e.when, e.task)));
         request.learned = instant::in_window(&e.title, &request.learned);
         let message = self.for_quick(&request);
         match self.wake_quick().and_then(|q| q.ask(&message)) {
@@ -1532,6 +1544,7 @@ impl Orb {
 
     /// Do the request without an AI when that is enough, else hand it to one.
     fn start(&mut self, request: &str) -> Result<(), String> {
+        diary::note(What::Asked(request.into()));
         let request = self.look_at(request);
         let memory = config::load().map(|c| c.memory()).unwrap_or_default();
         self.practice.is_wrong(&memory, &request.said);
@@ -2057,6 +2070,7 @@ impl Orb {
     /// What a session says.
     fn hear(&mut self, n: News) {
         if !n.did.is_empty() {
+            diary::note(What::Did(n.text.clone(), n.did.clone(), !n.no_ai));
             // What was done without the AI can be heard after it was asked.
             if !n.no_ai {
                 self.untouched = None;
@@ -2304,7 +2318,7 @@ impl Orb {
                 ui.close();
             }
             if ui.button("Settings").clicked() {
-                self.open_settings();
+                self.open_settings(&[]);
                 ui.close();
             }
             if self.guide.is_none() && ui.button("Show me how it works").clicked() {
