@@ -22,7 +22,7 @@ use windows::Win32::UI::Controls::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetLastInputInfo, INPUT, INPUT_0, INPUT_MOUSE, LASTINPUTINFO, MOUSE_EVENT_FLAGS,
     MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK,
-    MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RBUTTON, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Input::Pointer::{
     InjectSyntheticPointerInput, POINTER_FLAG_DOWN, POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE, POINTER_FLAG_UP,
@@ -33,8 +33,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId,
     HWND_NOTOPMOST, HWND_TOPMOST, IDOK, IsIconic, MB_DEFBUTTON2, MB_ICONQUESTION, MB_OKCANCEL, MB_SETFOREGROUND,
     MB_TOPMOST, MessageBoxW, PEN_MASK_PRESSURE, PT_PEN, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursorPos,
-    SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_EX_TOPMOST, WindowFromPoint,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
+    SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_EX_TOPMOST, WindowFromPoint,
 };
 use windows::core::{HSTRING, w};
 
@@ -504,6 +504,14 @@ impl Tip for SyntheticPen {
     }
 }
 
+/// A button of the mouse is down: what it holds would be dragged along.
+fn is_held() -> bool {
+    // SAFETY: only reads key state.
+    [VK_LBUTTON, VK_RBUTTON]
+        .iter()
+        .any(|k| unsafe { GetAsyncKeyState(k.0.into()) } < 0)
+}
+
 /// The user's own mouse, for apps that take nothing else. It is theirs again
 /// the moment they touch it.
 struct RealMouse {
@@ -574,7 +582,7 @@ impl Tip for RealMouse {
             },
         )?;
         self.at = Some(at);
-        self.down = touch != Touch::Up;
+        self.down = touch == Touch::Down || self.down && touch == Touch::Move;
         // It has to be there before the next look at where it is.
         std::thread::sleep(PEN_PAUSE);
         Ok(())
@@ -651,15 +659,13 @@ fn draw(
     let _above = Above::new(HWND(*h as *mut _));
     std::thread::sleep(Duration::from_millis(100));
     let on_app = |&(x, y): &(i64, i64)| {
-        let mut pid = 0;
-        let at = POINT {
-            x: x as i32,
-            y: y as i32,
+        let is_app = |h| {
+            let mut pid = 0;
+            // SAFETY: a plain question; `pid` outlives the call.
+            unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+            pid == target.pid && !probe::is_aside(h)
         };
-        // SAFETY: a plain question; `pid` outlives the call.
-        let at = unsafe { WindowFromPoint(at) };
-        unsafe { GetWindowThreadProcessId(at, Some(&mut pid)) };
-        pid == target.pid && !probe::is_aside(at)
+        probe::wait_under(x as i32, y as i32, is_app).is_some()
     };
     let home = pointer().ok();
     let mut pen: Box<dyn Tip> = match real {
@@ -689,8 +695,8 @@ fn draw(
                     return Err(COVERED.into());
                 }
                 pen.go(at, Touch::Move)?;
+                go_on()?;
             }
-            go_on()?;
         }
         pen.go(stroke[stroke.len() - 1], Touch::Up)?;
         std::thread::sleep(PEN_PAUSE);
@@ -703,9 +709,17 @@ fn draw(
         while !pointer().is_ok_and(|now| is_near(now, *end)) && Instant::now() < until {
             std::thread::sleep(PEN_PAUSE);
         }
-        if pointer().is_ok_and(|now| is_near(now, *end)) {
-            // SAFETY: a plain call.
-            let _ = unsafe { SetCursorPos(home.0 as i32, home.1 as i32) };
+        // Chromium takes each message it is sent for one of the pen's, and ignores the
+        // clicks and scrolls among them, until a mouse really moves over it.
+        if pointer().is_ok_and(|now| is_near(now, *end) || is_near(now, home)) && !is_held() {
+            let mut mouse = RealMouse::take()?;
+            for at in [(end.0 - 1, end.1), home] {
+                // What is drawn stays drawn, also when the user has the mouse or the PC is locked.
+                if mouse.go(at, Touch::Move).is_err() {
+                    break;
+                }
+                std::thread::sleep(PEN_PAUSE * 8);
+            }
         }
     }
     Ok(())

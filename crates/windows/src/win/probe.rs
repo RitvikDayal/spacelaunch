@@ -4,9 +4,10 @@
 
 use std::ffi::c_void;
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use spacelaunch_client_core::privacy::{ProcessProbe, WindowInfo};
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, POINT, RECT, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
@@ -16,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GA_ROOT, GUITHREADINFO, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW,
     GetGUIThreadInfo, GetWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
-    WS_EX_TRANSPARENT,
+    WS_EX_TRANSPARENT, WindowFromPoint,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -231,6 +232,24 @@ pub fn use_only(window: Option<(isize, Vec<isize>)>) {
             others,
         }
     });
+}
+
+/// The window under a point, once it is one of these. The orb covers the
+/// middle of the screen while the pointer is on it, and lets go when told of
+/// a step; it paints 17 times a second at rest.
+pub fn wait_under(x: i32, y: i32, is_one: impl Fn(HWND) -> bool) -> Option<HWND> {
+    let until = Instant::now() + Duration::from_millis(400);
+    loop {
+        // SAFETY: a plain question about a place.
+        let h = unsafe { WindowFromPoint(POINT { x, y }) };
+        if is_one(h) {
+            return Some(h);
+        }
+        if Instant::now() > until {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
 }
 
 /// Whether this window, or the one it is in or belongs to, is not to be used.
