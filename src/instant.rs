@@ -234,6 +234,17 @@ pub fn yes_or_no(said: &str) -> Option<bool> {
     YES.is_match(said).then_some(true)
 }
 
+/// Whether it is only a no: "No, tomorrow" goes on.
+pub fn is_plain_no(said: &str) -> bool {
+    static PLAIN: LazyLock<Regex> = LazyLock::new(|| {
+        re(concat!(
+            r"^(?:no|nope|don't|do not|cancel|stop|never(?: mind)?)",
+            r"(?:[,.!]* (?:no|nope|thanks|thank you|please|do|it|that|stop|cancel|don't|never mind))*[.!]*$"
+        ))
+    });
+    PLAIN.is_match(said.trim())
+}
+
 /// The request without what is only politeness.
 pub fn plain(request: &str) -> String {
     let said = request.trim().trim_end_matches(['.', '!']).trim();
@@ -696,6 +707,21 @@ mod tests {
             "send it to Anna",
         ] {
             assert_eq!(yes_or_no(neither), None, "{neither}");
+            assert!(!is_plain_no(neither), "{neither}");
+        }
+        for no in [
+            "No",
+            "no.",
+            "No, thanks!",
+            "Nope",
+            "don't do that",
+            "Cancel it, please",
+            "never mind",
+        ] {
+            assert!(is_plain_no(no), "{no}");
+        }
+        for goes_on in ["No, tomorrow", "No, the other one", "Stop at 5", "Not that one"] {
+            assert!(!is_plain_no(goes_on), "{goes_on}");
         }
     }
 

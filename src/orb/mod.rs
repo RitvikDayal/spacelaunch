@@ -1075,9 +1075,7 @@ impl Orb {
             return done;
         }
         // "No, the other one" goes on, but a plain "no" does not.
-        if self.is_asked() && request.split_whitespace().count() < 3 {
-            self.refused |= instant::yes_or_no(request) == Some(false);
-        }
+        self.refused |= self.is_asked() && instant::is_plain_no(request);
         // To a question it can be the answer.
         if !self.is_asked()
             && let Some(tasks) = list::tasks(request)
@@ -3140,6 +3138,14 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn a_whole_order_does_not_hold_back_the_next_command() {
+        for mail in [
+            "Email Bob saying:",
+            "Write a mail to Bob Smith, subject lunch",
+            "Email a@b.org.",
+        ] {
+            let mut e = Early::default();
+            assert!(e.holds(mail) && e.holds("Open Notepad."), "{mail}");
+        }
         for whole in [
             "Tell me when this is done.",
             "Forget what waits.",

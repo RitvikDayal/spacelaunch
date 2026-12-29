@@ -773,6 +773,8 @@ pub struct Hand {
     pub front: bool,
     ask: Ask,
     consent: Consent,
+    /// What the settings say by now: the user can change it while lines run.
+    pub live: Box<dyn FnMut() -> Consent>,
     rules: Rules,
     /// The model counts places in thousandths of the screenshot, not in pixels.
     pub thousandths: bool,
@@ -839,6 +841,7 @@ impl Hand {
             front: true,
             ask,
             consent,
+            live: Box::new(move || consent),
             rules,
             thousandths: false,
             seen: None,
@@ -1138,7 +1141,7 @@ impl Hand {
                 },
                 other => other,
             };
-            let settled = self.settle_on(step, true);
+            let settled = self.still_may().and_then(|()| self.settle_on(step, true));
             // It is from before what this line does.
             self.peeked = None;
             let (line, cmd) = match settled {
@@ -1558,6 +1561,7 @@ impl Hand {
             }
             places = self.may_draw(strokes)?;
         }
+        self.still_may()?;
         link::tell(State::Acting, "Drawing", None);
         self.count += 1;
         let before = self.wire.0.borrow().jpeg.clone();
@@ -1717,6 +1721,15 @@ impl Hand {
         Arrived::No
     }
 
+    /// Err when the user changed since this call began how much may be done.
+    fn still_may(&mut self) -> Result<(), String> {
+        match (self.live)() {
+            c if c == self.consent => Ok(()),
+            Consent::Guide => Err(ONLY_SHOWS.into()),
+            _ => Err("the user changed just now what you may do without asking; look again".into()),
+        }
+    }
+
     /// Err when the rules or the user say no.
     fn permit(&mut self, line: &Line, cmd: &Command) -> Result<(), String> {
         self.check_stop()?;
@@ -1746,7 +1759,7 @@ impl Hand {
                 return Err("the app changed while the user was deciding; look again".into());
             }
         }
-        Ok(())
+        self.still_may()
     }
 
     fn run(&mut self, raw: &str, line: &Line, cmd: &Command) -> Result<(), String> {

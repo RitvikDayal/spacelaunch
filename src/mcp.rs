@@ -223,11 +223,7 @@ impl Session {
         // Settings that cannot be used change nothing yet.
         let Ok(settings) = config::load() else { return };
         *seen = now;
-        let new = if settings.mode == Consent::Guide {
-            settings.mode
-        } else {
-            own.unwrap_or(settings.mode)
-        };
+        let new = wanted(settings.mode, *own);
         if new != self.consent {
             self.consent = new;
             // Another window can be in front by now, so the next steps have to look first.
@@ -565,6 +561,18 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
     ruled_out(&s.never, &names)?;
     names.iter().try_for_each(|n| not_us(n))?;
     let mut h = Hand::new(app, opened, Box::new(link::ask), s.consent)?;
+    let mut is = s.consent;
+    if let Some((mut seen, own)) = s.follows {
+        h.live = Box::new(move || {
+            let now = config::changed();
+            if now != seen
+                && let Ok(settings) = config::load()
+            {
+                (seen, is) = (now, wanted(settings.mode, own));
+            }
+            is
+        });
+    }
     h.thousandths = s.thousandths;
     h.front = s.front;
     let first = s.hand.insert(h).look();
@@ -573,6 +581,14 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
     first.inspect_err(|_| s.hand = None)?;
     s.others = other_windows(&title, &one);
     Ok(true)
+}
+
+/// The mode in the settings, unless the command line has its `own`.
+fn wanted(mode: Consent, own: Option<Consent>) -> Consent {
+    match mode {
+        Consent::Guide => mode,
+        _ => own.unwrap_or(mode),
+    }
 }
 
 /// Tells the AI which window it got when the app has more.

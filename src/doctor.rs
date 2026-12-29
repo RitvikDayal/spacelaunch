@@ -80,7 +80,7 @@ fn hearing(settings: &Config) -> Vec<Finding> {
         Ok(false) => wrong(
             "Speech model",
             format!(
-                "Say something to the orb while you have internet: it downloads {} MB.",
+                "Hold the orb and speak while you have internet: it downloads {} MB.",
                 local.megabytes()
             ),
         ),
@@ -91,11 +91,19 @@ fn hearing(settings: &Config) -> Vec<Finding> {
 
 #[cfg(target_os = "macos")]
 fn rights() -> Vec<Finding> {
-    let look = |r: platform::access::Right| match r.is_on() {
+    use platform::access::Right;
+    let look = |r: Right| match r.is_on() {
         true => fine(format!("macOS allows {}", r.name())),
         false => wrong(
             format!("macOS does not allow {}", r.name()),
-            "Turn SpaceLaunch on there: System Settings, Privacy & Security. In a terminal this is about the terminal, not the app. If it is not listed, hold the orb and speak once, so that macOS asks.",
+            format!(
+                "Turn SpaceLaunch on there: System Settings, Privacy & Security, {}. In a terminal this is about the terminal, not the app. {}",
+                r.name(),
+                match r {
+                    Right::Hear => "If it is not listed, hold the orb and speak once, so that macOS asks.",
+                    Right::Control | Right::See => "If it is not listed, add it there with the plus.",
+                }
+            ),
         ),
     };
     platform::access::ALL.map(look).into()

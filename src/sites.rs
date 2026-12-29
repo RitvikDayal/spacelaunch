@@ -130,6 +130,7 @@ static MAIL: LazyLock<Regex> = LazyLock::new(|| {
 /// More than words for the mail: something to do, or how to write it.
 static MORE_THAN_WORDS: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
+        r"^(?:please )?(?:ask|remind|mention|tell|include|attach|translate|invite|explain|thank (?:him|her|them))\b|",
         r"\bb?cc\b|(?:,|\band\b|\bwith\b) (?:also |then |the |a )*(?:attach|ask|body|text|use|include|remind|mention|tell|sign|translate|thank|keep|be|call)\b|\b(?:this|column|page|summary of)\b|",
         r"\bin (?:an? .{2,20} (?:tone|way|style|voice)|(?-i:[A-Z])\w+|english|french|german|spanish|italian|portuguese|dutch|hindi|chinese|japanese)$"
     ))
@@ -137,7 +138,7 @@ static MORE_THAN_WORDS: LazyLock<Regex> = LazyLock::new(|| {
 /// A mail that is being dictated is whole only at its end.
 static MAIL_BEGINS: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"^(?:please )?(?:(?:write|start|draft|compose|open|create|new) )?(?:an? )?(?:new )?(?:e-?)?mail(?: draft)?(?: to)? \S+(?:@| at )",
+        r"^(?:please )?(?:(?:write|start|draft|compose|open|create|new) )?(?:an? )?(?:new )?(?:e-?)?mail(?: draft)?(?: to)? (?:\S+(?:@| at )|(?:[\w.'-]+ ){0,2}[\w.'-]+,? (?:and |with )?(?:the |a )?(?:subject|saying)\b)",
     )
 });
 static WEB: LazyLock<Regex> =
@@ -289,6 +290,11 @@ mod tests {
             ("email a@b.org subject lunch with body see you", None),
             ("email a@b.org saying hi, cc c@d.org", None),
             ("email a@b.org saying hello in french", None),
+            ("email a@b.org saying ask if he is free tomorrow", None),
+            (
+                "email a@b.org saying Are you free tomorrow?",
+                Some("mailto:a@b.org?body=Are%20you%20free%20tomorrow%3F"),
+            ),
             ("email a@b.org saying hello in french.", None),
             ("email a@b.org saying hi in Swedish", None),
             ("email a@b.org saying I will be late, keep it short", None),

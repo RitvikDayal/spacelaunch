@@ -587,6 +587,37 @@ fn only_show_me_sends_nothing() {
 }
 
 #[test]
+fn a_mode_chosen_meanwhile_counts_from_the_next_line() {
+    for (new, says) in [(Consent::Guide, "Only show me"), (Consent::Ask, "changed just now")] {
+        let mut r = rig_mode(true, |_| (), Consent::NoAsk);
+        let posted = r.fake.posted.clone();
+        r.hand.live = Box::new(move || {
+            if posted.borrow().is_empty() {
+                Consent::NoAsk
+            } else {
+                new
+            }
+        });
+        let out = act(&mut r, &["click 110 210", "click 110 310"]).unwrap();
+        assert!(out.starts_with("ok: ") && out.contains(says), "{out}");
+        assert_eq!(out.matches("ok: ").count(), 1, "{out}");
+    }
+    // Chosen while the question was open: the yes was for the mode before.
+    let mut r = rig_mode(true, |_| (), Consent::Ask);
+    let asked = r.asked.clone();
+    r.hand.live = Box::new(move || {
+        if asked.borrow().is_empty() {
+            Consent::Ask
+        } else {
+            Consent::Guide
+        }
+    });
+    let out = act(&mut r, &["click 110 310"]).unwrap();
+    assert!(out.contains("Only show me") && r.asked.borrow().len() == 1, "{out}");
+    assert!(r.fake.posted.borrow().is_empty());
+}
+
+#[test]
 fn a_dry_run_sends_nothing() {
     let mut r = rig_mode(true, |_| (), Consent::DryRun);
     let send = n(&mut r, "Send");
