@@ -23,7 +23,7 @@ mod settings_pages;
 
 pub use os::{
     Bar, Family, NAME, STOP_HINT, app_of, apps, ask, bar, choose, find, idle, init, installed, is_elsewhere, is_front,
-    is_unreadable, launch, let_others_show, names, open, raise, show, signs, title, under, visit,
+    is_unreadable, launch, let_others_show, names, open, raise, show, signs, title, under, visit, window_of,
 };
 
 #[cfg(target_os = "macos")]

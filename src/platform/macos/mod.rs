@@ -144,6 +144,11 @@ pub fn proper(app: &str) -> Option<String> {
     app_of_pid(somewhere(app)?.pid)
 }
 
+/// shortcut: Windows only so far; elsewhere only AI sessions repeat.
+pub fn window_of(_: &str) -> Option<isize> {
+    None
+}
+
 /// The title of the app's topmost window. For the user's eyes only: it can hold private text.
 pub fn title(app: &str) -> Option<String> {
     top(sys::on_screen(), app)

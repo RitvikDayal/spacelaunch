@@ -103,6 +103,9 @@ pub fn visit(address: &str, _: Option<&str>) -> Result<(), String> {
 pub fn app_of(_: isize) -> Option<String> {
     None
 }
+pub fn window_of(_: &str) -> Option<isize> {
+    None
+}
 pub fn title(_: &str) -> Option<String> {
     None
 }

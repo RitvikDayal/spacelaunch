@@ -166,6 +166,16 @@ pub fn title(app: &str) -> Option<String> {
     Some(probe::title(*h)).filter(|t| !t.trim().is_empty())
 }
 
+/// The app's topmost window, also when it is minimized.
+pub fn window_of(app: &str) -> Option<isize> {
+    let windows = probe::windows();
+    let open = target(app).ok().and_then(|owner| {
+        let mut own = windows.iter().filter(|(_, w)| w.on_screen && w.owner == owner);
+        own.find(|(h, _)| has_title(*h)).map(|(h, _)| *h)
+    });
+    open.or_else(|| minimized(app).map(|h| h.0 as isize))
+}
+
 /// How browsers mark a private window in its title or its name.
 /// shortcut: in English only; add other languages when someone needs them.
 const PRIVATE: [&str; 4] = ["InPrivate", "(Incognito)", "Private Browsing", "(Private)"];

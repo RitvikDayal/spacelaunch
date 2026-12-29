@@ -348,7 +348,8 @@ fn goes_on(said: &str, settings: &Config) -> bool {
 }
 
 /// Tell what the sessions have to say, as long as somebody listens.
-pub fn watch(mut tell: impl FnMut(String) -> bool) {
+/// `run` gets what is to be done in an app now.
+pub fn watch(mut tell: impl FnMut(String) -> bool, mut run: impl FnMut(Entry) -> bool) {
     let (mut theirs, mut own) = (Watch::default(), Watch::default());
     let mut last: Option<(Vec<Mark>, Instant)> = None;
     let mut broken = false;
@@ -361,19 +362,15 @@ pub fn watch(mut tell: impl FnMut(String) -> bool) {
             later.clear();
             TIMED.lock().map(|mut t| t.clear()).ok();
         }
-        if on == Ok(true) {
-            // One at a time, so what is forgotten meanwhile is not done.
-            if let Some(news) = do_due(SystemTime::now()) {
-                if !tell(news) {
-                    return;
-                }
-                last = None;
-                continue;
-            }
-            match do_again() {
+        if on.is_ok() {
+            match timetable::take_due(&crate::platform::clock()) {
                 Ok(None) => broken = false,
-                Ok(Some(news)) => {
-                    if !tell(news) {
+                Ok(Some(e)) => {
+                    let goes_on = match e.app.is_some() {
+                        true => run(e),
+                        false => tell(do_again(e)),
+                    };
+                    if !goes_on {
                         return;
                     }
                     last = None;
@@ -386,6 +383,16 @@ pub fn watch(mut tell: impl FnMut(String) -> bool) {
                     }
                 }
                 Err(_) => {}
+            }
+        }
+        if on == Ok(true) {
+            // One at a time, so what is forgotten meanwhile is not done.
+            if let Some(news) = do_due(SystemTime::now()) {
+                if !tell(news) {
+                    return;
+                }
+                last = None;
+                continue;
             }
             let marks = marks();
             if last.as_ref().is_none_or(|(old, at)| is_due(old, &marks, at.elapsed())) {
@@ -503,11 +510,8 @@ fn do_due(now: SystemTime) -> Option<String> {
     Some(said)
 }
 
-/// Start the first that is due today. None: nothing is.
-fn do_again() -> Result<Option<String>, String> {
-    let Some(e) = timetable::take_due(&crate::platform::clock())? else {
-        return Ok(None);
-    };
+/// Start a session that is due, and say how it went.
+fn do_again(e: Entry) -> String {
     let brief = format!("start {} in {}", e.who, last_part(&e.folder));
     let order = Order::Start {
         who: e.who,
@@ -521,7 +525,7 @@ fn do_again() -> Result<Option<String>, String> {
         deed.act(&s, s.mode, &|| true)
     });
     let done = done.unwrap_or_else(|why| format!("it did not {brief}: {why}"));
-    Ok(Some(format!("{}: {done}", e.when)))
+    format!("{}: {done}", e.when)
 }
 
 #[derive(Debug, PartialEq)]
@@ -730,6 +734,7 @@ impl Deed {
                     when: times,
                     who: who.clone(),
                     folder,
+                    app: None,
                     task,
                     terminal,
                 })?;
@@ -808,7 +813,10 @@ pub fn look_up(order: &Order, settings: &Config, by_ai: bool) -> Result<Option<D
                 .iter()
                 .map(|(at, _, d)| format!("\nIn {}: {}.", length(left(at)), d.brief()));
             let repeats = settings.repeat.iter();
-            let repeats = repeats.map(|e| format!("\n{}: start {} in {}.", e.when, e.who, last_part(&e.folder)));
+            let repeats = repeats.map(|e| match &e.app {
+                Some(app) => format!("\n{}: {} in {app}.", e.when, e.task),
+                None => format!("\n{}: start {} in {}.", e.when, e.who, last_part(&e.folder)),
+            });
             Some(Deed::Say(
                 sum_up(&workers) + &waits.chain(times).chain(repeats).collect::<String>(),
             ))
@@ -2038,19 +2046,22 @@ mod tests {
         ));
         run("what's running");
         let begun = Instant::now();
-        watch(|news| {
-            println!("{:>4} s {news}", begun.elapsed().as_secs());
-            if news.contains("is at it") {
-                run(&format!(
-                    "when the {project} session is done, tell it to reply with only the word bravo"
-                ));
-            }
-            if news.contains("goes on") {
-                run(&format!("when the {project} session is done, read it"));
-            }
-            assert!(begun.elapsed() < Duration::from_secs(300), "too slow");
-            !news.to_lowercase().contains("bravo")
-        });
+        watch(
+            |news| {
+                println!("{:>4} s {news}", begun.elapsed().as_secs());
+                if news.contains("is at it") {
+                    run(&format!(
+                        "when the {project} session is done, tell it to reply with only the word bravo"
+                    ));
+                }
+                if news.contains("goes on") {
+                    run(&format!("when the {project} session is done, read it"));
+                }
+                assert!(begun.elapsed() < Duration::from_secs(300), "too slow");
+                !news.to_lowercase().contains("bravo")
+            },
+            |_| true,
+        );
     }
 
     /// Lines as Claude Code 2.1.351 writes them, without what does not matter here.
