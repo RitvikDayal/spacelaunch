@@ -8,7 +8,7 @@ use regex::Regex;
 pub const LONGEST: usize = 20;
 
 static INTRO: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^\s*(?:please )?(?:(?:do|finish|work through) (?:this|these|the|my)(?: (?:to-?do|task))?(?: lists?| tasks?| things)?(?: for me)?[:.]? )?")
+    Regex::new(r"(?i)^\s*(?:(?:can|could|would) you )?(?:please )?(?:(?:do|finish|work through) (?:this|these|the|my)(?: (?:to-?do|task))?(?: following)?(?: lists?| tasks?| things)?(?: for me)?[:.]? )?")
         .expect("a pattern of ours")
 });
 static BOX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|\s)[-*] \[([ xX])\]\s").expect("a pattern of ours"));
@@ -44,11 +44,28 @@ pub fn tasks(request: &str) -> Option<Vec<String>> {
         else {
             break;
         };
-        all.push(clean(&rest[..at]));
-        rest = &rest[at + mark..];
+        let mut from = at + mark;
+        let mut to = at;
+        // "Go to slide 2. 2. delete it": the first one belongs to the task.
+        let again = rest[from..].trim_start();
+        if next.iter().any(|m| again.starts_with(m.trim_start())) {
+            to = from;
+            from = rest.len() - again.len() + mark - 1;
+        }
+        all.push(clean(&rest[..to]));
+        rest = &rest[from..];
     }
     all.push(clean(rest));
-    (all.len() > 1 && all.iter().all(|t| !t.is_empty())).then_some(all)
+    if all.len() < 2 || all.iter().any(String::is_empty) {
+        return None;
+    }
+    all.retain(|t| !t.to_lowercase().starts_with("[x]"));
+    for t in &mut all {
+        if let Some(open) = t.strip_prefix("[ ] ") {
+            *t = open.into();
+        }
+    }
+    Some(all)
 }
 
 #[cfg(test)]
@@ -71,6 +88,16 @@ mod tests {
                 Some(vec!["mail Bob", "book a table"]),
             ),
             ("- [x] pay rent", Some(vec![])),
+            (
+                "1. go to slide 2. 2. delete it",
+                Some(vec!["go to slide 2.", "delete it"]),
+            ),
+            ("1. [x] pay rent 2. [ ] mail Bob", Some(vec!["mail Bob"])),
+            ("Can you do these: 1. mute 2. scroll", Some(vec!["mute", "scroll"])),
+            (
+                "Please do the following: 1. mute 2. scroll",
+                Some(vec!["mute", "scroll"]),
+            ),
             ("1. only one", None),
             ("make a list in Word: 1. milk 2. eggs", None),
             ("open version 1. 2. of the file", None),

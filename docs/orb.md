@@ -74,6 +74,6 @@ In the settings under Orb: small, medium or large, with or without movement, and
 
 ## More than one request
 
-Paste a list, "1. ... 2. ..." or "- [ ] ..." with boxes to tick, and the orb does up to 20 tasks one after another and shows which one it is at. It leaves out what is ticked. If one asks you something, the list waits for your answer; if one ends with an error, the rest is not done.
+Paste a list, "1. ... 2. ..." or "- [ ] ..." with boxes to tick, and the orb does up to 20 tasks one after another and shows which one it is at. It leaves out what is ticked. If one asks you something, the list waits for your answer; if one ends with an error or your "no", the rest is not done. Each task goes on in the window you are in when it starts, so stay in the app the list is about. What you ask meanwhile comes after the list. An AI that only works in its own terminal window cannot take a list.
 
 Ask again while the orb is working: Claude Code takes it in at once, and AIs used with a key or an address before their next step. With other apps, such as Cursor, it waits its turn, up to five. A waiting request is about the app you were in when you said it. Esc twice drops them all, and so does one that fails, because the next can depend on it.
