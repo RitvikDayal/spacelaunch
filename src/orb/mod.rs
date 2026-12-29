@@ -898,9 +898,14 @@ impl Orb {
             let other = |c: config::Config| c.named(request).ok().flatten().is_some_and(|n| n != b.name);
             b.busy && (!b.steers || config::load().is_ok_and(other))
         });
-        // What is asked during a list comes after it, also after its last task.
-        let busy = full || self.in_list && self.working() || self.quick.as_ref().is_some_and(|q| q.busy);
+        let busy = full || self.is_at_list() || self.quick.as_ref().is_some_and(|q| q.busy);
         waits(busy, !self.next.is_empty(), self.is_asked())
+    }
+
+    /// A task of a list runs, also the last one: what is asked meanwhile comes after it.
+    /// Not when the AI cannot be reached, as what needs no AI goes on then.
+    fn is_at_list(&self) -> bool {
+        self.in_list && self.working() && !self.is_away()
     }
 
     /// The AI asked something, so what the user says next is the answer.
@@ -1211,7 +1216,7 @@ impl Orb {
                 "While I only show you, give me one task at a time.".into()
             }
             _ if tasks.iter().any(waits) => "A list cannot wait for something. Say that task on its own.".into(),
-            0 => "Everything on that list is ticked.".into(),
+            0 => "Nothing is left to do on that list.".into(),
             _ if all + self.next.len() > list::LONGEST => {
                 format!("That is too much at once. Give me up to {} tasks.", list::LONGEST)
             }
@@ -1749,7 +1754,8 @@ impl Orb {
 
     /// The next request that waits, once the answer before it was there to read.
     fn run_next(&mut self) {
-        self.in_list &= self.working();
+        // An answer goes on with the task.
+        self.in_list &= self.working() || self.is_asked();
         let talks = self.talk.on || self.talk.reading || self.typing.is_some() || !self.questions.is_empty();
         // A "stop" while it reads is about the answer.
         let talks = talks || self.speaker.is_speaking();
@@ -2150,7 +2156,11 @@ impl Orb {
     /// Hand over a part of a request that is still being spoken. False: it has to wait.
     fn part(&mut self, request: Request) -> bool {
         let speaks = self.talk.on || self.talk.reading;
-        if !speaks || !self.next.is_empty() || !self.early.left.is_empty() || !self.wake(&request.said).unwrap_or(false)
+        if !speaks
+            || self.is_at_list()
+            || !self.next.is_empty()
+            || !self.early.left.is_empty()
+            || !self.wake(&request.said).unwrap_or(false)
         {
             return false;
         }
@@ -2312,6 +2322,8 @@ impl Orb {
                 Said::Early(a) => {
                     if !self.early.live && self.brain.as_ref().is_some_and(|b| b.id == id) {
                         self.show(State::Done, shorten(&a));
+                        // It still saves what it learned; the answer need not wait for that.
+                        self.in_list &= !a.contains('?');
                         (self.answer, self.crew_said) = (a, String::new());
                     }
                     continue;
