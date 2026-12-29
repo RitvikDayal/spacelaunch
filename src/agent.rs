@@ -409,22 +409,21 @@ fn take_no(result: &mut Result<Vec<Value>, String>) -> bool {
     }
 }
 
-/// Whether the lines of an `act` were not all done, and not because the user said no.
-fn is_unfinished(result: &Result<Vec<Value>, String>) -> bool {
+/// Whether the lines of an `act` were not all done, or would not be. After a "No" too.
+pub(crate) fn is_unfinished(result: &Result<Vec<Value>, String>) -> bool {
+    let left = |l: &str| {
+        l == LEFT_OUT
+            || ["FAILED: ", "would fail: ", "NOT RUN: "]
+                .iter()
+                .any(|s| l.starts_with(s))
+    };
     match result {
         Ok(parts) => {
             let mut lines = parts.iter().filter_map(|p| p["text"].as_str()).flat_map(str::lines);
-            lines.any(|l| l.starts_with("FAILED: "))
+            lines.any(left)
         }
         Err(e) => !e.contains(ONLY_SHOWS),
     }
-}
-
-/// Whether an `act` left lines out, for a list of tasks: the next one can build on them.
-pub(crate) fn left_some_out(result: &Result<Vec<Value>, String>) -> bool {
-    let texts = result.iter().flatten().filter_map(|p| p["text"].as_str());
-    let left = |l: &str| l.starts_with("NOT RUN: ") || l == LEFT_OUT;
-    is_unfinished(result) || texts.flat_map(str::lines).any(left)
 }
 
 /// Whether an answer asks something or says that it did not work, so it claims nothing.
@@ -1287,15 +1286,16 @@ mod tests {
     #[test]
     fn a_task_that_left_lines_out_ends_a_list() {
         let says = |t: &str| Ok(vec![json!({ "type": "text", "text": t })]);
-        assert!(!left_some_out(&says("ok: a\nUNCONFIRMED: b: sent\n")));
+        assert!(!is_unfinished(&says("ok: a\nUNCONFIRMED: b: sent\n")));
         for out in [
             "FAILED: a: gone",
             "ok: a\nNOT RUN: b: too long",
             "UNCONFIRMED: a: sent\nLater lines were not run.\n",
         ] {
-            assert!(left_some_out(&says(out)), "{out}");
+            assert!(is_unfinished(&says(out)), "{out}");
         }
-        assert!(left_some_out(&Err("no app".into())));
+        assert!(is_unfinished(&Err("no app".into())));
+        assert!(is_unfinished(&says("would fail: press \"B\": it is gone\n")));
     }
 
     #[test]
