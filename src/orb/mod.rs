@@ -460,6 +460,8 @@ struct Orb {
     refused: bool,
     /// The last step of the orb's AI was not done.
     undone: bool,
+    /// When the task at hand began, as `link::now_ms`.
+    began: u64,
     keys: Receiver<GlobalHotKeyEvent>,
     /// Dropping it would give the shortcut back.
     _manager: Option<GlobalHotKeyManager>,
@@ -724,6 +726,7 @@ impl Orb {
             crew_said: String::new(),
             refused: false,
             undone: false,
+            began: 0,
             keys,
             _manager: manager,
             press: Press::default(),
@@ -1235,7 +1238,7 @@ impl Orb {
     /// Start what waited, or the first of a list.
     fn begin(&mut self, n: Next) -> bool {
         let before = std::mem::replace(&mut self.front, n.front);
-        (self.refused, self.undone) = (false, false);
+        (self.refused, self.undone, self.began) = (false, false, link::now_ms());
         let done = match n.order {
             Some(overheard) => match self.about_me(&n.said, overheard) {
                 None => self.lined_up(&n.said, overheard, Some(&n)).then_some(true),
@@ -1268,8 +1271,14 @@ impl Orb {
     /// "In this app, always ...": every AI gets it with the app the user is in, or the site.
     /// None when it is not known which app that is, so an AI has to see to it.
     fn keep_note(&mut self, note: &str, of_site: bool, overheard: bool) -> Option<bool> {
-        let app = self.front.and_then(platform::app_of)?;
-        let title = platform::title(&app).unwrap_or_default();
+        let window = self.front?;
+        let app = platform::app_of(window)?;
+        // Of this window, not of the one that is on top by now.
+        let titles = platform::windows_of(&app);
+        let title = titles
+            .into_iter()
+            .find(|(h, _)| *h == window)
+            .map_or(String::new(), |w| w.1);
         let site = if is_browser(&app) { sites::shown(&title) } else { None };
         let kept = match site.or((!of_site).then_some(&*app)) {
             // It stays for good, and a video can have said it.
@@ -2486,8 +2495,9 @@ impl Orb {
 
     /// What a session says.
     fn hear(&mut self, n: News) {
-        if let Some(undone) = n.undone {
-            if n.by_orb && !n.no_ai {
+        if let Some((undone, sent)) = n.undone {
+            // One that was held up is about the task before.
+            if n.by_orb && !n.no_ai && sent >= self.began {
                 self.undone = undone;
             }
             return;

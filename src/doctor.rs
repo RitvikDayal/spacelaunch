@@ -32,34 +32,37 @@ fn report(all: &[Finding]) -> (String, bool) {
     (all.iter().map(line).collect::<String>() + &end, missing == 0)
 }
 
+/// `found`: whether the orb can use this app in the background, or only in a terminal.
+fn app(name: &str, found: Result<bool, String>, program: &str, needs: Option<&str>, shows_only: bool) -> Finding {
+    match found {
+        Err(e) => wrong(
+            format!("AI {name}: {e}"),
+            "Install it, or open a new terminal if you just did. Or choose another AI in the settings.",
+        ),
+        // There is no terminal window to fall back to then.
+        Ok(false) if shows_only => wrong(
+            match needs {
+                Some(p) => format!("AI {name}: \"Only show me\" also needs the program {p}"),
+                None => format!("AI {name}: it cannot be used with \"Only show me\""),
+            },
+            "Install what is missing, or choose another AI or another mode in the settings.",
+        ),
+        Ok(_) => fine(format!("AI {name}: the program {program} is installed")),
+    }
+}
+
 fn ai(settings: &Config, name: &str) -> Finding {
     let agent = match settings.agent(name) {
         Ok((_, a)) => a,
         Err(e) => return wrong(format!("AI {name}"), e),
     };
     match agent {
-        // With "Only show me" there is no terminal window to fall back to.
-        ref app @ Agent::App { ref acp, .. }
-            if settings.mode == Consent::Guide && matches!(config::assistant(name, app, ""), Ok(None)) =>
-        {
-            let what = match acp.first() {
-                Some(needs) => format!("AI {name}: \"Only show me\" also needs the program {needs}"),
-                None => format!("AI {name}: it cannot be used with \"Only show me\""),
-            };
-            wrong(
-                what,
-                "Install what is missing, or choose another AI or another mode in the settings.",
-            )
-        }
-        Agent::App { run, .. } => {
-            let program = run.first().map_or("", String::as_str);
-            match config::find_program(program) {
-                Some(_) => fine(format!("AI {name}: the program {program} is installed")),
-                None => wrong(
-                    format!("AI {name}: the program {program} was not found"),
-                    "Install it, or open a new terminal if you just did. Or choose another AI in the settings.",
-                ),
-            }
+        Agent::App { ref run, ref acp, .. } => {
+            let found = config::assistant(name, &agent, "").map(|a| a.is_some());
+            let of_the_orb = acp.first().filter(|p| config::find_program(p).is_some());
+            let program = of_the_orb.or(run.first()).map_or("", String::as_str);
+            let needs = acp.first().map(String::as_str);
+            app(name, found, program, needs, settings.mode == Consent::Guide)
         }
         Agent::Model { model, .. } => {
             let what = format!("AI {name}: {} at {}", model.name, model.url);
@@ -181,5 +184,10 @@ mod tests {
         assert_eq!(settings.used(), ["x"]);
         let (what, fix) = ai(&settings, "x");
         assert!(what.contains("no-such-program-1") && fix.is_some());
+        let codex = |found, shows_only| app("codex", found, "codex", Some("codex-acp"), shows_only);
+        assert!(codex(Ok(false), false).1.is_none() && codex(Ok(true), true).1.is_none());
+        let (what, fix) = codex(Ok(false), true);
+        assert!(what.contains("codex-acp") && fix.is_some());
+        assert!(codex(Err("no".into()), true).1.is_some());
     }
 }

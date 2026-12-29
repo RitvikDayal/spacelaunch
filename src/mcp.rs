@@ -11,7 +11,9 @@ use spacelaunch_client_core::privacy::is_password_manager;
 use crate::agent::left_some_out;
 use crate::config::{self, Agent};
 use crate::crew::{self, Order};
-use crate::hand::{Consent, Hand, Look, MAX_LINES, ONLY_SHOWS, Shown, has_fixed_place, is_browser, stopped};
+use crate::hand::{
+    Consent, Hand, Look, MAX_LINES, ONLY_SHOWS, SAID_NO, STOPPED, Shown, has_fixed_place, is_browser, stopped,
+};
 use crate::link::{self, State};
 use crate::orb;
 use crate::platform::{self, Chosen};
@@ -742,7 +744,9 @@ fn act(
         link::did(hand.app(), &did, private);
     }
     let done = match ran {
-        Err(e) if new => e,
+        Err(e) if new && [ONLY_SHOWS, SAID_NO, STOPPED].iter().any(|own| e.starts_with(own)) => e,
+        // Said with the picture, but not done all the same.
+        Err(e) if new => format!("FAILED: {e}"),
         done => done?,
     };
     let failed = done.lines().any(|l| l.starts_with("FAILED: "));
@@ -1114,7 +1118,6 @@ mod tests {
         assert!(!after(&[("attach", true), ("attach", false)]));
         assert!(!after(&[("learn", true)]));
     }
-    use crate::hand::STOPPED;
 
     #[test]
     fn an_app_is_new_once_and_a_question_each_time() {

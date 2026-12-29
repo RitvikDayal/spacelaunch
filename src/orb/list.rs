@@ -19,7 +19,13 @@ static MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" (\d{1,6})[.)]").ex
 /// The tasks in their order, without the ticked ones; None when it is no list.
 pub fn tasks(request: &str) -> Option<Vec<String>> {
     let said = &request[INTRO.find(request).map_or(0, |m| m.end())..].trim_start();
-    let clean = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clean = |t: &str| t.trim().to_string();
+    // Between quotes it is a text to write.
+    let is_quoted = |at: usize| {
+        let before = &said[..at];
+        let count = |c: char| before.matches(c).count();
+        count('"') % 2 == 1 || count('\u{201c}') > count('\u{201d}')
+    };
     let ends = |at: usize| said[at..].chars().next().is_none_or(char::is_whitespace);
     let boxes: Vec<_> = BOX
         .captures_iter(said)
@@ -28,6 +34,9 @@ pub fn tasks(request: &str) -> Option<Vec<String>> {
     if let Some(first) = boxes.first()
         && first.get(0)?.start() == 0
     {
+        if boxes.iter().filter_map(|b| b.get(0)).any(|m| is_quoted(m.start())) {
+            return None;
+        }
         let mut open = Vec::new();
         for (i, b) in boxes.iter().enumerate() {
             let end = boxes
@@ -54,13 +63,16 @@ pub fn tasks(request: &str) -> Option<Vec<String>> {
     for n in 2.. {
         let Some(mut i) = (at..marks.len()).find(|i| marks[*i].1 == n) else {
             // One was left out, so two tasks would become one.
-            let is_task = |(m, k): &(regex::Match, usize)| *k == n + 1 || said[m.end()..].starts_with(" [");
+            let is_task = |(m, k): &(regex::Match, usize)| *k > n || said[m.end()..].starts_with(" [");
             if marks[at..].iter().any(is_task) {
                 return None;
             }
             break;
         };
         let mut end = marks[i].0.start();
+        if is_quoted(end) {
+            return None;
+        }
         // "Go to slide 2. 2. delete it": the first one belongs to the task.
         if let Some((next, _)) = marks
             .get(i + 1)
@@ -128,6 +140,13 @@ mod tests {
             ("1. a 2.  3. c", None),
             ("1. [x] open Notepad 2. [x] write hello 4. [ ] save it", None),
             ("1. mute 2. open it 4. close it", None),
+            ("1. [x] open Notepad 2. [x] write hello 5. save it", None),
+            (
+                "1. dictate Name:  Alice 2. press Enter",
+                Some(vec!["dictate Name:  Alice", "press Enter"]),
+            ),
+            ("- [ ] dictate \"Status - [x] complete\" - [ ] press Enter", None),
+            ("1. type \"one 2. two\" 3. save it", None),
             ("- [ ] - [x] archive report - [ ] open notes", Some(vec!["open notes"])),
             ("scroll down", None),
         ] {

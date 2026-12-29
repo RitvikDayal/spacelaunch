@@ -711,11 +711,12 @@ impl Deed {
         }
         // Ending or forgetting something is no work.
         let ends = matches!(self, Deed::Stop(_) | Deed::Forget | Deed::ForgetEvery);
-        if consent == Consent::Guide && !ends && self.question().is_some() {
-            return Err(
-                "You chose \"Only show me\", so I start and tell no session anything. Right-click me to change that."
-                    .into(),
-            );
+        const SHOWS: &str =
+            "You chose \"Only show me\", so I start and tell no session anything. Right-click me to change that.";
+        // Looking up a session can take seconds, and the user can have chosen it since.
+        let shows_now = || !cfg!(test) && config::load().is_ok_and(|c| c.mode == Consent::Guide);
+        if !ends && self.question().is_some() && (consent == Consent::Guide || shows_now()) {
+            return Err(SHOWS.into());
         }
         // The user may have thought about it for a while.
         let now = |w: Worker| {
@@ -730,6 +731,7 @@ impl Deed {
             let same = same.ok_or_else(|| format!("{} is gone.", w.name))?;
             match same.folder == w.folder {
                 _ if !wanted() => Err(STOPPED.into()),
+                _ if !ends && shows_now() => Err(SHOWS.into()),
                 true => Ok(same),
                 false => Err(format!("{} moved to another folder. Ask again.", w.name)),
             }

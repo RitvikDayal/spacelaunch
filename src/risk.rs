@@ -54,6 +54,18 @@ pub fn is_secret(text: &str) -> bool {
     SECRET.is_match(text)
 }
 
+/// Whether it ends in what can be the first part of such a key.
+pub fn may_begin_secret(text: &str) -> bool {
+    static BEGINS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"\b((sk|xai|glpat|xox[abeoprs])-|[srp]k_(live|test)_|gh[pousr]_|github_pat_|(npm|hf|gsk)_|",
+            r"(AKIA|ASIA)[0-9A-Z]{2}|AIza|eyJ)[\w.-]*$"
+        ))
+        .unwrap()
+    });
+    BEGINS.is_match(text)
+}
+
 /// In a link these are orders only at the start: further on they are part of a headline.
 static RISKY_NOT_IN_HEADLINES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
