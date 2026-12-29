@@ -1505,7 +1505,7 @@ impl Hand {
                 let asked = Instant::now();
                 link::tell(State::Acting, "Drawing", None);
                 // One that crashed keeps this waiting, with the pen down.
-                told = Some(Instant::now()).filter(|_| asked.elapsed() < Duration::from_millis(100));
+                told = (asked.elapsed() < Duration::from_millis(100)).then(Instant::now);
             }
             client.poll_user()?;
             match client.stopped() {
