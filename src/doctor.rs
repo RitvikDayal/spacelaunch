@@ -102,10 +102,11 @@ fn rights() -> Vec<Finding> {
             ),
         ),
     };
-    // shortcut: nothing on the microphone, as a Mac that was never asked looks like one that
-    // said no; once issue 115 has been checked on a Mac.
-    let all = ALL.into_iter().filter(|r| !matches!(r, Right::Hear));
-    all.map(look).collect()
+    // The microphone only when it was refused: a Mac that was never asked asks by itself.
+    let all = ALL.into_iter();
+    all.filter(|r| !matches!(r, Right::Hear) || platform::access::mic_blocked())
+        .map(look)
+        .collect()
 }
 
 #[cfg(not(target_os = "macos"))]

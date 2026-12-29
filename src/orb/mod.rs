@@ -296,6 +296,8 @@ impl Early {
 struct Question {
     reply: Sender<bool>,
     text: String,
+    /// The orb's own AI asks, not another app's.
+    ours: bool,
     /// When it came up on the orb.
     since: Instant,
     /// When it was sent; the other side stops waiting ASK_SECONDS later.
@@ -456,6 +458,8 @@ struct Orb {
     crew_said: String,
     /// The user said no to something in this task of a list.
     refused: bool,
+    /// The last step of the orb's AI was not done.
+    undone: bool,
     keys: Receiver<GlobalHotKeyEvent>,
     /// Dropping it would give the shortcut back.
     _manager: Option<GlobalHotKeyManager>,
@@ -719,6 +723,7 @@ impl Orb {
             phone: phone::Watch::default(),
             crew_said: String::new(),
             refused: false,
+            undone: false,
             keys,
             _manager: manager,
             press: Press::default(),
@@ -1229,7 +1234,7 @@ impl Orb {
     /// Start what waited, or the first of a list.
     fn begin(&mut self, n: Next) -> bool {
         let before = std::mem::replace(&mut self.front, n.front);
-        self.refused = false;
+        (self.refused, self.undone) = (false, false);
         let done = match n.order {
             Some(overheard) => match self.about_me(&n.said, overheard) {
                 None => self.lined_up(&n.said, overheard, Some(&n)).then_some(true),
@@ -2190,8 +2195,8 @@ impl Orb {
     fn answer(&mut self, yes: bool) {
         if let Some(q) = self.questions.pop_front() {
             let _ = q.reply.send(yes);
+            self.refused |= !yes && q.ours;
         }
-        self.refused |= !yes;
         if let Some(next) = self.questions.front_mut() {
             next.since = Instant::now();
         }
@@ -2324,7 +2329,7 @@ impl Orb {
                         }
                     }
                     // The tasks after it can build on what was not done.
-                    if self.refused && self.list_goes_on() {
+                    if (self.refused || self.undone) && self.list_goes_on() {
                         self.fail(&a);
                     }
                     (self.answer, self.crew_said) = (a, String::new());
@@ -2480,6 +2485,12 @@ impl Orb {
 
     /// What a session says.
     fn hear(&mut self, n: News) {
+        if let Some(undone) = n.undone {
+            if n.by_orb && !n.no_ai {
+                self.undone = undone;
+            }
+            return;
+        }
         if !n.did.is_empty() {
             if !n.private {
                 diary::note(None, What::Did(n.text.clone(), n.did.clone(), !n.no_ai));
@@ -2510,6 +2521,7 @@ impl Orb {
             return self.questions.push_back(Question {
                 reply,
                 text: n.text,
+                ours: n.by_orb,
                 since: now,
                 sent: now,
             });

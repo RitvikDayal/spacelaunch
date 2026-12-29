@@ -74,6 +74,10 @@ pub struct News {
     pub reply: Option<Sender<bool>>,
     /// From the part that needs no AI.
     pub no_ai: bool,
+    /// From the orb's own AI, not from another app's.
+    pub by_orb: bool,
+    /// Whether its last step was not done.
+    pub undone: Option<bool>,
 }
 
 const MAX_MESSAGE: u64 = 16 * 1024;
@@ -83,6 +87,8 @@ const QUICK: Duration = Duration::from_millis(300);
 pub static MUTE: AtomicBool = AtomicBool::new(false);
 /// This process is the part that needs no AI.
 pub static NO_AI: AtomicBool = AtomicBool::new(false);
+/// The orb started this process or the AI that did, so it works on what the orb was asked.
+pub static BY_ORB: AtomicBool = AtomicBool::new(false);
 
 fn file() -> Option<PathBuf> {
     Some(config::path()?.with_file_name("orb"))
@@ -95,6 +101,7 @@ fn send(mut message: Value) -> Option<(TcpStream, String)> {
         return None;
     }
     message["no_ai"] = NO_AI.load(Relaxed).into();
+    message["by_orb"] = BY_ORB.load(Relaxed).into();
     let text = std::fs::read_to_string(file()?).ok()?;
     let mut parts = text.split_whitespace();
     let (port, key, proof) = (parts.next()?.parse::<u16>().ok()?, parts.next()?, parts.next()?);
@@ -122,6 +129,13 @@ pub fn did(app: &str, lines: &[String], private: bool) {
     let fits = lines.iter().map(String::len).sum::<usize>() < MAX_MESSAGE as usize / 4;
     let lines = if fits { json!(lines) } else { json!(["too long"]) };
     let _ = send(json!({ "state": "thinking", "text": app, "did": lines, "private": private }));
+}
+
+/// Whether the last step was not done, for the orb that gave the task.
+pub fn undone(is: bool) {
+    if BY_ORB.load(Relaxed) {
+        let _ = send(json!({ "state": "thinking", "undone": is }));
+    }
 }
 
 /// Ask on the orb, or in a system dialog when no orb is open.
@@ -211,6 +225,8 @@ fn hear(mut s: TcpStream, key: &str, proof: &str, news: impl Fn(News)) -> Option
         marks,
         reply: (state == State::Asking).then_some(reply),
         no_ai: message["no_ai"] == true,
+        by_orb: message["by_orb"] == true,
+        undone: message["undone"].as_bool(),
         private: message["private"] == true,
     });
     if state == State::Asking {
@@ -250,6 +266,9 @@ mod tests {
         );
         assert_eq!((answer.as_str(), n.ring, n.no_ai), ("", None, false));
         assert!(talk(r#"key {"state":"acting","no_ai":true}"#, true).0.unwrap().no_ai);
+        let ours = talk(r#"key {"state":"thinking","by_orb":true,"undone":true}"#, true).0;
+        assert!(ours.is_some_and(|n| n.by_orb && n.undone == Some(true)));
+        assert!(!n.by_orb && n.undone.is_none());
         let (n, _) = talk(r#"key {"state":"acting","text":"here","at":[5,7],"ring":30}"#, true);
         assert_eq!(n.unwrap().ring, Some(30.0));
         let mark = Mark {

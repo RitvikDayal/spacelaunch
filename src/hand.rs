@@ -1477,7 +1477,10 @@ impl Hand {
                     break;
                 }
             };
-            let raw = if risk::is_secret(&raw) { HIDDEN.into() } else { raw };
+            // The rest of a key looks like any other text.
+            let types = raw.starts_with("type ") || raw.strip_prefix("press ").is_some_and(|k| k.chars().count() == 1);
+            let hides = risk::is_secret(&raw) || self.typed_secret && types;
+            let raw = if hides { HIDDEN.into() } else { raw };
             if let Step::Draw(strokes) = &step {
                 match self.may_draw(strokes) {
                     Ok(_) => out += &format!("would draw {} strokes\n", strokes.len()),
@@ -1506,6 +1509,7 @@ impl Hand {
             }
             match self.needs_yes(&line, &cmd) {
                 Ok(None) => out += &format!("would run: {raw}\n"),
+                Ok(Some((_, why))) if hides => out += &format!("would ask first: {HIDDEN}: {why}\n"),
                 Ok(Some((what, why))) => out += &format!("would ask first: {}: {why}\n", shorten(&what)),
                 Err(e) => {
                     out += &format!("would fail: {raw}: {e}\n");

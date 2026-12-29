@@ -102,6 +102,7 @@ fn main() {
     session.front = settings.front;
     session.sessions = !settings.projects.is_empty();
     session.by_orb = std::env::var_os(orb::BY_ORB).is_some();
+    spacelaunch::link::BY_ORB.store(session.by_orb, std::sync::atomic::Ordering::Relaxed);
     // Not for what is started from here.
     // SAFETY: there is no other thread yet.
     unsafe { std::env::remove_var(orb::BY_ORB) };
