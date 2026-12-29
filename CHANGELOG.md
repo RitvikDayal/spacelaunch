@@ -4,6 +4,9 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**Better**
+- When six steps in a row change nothing on the screen, that counts as failed: an AI with an API key or a local model stops soon after and asks you. Claude, ChatGPT and other subscriptions are told to stop.
+
 ## 0.15.0 (2026-12-30)
 
 Give it a whole list of tasks, or let it only show you where to click. "Replace All" in Word works again.
@@ -18,7 +21,7 @@ Give it a whole list of tasks, or let it only show you where to click. "Replace 
 
 **Better**
 - It asks before buttons like "Bestellen", "Ta bort", "Zamknij" or "Kabul et": many more words for sending, deleting, paying, closing and agreeing in German, Dutch, French, Italian, Spanish, Portuguese, the Nordic languages, Polish, Czech, Slovak, Turkish, Romanian, the Baltic languages, Hungarian, Vietnamese, Indonesian and Malay.
-- When three steps in a row change nothing on the screen, the AI is told so, and to try another way or say what stops it. After six it counts as failed, and an AI with an API key or a local model stops soon after and asks you.
+- When three steps in a row change nothing on the screen, the AI is told so, and to try another way or say what stops it.
 - An AI that says "done" although its last step failed is sent back once to finish, or to say what is in the way. That goes for AIs with an API key and local models; Claude, ChatGPT and other subscriptions are told right after the failed step.
 - When another app comes up while an AI works, it is told so. That includes Windows asking which app should open a file, after which it could say "done" with nothing open.
 - File Explorer is found again while two windows are side by side. Before, the bar between them was taken for it.
