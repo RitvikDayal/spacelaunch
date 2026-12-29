@@ -19,6 +19,11 @@ mod os;
 #[path = "unsupported.rs"]
 mod os;
 #[cfg(windows)]
+pub mod screen;
+#[cfg(not(windows))]
+#[path = "no_screen.rs"]
+pub mod screen;
+#[cfg(windows)]
 mod settings_pages;
 
 pub use os::{

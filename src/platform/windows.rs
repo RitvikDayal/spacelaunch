@@ -80,7 +80,7 @@ impl Family {
     }
 }
 
-fn short_name(path: &str) -> String {
+pub(super) fn short_name(path: &str) -> String {
     let file = path.rsplit('\\').next().unwrap_or(path);
     let bare = file.strip_suffix(".exe").or_else(|| file.strip_suffix(".EXE"));
     bare.unwrap_or(file).to_string()
@@ -182,35 +182,45 @@ pub fn windows_of(app: &str) -> Vec<(isize, String)> {
 /// Whether this is a browser with a private window open. One program can have both
 /// kinds, and a step does not tell which it was done in.
 pub fn has_private(app: &str) -> bool {
-    // Asking takes a while, and a window never changes its kind. A new one can still
-    // be without the name that tells, so it has to say so twice, some seconds apart.
-    static PLAIN: Mutex<Vec<(isize, Instant, bool)>> = Mutex::new(vec![]);
     if !is_browser(app) {
         return false;
     }
-    let Ok(mut plain) = PLAIN.lock() else { return true };
     let all = all_windows_of(app);
     // Closed, or not found: nothing is known then.
-    if all.is_empty() {
-        return true;
-    }
+    all.is_empty() || all.iter().any(|(h, title)| browser_window(*h, title) == Shows::Private)
+}
+
+/// What a browser window is.
+#[derive(PartialEq)]
+pub(super) enum Shows {
+    Private,
+    /// It does not say that it is private, but it is new.
+    Unsure,
+    Plain,
+}
+
+pub(super) fn browser_window(h: isize, title: &str) -> Shows {
+    // Asking takes a while, and a window never changes its kind. A new one can still
+    // be without the name that tells, so it has to say so twice, some seconds apart.
+    static PLAIN: Mutex<Vec<(isize, Instant, bool)>> = Mutex::new(vec![]);
+    let Ok(mut plain) = PLAIN.lock() else {
+        return Shows::Private;
+    };
     // One list for all browsers, so only what is closed goes.
     // SAFETY: a plain question about a window handle.
     plain.retain(|(h, ..)| unsafe { IsWindow(Some(HWND(*h as *mut _))) }.as_bool());
-    for (h, title) in all {
-        let known = plain.iter_mut().find(|(p, ..)| *p == h);
-        if known.as_ref().is_some_and(|(_, _, sure)| *sure) && !says_private(&title) {
-            continue;
-        }
-        if is_private(h, &title) {
-            return true;
-        }
-        match known {
-            Some((_, since, sure)) => *sure = since.elapsed() > Duration::from_secs(5),
-            None => plain.push((h, Instant::now(), false)),
-        }
+    let known = plain.iter_mut().find(|(p, ..)| *p == h);
+    if known.as_ref().is_some_and(|(_, _, sure)| *sure) && !says_private(title) {
+        return Shows::Plain;
     }
-    false
+    if is_private(h, title) {
+        return Shows::Private;
+    }
+    match known {
+        Some((_, since, sure)) => *sure = since.elapsed() > Duration::from_secs(5),
+        None => plain.push((h, Instant::now(), false)),
+    }
+    Shows::Unsure
 }
 
 fn all_windows_of(app: &str) -> Vec<(isize, String)> {
@@ -232,7 +242,7 @@ const PRIVATE: [&str; 4] = ["InPrivate", "(Incognito)", "Private Browsing", "(Pr
 /// All its windows are private. A page about it can have the name elsewhere in its title.
 const TOR: &str = "Tor Browser";
 
-fn says_private(name: &str) -> bool {
+pub(super) fn says_private(name: &str) -> bool {
     PRIVATE.iter().any(|p| name.contains(p)) || name.ends_with(TOR)
 }
 
@@ -243,7 +253,7 @@ fn is_private(window: isize, title: &str) -> bool {
 }
 
 /// Windows Explorer's folders and the desktop.
-const FILES: [&str; 4] = ["CabinetWClass", "ExploreWClass", "Progman", "WorkerW"];
+pub(super) const FILES: [&str; 4] = ["CabinetWClass", "ExploreWClass", "Progman", "WorkerW"];
 
 /// The app at this place on the screen, and which of its controls is there.
 /// Never one of a password manager, a private browser window or of our own.
