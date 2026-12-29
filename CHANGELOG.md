@@ -11,6 +11,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 - What you ask while the last task of a list runs now waits for it, as the rest of the list does. An empty box in a numbered list is no task, and "No, don’t do it" ends the list with a curly apostrophe too.
 - "Open mailto:bob@example.com saying ..." waits until you have finished speaking before it opens the draft.
 - An AI with an API key that says "done" after a failed step is sent back also when it could not save what it learned.
+- The hints of `spacelaunch doctor` can be pasted into PowerShell, or a terminal on Mac and Linux, as they are: they name the full path, because the installer does not make `spacelaunch` a command of its own.
 - Linux: a newer zbus, the library for talking to the desktop, with a fix for a security notice (RUSTSEC-2026-0740). Before, another program of yours could cut that connection.
 
 ## 0.15.0 (2026-12-30)
