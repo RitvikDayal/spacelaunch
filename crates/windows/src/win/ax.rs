@@ -822,11 +822,6 @@ impl AtPoint {
                 ..Default::default()
             };
             let act = surface::click(&found, Self::expanded(e))?;
-            if matches!(act, UiaAct::Invoke | UiaAct::DefaultAction)
-                && let Some(clicked) = click_office_dialog(e, target)
-            {
-                return clicked.map(|()| Some(act.via()));
-            }
             perform(e, &act).map_err(|e| {
                 if e.code().0 as u32 == UIA_E_TIMEOUT {
                     // It may still happen: nobody must press a second time.
