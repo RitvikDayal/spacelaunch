@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::hand::{BROWSERS, is_browser};
+use crate::risk::is_secret;
 use crate::sites;
 
 const LONGEST_RECALL: usize = 8000;
@@ -185,6 +186,24 @@ pub fn is_about(name: &str, app: &str, title: &str) -> bool {
     !name.is_empty() && (name == slug(app) || format!("-{}-", slug(title)).contains(&format!("-{name}-")))
 }
 
+/// Held while an app's file is changed: the orb and an AI's session can do so at once.
+/// Without it, as on a disk that knows no locks, it goes on.
+fn lock() -> Option<fs::File> {
+    // Windows locks no file that is open only to append to it.
+    let path = match cfg!(test) {
+        true => std::env::temp_dir().join("sl-test-skills.lock"),
+        false => crate::config::path()?.with_file_name("skills.lock"),
+    };
+    let file = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .ok()?;
+    file.lock().ok()?;
+    Some(file)
+}
+
 impl Memory {
     /// What was learned about an app.
     pub fn recall(&self, app: &str, title: &str) -> String {
@@ -259,6 +278,9 @@ impl Memory {
         if note.is_empty() || note.chars().count() > LONGEST {
             return Err(format!("a note for an app has at most {LONGEST} characters"));
         }
+        if is_secret(&note) {
+            return Err("that looks like a key or password, and every AI would get it".into());
+        }
         let line = format!("- {note}");
         let (mut full, mut late) = (false, false);
         let path = self.edit(app, |old| {
@@ -302,6 +324,7 @@ impl Memory {
         if name.is_empty() || app.chars().count() > 60 {
             return Err(SHORT.into());
         }
+        let _one_at_a_time = lock();
         let path = dir.join(format!("{name}.md"));
         let old = match fs::read_to_string(&path) {
             Ok(t) => t,
@@ -328,6 +351,7 @@ impl Memory {
     /// Take back a task that turned out wrong, when it still has just these steps.
     /// The rest of the file stays, and so does the same task in another file.
     pub fn forget(&self, app: &str, title: &str, task: &str, steps: &str) {
+        let _one_at_a_time = lock();
         for name in self.apps().iter().filter(|n| is_about(n, app, title)) {
             let Some(path) = self.skills.as_ref().map(|d| d.join(format!("{name}.md"))) else {
                 return;
@@ -478,6 +502,8 @@ mod tests {
         let at = |t: &str| text.find(t).unwrap_or_else(|| panic!("{t} in {text}"));
         assert!(at("- always use tables") < at("- ## never merge cells") && at("- ## never") < at("\n## sort"));
         assert!(m.note("Excel", &"x".repeat(201)).is_err());
+        let key = format!("my token is ghp_{}", "a1B2".repeat(10));
+        assert!(m.note("Excel", &key).is_err() && !m.recall("Excel", "").contains("ghp_"));
         let before = fs::read_to_string(&path).unwrap();
         m.note("Excel", "always use tables").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), before, "it is there already");
@@ -498,6 +524,25 @@ mod tests {
         );
         fs::remove_file(path).unwrap();
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn notes_at_the_same_time_are_all_kept() {
+        let d = folder("together");
+        std::thread::scope(|s| {
+            for i in 0..12 {
+                let skills = Some(d.clone());
+                s.spawn(move || {
+                    Memory { skills, notes: None }
+                        .note("Excel", &format!("rule {i}"))
+                        .unwrap()
+                });
+            }
+        });
+        let text = fs::read_to_string(d.join("excel.md")).unwrap();
+        assert_eq!(text.matches("- rule ").count(), 12, "{text}");
+        fs::remove_file(d.join("excel.md")).unwrap();
+        fs::remove_dir(d).unwrap();
     }
 
     #[test]

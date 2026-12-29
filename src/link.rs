@@ -7,7 +7,7 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -76,8 +76,8 @@ pub struct News {
     pub no_ai: bool,
     /// From the orb's own AI, not from another app's.
     pub by_orb: bool,
-    /// Whether its last step was not done.
-    pub undone: Option<bool>,
+    /// Whether its last step was not done, and when it said so, as `now_ms`.
+    pub undone: Option<(bool, u64)>,
 }
 
 const MAX_MESSAGE: u64 = 16 * 1024;
@@ -131,11 +131,16 @@ pub fn did(app: &str, lines: &[String], private: bool) {
     let _ = send(json!({ "state": "thinking", "text": app, "did": lines, "private": private }));
 }
 
+pub fn now_ms() -> u64 {
+    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    since.map_or(0, |t| t.as_millis() as u64)
+}
+
 /// Whether the last step was not done, for the orb that gave the task.
 pub fn undone(is: bool) {
     if BY_ORB.load(Relaxed) {
         // Heard before the AI's answer, which can be right behind it.
-        if let Some((s, _)) = send(json!({ "state": "thinking", "undone": is })) {
+        if let Some((s, _)) = send(json!({ "state": "thinking", "undone": is, "sent": now_ms() })) {
             answer(s, QUICK);
         }
     }
@@ -219,7 +224,7 @@ fn hear(mut s: TcpStream, key: &str, proof: &str, news: impl Fn(News)) -> Option
     marks.retain(|m| m.on.iter().chain(m.from.iter().flatten()).all(|v| v.abs() < 1e5));
     marks.truncate(MOST_MARKS);
     let (reply, answer) = channel();
-    let undone = message["undone"].as_bool();
+    let undone = message["undone"].as_bool().zip(message["sent"].as_u64());
     news(News {
         state,
         text: message["text"].as_str().unwrap_or_default().into(),
@@ -273,8 +278,8 @@ mod tests {
         );
         assert_eq!((answer.as_str(), n.ring, n.no_ai), ("", None, false));
         assert!(talk(r#"key {"state":"acting","no_ai":true}"#, true).0.unwrap().no_ai);
-        let (ours, heard) = talk(r#"key {"state":"thinking","by_orb":true,"undone":true}"#, true);
-        assert!(ours.is_some_and(|n| n.by_orb && n.undone == Some(true)));
+        let (ours, heard) = talk(r#"key {"state":"thinking","by_orb":true,"undone":true,"sent":5}"#, true);
+        assert!(ours.is_some_and(|n| n.by_orb && n.undone == Some((true, 5))));
         assert_eq!(heard, "proof\n", "it waits for that");
         assert!(!n.by_orb && n.undone.is_none());
         let (n, _) = talk(r#"key {"state":"acting","text":"here","at":[5,7],"ring":30}"#, true);

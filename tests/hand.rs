@@ -688,6 +688,18 @@ fn a_second_key_in_parts_is_asked_about_too_and_a_rehearsal_shows_none() {
     }
     let asked = r.asked.borrow().join("\n");
     assert_eq!(asked.matches("looks like a secret").count(), 2, "{asked}");
+    // Right after a word, too.
+    let mut r = rig(true);
+    r.fake.tree.borrow_mut()[0].children[0].focused = true;
+    act(&mut r, &["click 150 110"]).unwrap();
+    for part in ["OpenAI", one, two] {
+        act(&mut r, &[&format!("type \"{part}\"")]).unwrap();
+    }
+    assert_eq!(r.asked.borrow().join("\n").matches("looks like a secret").count(), 1);
+    // The rest can come with a later call.
+    let mut r = rig_mode(true, |_| (), Consent::DryRun);
+    let out = act(&mut r, &["click 150 110", &format!("type \"{one}\"")]).unwrap();
+    assert!(!out.contains(one), "{out}");
 
     // The first part of the last one is long enough to be a key by itself.
     let (long, rest) = key.split_at(30);
@@ -1456,4 +1468,12 @@ fn without_a_picture_an_app_that_ended_is_still_noticed() {
     r.fake.alive.borrow_mut().clear();
     let out = act(&mut r, &[r#"press "Bold""#]).unwrap();
     assert!(out.contains("FAILED") && r.fake.acted.borrow().is_empty(), "{out}");
+}
+
+#[test]
+fn a_line_that_could_not_be_read_counts_as_not_done() {
+    let mut r = rig(true);
+    let mut lines = ["wait 1", "unreadable line"].into_iter().map(String::from);
+    let out = r.hand.act_as_written(&mut lines, Shown::Picture).unwrap();
+    assert!(out.contains("ok: wait 1\nFAILED: "), "{out}");
 }

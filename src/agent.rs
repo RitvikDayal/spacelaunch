@@ -500,10 +500,8 @@ fn work(
                     return Err(STOPPED.into());
                 }
                 acted |= name == "act" && result.is_ok();
-                if refused {
-                    unfinished = false;
-                } else if name == "act" {
-                    unfinished = is_unfinished(result);
+                if name == "act" {
+                    unfinished = !refused && is_unfinished(result);
                 } else if name == "open" && result.is_ok() {
                     unfinished = false;
                 }
@@ -1298,6 +1296,30 @@ mod tests {
             assert!(left_some_out(&says(out)), "{out}");
         }
         assert!(left_some_out(&Err("no app".into())));
+    }
+
+    #[test]
+    fn a_no_to_something_else_does_not_hide_a_failed_step() {
+        let call =
+            |name: &str| json!({ "id": name, "function": { "name": name, "arguments": "{\"lines\":[\"press a\"]}" } });
+        let mut n = 0;
+        let answer = run(
+            &mut vec![],
+            false,
+            |_| {
+                n += 1;
+                says(match n {
+                    1 => json!({ "tool_calls": [call("act"), call("learn")] }),
+                    2 => json!({ "content": "Done." }),
+                    _ => json!({ "content": "It is open now." }),
+                })
+            },
+            |what| match what {
+                Use::Tool("learn", _) => Err(format!("{SAID_NO}. Go on without")),
+                _ => Ok(vec![json!({ "type": "text", "text": "FAILED: press a: gone" })]),
+            },
+        );
+        assert_eq!((answer.unwrap(), n), ("It is open now.".into(), 3));
     }
 
     #[test]

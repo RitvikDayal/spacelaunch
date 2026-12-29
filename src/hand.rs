@@ -788,7 +788,7 @@ pub struct Hand {
     /// A key or password is part of that.
     typed_secret: bool,
     /// What was typed after the last one, which can be the start of another.
-    after_secret: String,
+    after_secret: Vec<String>,
     /// Nothing but waiting came after the last typing.
     just_typed: bool,
     /// That was put in a field directly, which does not need the keyboard.
@@ -849,7 +849,7 @@ impl Hand {
             in_text: false,
             typed: String::new(),
             typed_secret: false,
-            after_secret: String::new(),
+            after_secret: Vec::new(),
             just_typed: false,
             just_filled: false,
             looked: None,
@@ -1484,7 +1484,9 @@ impl Hand {
             };
             // The rest of a key looks like any other text.
             let types = raw.starts_with("type ") || raw.strip_prefix("press ").is_some_and(|k| k.chars().count() == 1);
-            let hides = risk::is_secret(&raw) || self.typed_secret && types;
+            // Nor may the first part be there when the rest comes with a later call.
+            let begins = risk::may_begin_secret(raw.trim_end_matches('"'));
+            let hides = risk::is_secret(&raw) || types && (self.typed_secret || begins);
             let raw = if hides { HIDDEN.into() } else { raw };
             if let Step::Draw(strokes) = &step {
                 match self.may_draw(strokes) {
@@ -1591,6 +1593,8 @@ impl Hand {
     /// Draw with a pen of our own, or with the user's `real` mouse.
     fn stroke(&mut self, places: &[Stroke], real: bool) -> Result<(), String> {
         self.wait_let_go()?;
+        // The user can have chosen another mode during the wait.
+        self.still_may()?;
         if real {
             platform::show(&self.app);
         }
@@ -1670,7 +1674,7 @@ impl Hand {
         self.typed.push_str(text);
         match secret {
             true => self.after_secret.clear(),
-            false => self.after_secret.push_str(text),
+            false => self.after_secret.push(text.into()),
         }
     }
 
@@ -1688,7 +1692,15 @@ impl Hand {
             (_, Some([k])) if k.chars().count() == 1 => k,
             _ => return false,
         };
-        risk::is_secret(text) || risk::is_secret(&format!("{}{text}", self.after_secret))
+        // The key can begin with any of the pieces, right after a word.
+        const PIECES: usize = 64;
+        let all = self.after_secret.concat() + text;
+        let mut from = all.len() - text.len();
+        let starts = self.after_secret.iter().rev().take(PIECES).map(|p| {
+            from -= p.len();
+            from
+        });
+        risk::is_secret(text) || risk::is_secret(&all) || starts.into_iter().any(|at| risk::is_secret(&all[at..]))
     }
 
     /// What the app's fields hold, before or after a line types; None when it
