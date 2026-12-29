@@ -241,7 +241,7 @@ pub fn is_plain_no(said: &str) -> bool {
     static PLAIN: LazyLock<Regex> = LazyLock::new(|| {
         re(concat!(
             r"^(?:no|nope|don't|do not|cancel|stop|never(?: mind)?)",
-            r"(?:[,.!]* (?:no|nope|thanks|thank you|please|do|it|that|stop|cancel|don't|never mind))*[.!]*$"
+            r"(?:[,.!]* (?:no|nope|thanks|thank you|please|do not|do|it|that|stop|cancel|don't|never mind))*[.!]*$"
         ))
     });
     static GO_ON: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:don't|do not|never) (?:stop|cancel)\b"));
@@ -720,6 +720,7 @@ mod tests {
             "no.",
             "No, thanks!",
             "No,  thanks!",
+            "No, do not do it",
             "Nope",
             "don't do that",
             "Cancel it, please",
