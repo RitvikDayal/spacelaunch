@@ -5,6 +5,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 ## Unreleased
 
 **New**
+- "How much quota is left?": what is left of your Claude and Codex plans, and when they are full again. It uses none of them to find out.
 - "Every weekday at 9, refresh my report": a task it has learned in an app repeats by itself, without an AI, in the window you said it in (Windows).
 - A message on your phone when you are away: a question waits, a request is done, or an AI session needs you. It goes through ntfy, a free and open source app, or your own server. Off until you set it up under Phone in the settings (Windows).
 

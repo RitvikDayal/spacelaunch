@@ -95,6 +95,7 @@ impl Brain {
             let is_away = reads_away;
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 taken += u32::from(is_taken(&line));
+                crate::limits::keep(&line);
                 if let Some((n, of)) = tries_again(&line) {
                     // The first time is often only a moment.
                     is_away.store(n > 1 || is_presumed.load(Relaxed), Relaxed);
