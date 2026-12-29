@@ -59,7 +59,8 @@ pub fn tells_secret(text: &str) -> bool {
     static TELLS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?i)\b(passwords?|passcode|passphrase|pin|secret|token|(api|secret|private|access|ssh)[ _-]?key)",
-            r"\s*([:=]\s*\S|is\s+[^\s\d]*\d)"
+            r"\s*([:=]\s*\S|is\s+[^\s\d]*\d)|",
+            r"\b(my|our)\s+(\S+\s+){0,2}(passwords?|passcode|passphrase|pin|secret|token|key)\s+is\s+\S"
         ))
         .unwrap()
     });

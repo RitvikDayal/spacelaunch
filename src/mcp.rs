@@ -704,6 +704,8 @@ fn start_app(s: &mut Session, name: &str, id: &str) -> Result<(), String> {
 
 fn may_open(s: &mut Session, name: &str) -> Result<(), String> {
     ruled_out(&s.never, &[name.into()])?;
+    // Finding the app can take seconds, and the user can have chosen another mode since.
+    s.follow();
     s.may_do()?;
     if s.is_dry() {
         return Ok(());

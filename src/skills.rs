@@ -186,22 +186,12 @@ pub fn is_about(name: &str, app: &str, title: &str) -> bool {
     !name.is_empty() && (name == slug(app) || format!("-{}-", slug(title)).contains(&format!("-{name}-")))
 }
 
-/// Held while an app's file is changed: the orb and an AI's session can do so at once.
-fn lock() -> Result<fs::File, String> {
-    lock_file(&match cfg!(test) {
-        true => std::env::temp_dir().join("sl-test-skills.lock"),
-        false => crate::config::path()
-            .ok_or("no folder for the settings")?
-            .with_file_name("skills.lock"),
-    })
-}
-
-fn lock_file(path: &Path) -> Result<fs::File, String> {
-    // The first one of all comes before there are settings.
-    path.parent()
-        .map_or(Ok(()), fs::create_dir_all)
+/// Held while a file in this folder is changed: the orb and an AI's session can do so at once.
+fn lock(dir: &Path) -> Result<fs::File, String> {
+    let path = dir.join(".spacelaunch.lock");
+    fs::create_dir_all(dir)
         // Windows locks no file that is open only to append to it.
-        .and_then(|()| fs::File::options().create(true).truncate(false).write(true).open(path))
+        .and_then(|()| fs::File::options().create(true).truncate(false).write(true).open(&path))
         .and_then(|f| f.lock().map(|()| f))
         .map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -333,7 +323,7 @@ impl Memory {
         if name.is_empty() || app.chars().count() > 60 {
             return Err(SHORT.into());
         }
-        let _one_at_a_time = lock()?;
+        let _one_at_a_time = lock(dir)?;
         let path = dir.join(format!("{name}.md"));
         let old = match fs::read_to_string(&path) {
             Ok(t) => t,
@@ -360,7 +350,9 @@ impl Memory {
     /// Take back a task that turned out wrong, when it still has just these steps.
     /// The rest of the file stays, and so does the same task in another file.
     pub fn forget(&self, app: &str, title: &str, task: &str, steps: &str) {
-        let Ok(_one_at_a_time) = lock() else { return };
+        let Some(Ok(_one_at_a_time)) = self.skills.as_deref().map(lock) else {
+            return;
+        };
         for name in self.apps().iter().filter(|n| is_about(n, app, title)) {
             let Some(path) = self.skills.as_ref().map(|d| d.join(format!("{name}.md"))) else {
                 return;
@@ -513,7 +505,12 @@ mod tests {
         assert!(m.note("Excel", &"x".repeat(201)).is_err());
         let key = format!("my token is ghp_{}", "a1B2".repeat(10));
         assert!(m.note("Excel", &key).is_err() && !m.recall("Excel", "").contains("ghp_"));
-        for tells in ["password: hunter", "my API key is a1b2c3", "PIN = 1234"] {
+        for tells in [
+            "password: hunter",
+            "my API key is a1b2c3",
+            "my API key is lavender",
+            "PIN = 1234",
+        ] {
             assert!(m.note("Excel", tells).is_err(), "{tells}");
         }
         assert!(!crate::risk::tells_secret("the password is asked twice; never type it"));
@@ -536,14 +533,15 @@ mod tests {
             !is_about("google", "chrome", "My bank - Google Chrome") && !is_about("x", "notepad", "Plan X - Notepad")
         );
         fs::remove_file(path).unwrap();
+        fs::remove_file(dir.join(".spacelaunch.lock")).unwrap();
         fs::remove_dir(dir).unwrap();
     }
 
     #[test]
-    fn the_lock_holds_before_there_is_a_settings_folder() {
+    fn the_lock_holds_before_there_is_a_folder() {
         let d = std::env::temp_dir().join(format!("sl-lock-{}", std::process::id()));
-        let path = d.join("skills.lock");
-        let held = lock_file(&path).unwrap();
+        let held = lock(&d).unwrap();
+        let path = d.join(".spacelaunch.lock");
         let other = fs::File::options().write(true).open(&path).unwrap();
         assert!(other.try_lock().is_err());
         drop((held, other));
@@ -564,6 +562,7 @@ mod tests {
         fs::write(&file, "# Excel\n\n- use tables\n").unwrap();
         assert!(m.note("Excel", "use tables").is_ok());
         fs::remove_file(file).unwrap();
+        fs::remove_file(d.join(".spacelaunch.lock")).unwrap();
         fs::remove_dir(d).unwrap();
     }
 
@@ -583,6 +582,7 @@ mod tests {
         let text = fs::read_to_string(d.join("excel.md")).unwrap();
         assert_eq!(text.matches("- rule ").count(), 12, "{text}");
         fs::remove_file(d.join("excel.md")).unwrap();
+        fs::remove_file(d.join(".spacelaunch.lock")).unwrap();
         fs::remove_dir(d).unwrap();
     }
 
