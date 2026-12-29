@@ -296,7 +296,7 @@ impl Session {
         if self.chosen != Some(*window) {
             return Err(NOT_OPEN.into());
         }
-        if !self.is_dry() {
+        if self.front && !self.is_dry() {
             platform::show(app);
         }
         self.hand.as_mut().ok_or_else(|| NOT_ATTACHED.into())

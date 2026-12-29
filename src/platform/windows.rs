@@ -166,9 +166,9 @@ pub fn title(app: &str) -> Option<String> {
     Some(probe::title(*h)).filter(|t| !t.trim().is_empty())
 }
 
-/// The app's windows and their titles, the topmost first. No private ones.
+/// The app's windows and their titles, the topmost first, also those set aside. No private ones.
 pub fn windows_of(app: &str) -> Vec<(isize, String)> {
-    let all = probe::windows().into_iter();
+    let all = probe::all_windows().into_iter();
     let own = all.filter(|(h, w)| {
         // SAFETY: a plain question about a window handle.
         let is_open = w.on_screen || unsafe { IsIconic(HWND(*h as *mut _)) }.as_bool();

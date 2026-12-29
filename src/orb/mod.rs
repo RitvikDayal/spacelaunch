@@ -805,7 +805,7 @@ impl Orb {
 
     /// Something runs, or will as soon as it can.
     fn has_work(&self) -> bool {
-        self.working() || !self.next.is_empty()
+        self.working() || !self.next.is_empty() || !self.due.is_empty()
     }
 
     fn hold(&mut self) {
@@ -1350,6 +1350,10 @@ impl Orb {
 
     /// Do what repeats, and never with an AI: nobody may be there.
     fn run_again(&mut self, e: &timetable::Entry, day: &str) {
+        // "Forget what repeats" came while it waited.
+        if config::load().is_ok_and(|c| !c.repeat.contains(e)) {
+            return;
+        }
         self.every = Some(e.when);
         if platform::clock().day != day {
             return self.not_repeated(&e.task, "I was not free that day");
@@ -1384,6 +1388,7 @@ impl Orb {
     fn not_repeated(&mut self, task: &str, why: &str) {
         let Some(when) = self.every.take() else { return };
         let news = format!("{when}: \u{201c}{task}\u{201d} was not done: {why}.");
+        self.dock();
         self.phone.only_began();
         self.phone.news(&news);
         self.crew_news.push_back(news);
@@ -2156,8 +2161,7 @@ impl Orb {
                 // A mouse button that is still down starts nothing any more.
                 self.press.is_used();
             }
-            let waits = !self.next.is_empty() || !self.questions.is_empty();
-            if twice && (self.working() || self.talk.on || self.talk.reading || waits) {
+            if twice && (self.has_work() || self.talk.on || self.talk.reading || !self.questions.is_empty()) {
                 self.stop();
             } else if twice && self.hands_free.is_some() {
                 self.flip_hands_free();
