@@ -690,13 +690,15 @@ fn a_second_key_in_parts_is_asked_about_too_and_a_rehearsal_shows_none() {
     assert_eq!(asked.matches("looks like a secret").count(), 2, "{asked}");
 
     let mut r = rig_mode(true, |_| (), Consent::DryRun);
-    for parts in [vec![&*key], vec![one, two]] {
+    // The first part of the last one is long enough to be a key by itself.
+    let (long, rest) = key.split_at(30);
+    for parts in [vec![&*key], vec![one, two], vec![long, rest]] {
         let lines: Vec<_> = parts.iter().map(|p| format!("type \"{p}\"")).collect();
         let mut lines: Vec<_> = lines.iter().map(String::as_str).collect();
         lines.insert(0, "click 150 110");
         let out = act(&mut r, &lines).unwrap();
         assert!(
-            out.contains("a key or password") && !out.contains(two) && !out.contains(one),
+            out.contains("a key or password") && !out.contains(rest) && !out.contains(one),
             "{out}"
         );
     }

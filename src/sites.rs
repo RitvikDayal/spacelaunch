@@ -111,6 +111,8 @@ static NEXT_STEP: LazyLock<Regex> = LazyLock::new(|| {
         r"[;\n]|\bthen\b|(?:\band|,) (?:also )?(?:play|open|click|press|select|choose|show|tell|give|read|copy|download|buy|add|send|save|sort|filter|pick|scroll|go|make|write|compare|close|quit|delete|remove|rename|print)\b",
     )
 });
+/// "How to open and close a window": both are words to look for.
+static HOW_TO: LazyLock<Regex> = LazyLock::new(|| re(r"\bhow to \w+ and (?:close|quit|delete|remove|rename|print)\b"));
 static DOT: LazyLock<Regex> = LazyLock::new(|| re(r" ?\bdot\b ?"));
 /// Common endings only: "report.pdf" is a file.
 static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
@@ -124,7 +126,7 @@ static MAIL: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
         r"^(?:please )?(?:(?:(?:write|start|draft|compose|open|create|new) )?(?:an? )?(?:new )?(?:e-?)?mail(?: draft)?(?: to)? |(?:open )?mailto:)",
         r"(?P<who>[a-z0-9_][a-z0-9._+-]*)(?:@| at )(?P<host>(?:[a-z0-9-]+(?:\.| dot ))+[a-z]{2,})",
-        r"(?:,? (?:and |with )?(?:the )?subject(?: line)?:? (?P<subject>.+?))?(?:,? (?:and )?saying:? (?P<body>.+)|[.!]?)$"
+        r"(?:,? (?:and |with )?(?:the )?subject(?: line)?:? (?P<subject>.+?))?(?:(?P<mark>,? (?:and )?saying:?) (?P<body>.+)|[.!]?)$"
     ))
 });
 /// More than words for the mail: something to do, or how to write it.
@@ -132,7 +134,7 @@ static MORE_THAN_WORDS: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
         r"^(?:please )?(?:ask|remind|mention|tell|include|attach|translate|invite|explain|thank (?:him|her|them))\b|",
         r"\bb?cc\b|(?:,|\band\b|\bwith\b) (?:also |then |the |a )*(?:attach|ask|body|text|use|include|remind|mention|tell|sign|translate|thank|keep|be|call)\b|\b(?:this|column|page|summary of)\b|",
-        r"\bin (?:an? .{2,20} (?:tone|way|style|voice)|(?-i:[A-Z])\w+|english|french|german|spanish|italian|portuguese|dutch|hindi|chinese|japanese)$"
+        r"\bin (?:an? .{2,20} (?:tone|way|style|voice)|(?-i:[A-Z])\w+|english|french|german|spanish|italian|portuguese|dutch|hindi|chinese|japanese)(?:,? (?:please|thanks|thank you))?$"
     ))
 });
 /// A mail that is being dictated is whole only at its end.
@@ -208,7 +210,7 @@ pub fn search(name: &str, words: &str) -> Option<Place> {
 
 /// "search YouTube for lo-fi", in the ways people say it.
 pub fn asked(said: &str) -> Option<Place> {
-    if NEXT_STEP.is_match(said) {
+    if NEXT_STEP.is_match(&HOW_TO.replace(said, "")) {
         return None;
     }
     if let Some(c) = GOOGLE.captures(said) {
@@ -230,6 +232,10 @@ pub fn mail(said: &str) -> Option<Place> {
         return None;
     }
     let c = MAIL.captures(said)?;
+    // "Subject things worth saying goodbye to" can be all subject.
+    if c.name("subject").is_some() && c.name("mark").is_some_and(|m| m.as_str() == " saying") {
+        return None;
+    }
     let words = [c.name("subject"), c.name("body")];
     if words
         .iter()
@@ -297,6 +303,13 @@ mod tests {
             ),
             ("email a@b.org saying hello in french.", None),
             ("email a@b.org saying hi in Swedish", None),
+            ("email a@b.org saying hello in french please", None),
+            ("email a@b.org saying hello in french, please.", None),
+            ("email a@b.org subject Things worth saying goodbye to", None),
+            (
+                "email a@b.org subject lunch and saying See you at 5",
+                Some("mailto:a@b.org?subject=lunch&body=See%20you%20at%205"),
+            ),
             ("email a@b.org saying I will be late, keep it short", None),
             ("email a@b.org subject the summary of this page", None),
             ("mailbox at example.com", None),
@@ -384,6 +397,15 @@ mod tests {
             ),
             ("google maps", None),
             ("search YouTube for lo-fi and play the first one", None),
+            (
+                "search youtube for how to open and close a window",
+                Some("https://www.youtube.com/results?search_query=how%20to%20open%20and%20close%20a%20window"),
+            ),
+            ("search youtube for cats and close Notepad", None),
+            (
+                "search youtube for how to open and close a window and close Notepad",
+                None,
+            ),
             ("search for tides", None),
             ("search my notes for tides", None),
             ("search ChatGPT for tides", None),

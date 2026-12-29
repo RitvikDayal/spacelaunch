@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use spacelaunch_client_core::privacy::is_password_manager;
 
+use crate::agent::is_unfinished;
 use crate::config::{self, Agent};
 use crate::crew::{self, Order};
 use crate::hand::{Consent, Hand, Look, MAX_LINES, ONLY_SHOWS, Shown, has_fixed_place, is_browser, stopped};
@@ -159,6 +160,8 @@ pub struct Session {
     moved: Option<String>,
     /// The apps with a window when this request first acted, and those the AI was told of since.
     around: Option<Vec<String>>,
+    /// The tool whose last use was not done, until one is.
+    undone: Option<&'static str>,
 }
 
 /// How often Esc is looked at. A quick tap lasts longer.
@@ -310,6 +313,15 @@ impl Session {
         Err(why)
     }
 
+    /// The orb does not go on with a list after a task that ends like that.
+    fn tell_undone(&mut self, name: &str, done: &Result<Vec<Value>, String>) {
+        let now = undone_after(self.undone, name, is_unfinished(done));
+        if now.is_some() || self.undone.is_some() {
+            link::undone(now.is_some());
+        }
+        self.undone = now;
+    }
+
     /// Use a tool, unless the user stops it before or meanwhile.
     fn unless_stopped(
         &mut self,
@@ -419,7 +431,22 @@ pub fn ruled_out(never: &[String], names: &[String]) -> Result<(), String> {
 }
 
 pub fn call(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<Vec<Value>, String> {
-    s.unless_stopped(|s| use_tool(s, images, name, args))
+    let done = s.unless_stopped(|s| use_tool(s, images, name, args));
+    s.tell_undone(name, &done);
+    done
+}
+
+/// Which tool's last use was not done, after `name` was used.
+fn undone_after(was: Option<&'static str>, name: &str, failed: bool) -> Option<&'static str> {
+    let Some(name) = ["act", "open", "attach"].into_iter().find(|n| *n == name) else {
+        return was;
+    };
+    match (name, failed) {
+        (_, true) => Some(name),
+        // Looking again does not do what failed.
+        ("attach", false) if was != Some("attach") => was,
+        _ => None,
+    }
 }
 
 /// Err when the user said no to this a moment ago.
@@ -799,11 +826,13 @@ pub fn act_as_written(
     app: &Value,
     lines: &mut dyn Iterator<Item = String>,
 ) -> Result<Vec<Value>, String> {
-    s.unless_stopped(|s| {
+    let done = s.unless_stopped(|s| {
         act(s, images, &json!({ "app": app }), |hand, seen| {
             hand.act_as_written(lines, seen)
         })
-    })
+    });
+    s.tell_undone("act", &done);
+    done
 }
 
 fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<Vec<Value>, String> {
@@ -1065,6 +1094,23 @@ pub fn serve(input: impl BufRead, mut output: impl Write, images: bool, mut sess
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_step_counts_until_one_is_done() {
+        let after = |steps: &[(&str, bool)]| {
+            let mut undone = None;
+            for (name, failed) in steps {
+                undone = undone_after(undone, name, *failed);
+            }
+            undone.is_some()
+        };
+        assert!(!after(&[("act", false)]));
+        assert!(after(&[("act", false), ("act", true)]));
+        assert!(after(&[("act", true), ("attach", false), ("notes", false)]));
+        assert!(!after(&[("act", true), ("act", false)]));
+        assert!(!after(&[("attach", true), ("attach", false)]));
+        assert!(!after(&[("learn", true)]));
+    }
     use crate::hand::STOPPED;
 
     #[test]

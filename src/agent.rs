@@ -410,7 +410,7 @@ fn take_no(result: &mut Result<Vec<Value>, String>) -> bool {
 }
 
 /// Whether the lines of an `act` were not all done, and not because the user said no.
-fn is_unfinished(result: &Result<Vec<Value>, String>) -> bool {
+pub(crate) fn is_unfinished(result: &Result<Vec<Value>, String>) -> bool {
     match result {
         Ok(parts) => {
             let mut lines = parts.iter().filter_map(|p| p["text"].as_str()).flat_map(str::lines);
