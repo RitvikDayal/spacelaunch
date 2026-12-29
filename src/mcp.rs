@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use spacelaunch_client_core::privacy::is_password_manager;
 
-use crate::agent::left_some_out;
+use crate::agent::is_unfinished;
 use crate::config::{self, Agent};
 use crate::crew::{self, Order};
 use crate::hand::{
@@ -317,7 +317,7 @@ impl Session {
 
     /// The orb does not go on with a list after a task that ends like that.
     fn tell_undone(&mut self, name: &str, done: &Result<Vec<Value>, String>) {
-        let now = undone_after(self.undone, name, left_some_out(done));
+        let now = undone_after(self.undone, name, is_unfinished(done));
         if now.is_some() || self.undone.is_some() {
             link::undone(now.is_some());
         }

@@ -69,6 +69,10 @@ pub fn tasks(request: &str) -> Option<Vec<String>> {
             }
             break;
         };
+        // A later number before this one: they are out of order, or belong to a text.
+        if marks[at..i].iter().any(|(_, k)| *k > n) {
+            return None;
+        }
         let mut end = marks[i].0.start();
         if is_quoted(end) {
             return None;
@@ -140,6 +144,7 @@ mod tests {
             ("1. a 2.  3. c", None),
             ("1. [x] open Notepad 2. [x] write hello 4. [ ] save it", None),
             ("1. mute 2. open it 4. close it", None),
+            ("1. [x] open Notepad 3. save it 2. [x] write hello", None),
             ("1. [x] open Notepad 2. [x] write hello 5. save it", None),
             (
                 "1. dictate Name:  Alice 2. press Enter",
