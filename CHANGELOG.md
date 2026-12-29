@@ -16,6 +16,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 - It asks before buttons like "Bestellen", "Ta bort", "Zamknij" or "Kabul et": many more words for sending, deleting, paying, closing and agreeing in German, Dutch, French, Italian, Spanish, Portuguese, the Nordic languages, Polish, Czech, Slovak, Turkish, Romanian, the Baltic languages, Hungarian, Vietnamese, Indonesian and Malay.
 - When three steps in a row change nothing on the screen, the AI is told so, and to try another way or say what stops it.
 - An AI that says "done" although its last step failed is sent back once to finish, or to say what is in the way. That goes for AIs with an API key and local models; Claude, ChatGPT and other subscriptions are told right after the failed step.
+- When a window of another app comes up while an AI works, it is told so. That includes Windows asking which app should open a file, after which it could say "done" with nothing open.
 - It asks before an AI types something that looks like a key, such as an API key or access token, and before it joins or starts a call or a recording.
 
 ## 0.14.1 (2026-12-29)

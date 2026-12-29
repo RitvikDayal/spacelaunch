@@ -157,6 +157,8 @@ pub struct Session {
     still: Option<(Look, usize)>,
     /// The app where `share` ended up in another window than before, until the AI is told.
     moved: Option<String>,
+    /// The apps with a window when this request first acted, and those the AI was told of since.
+    around: Option<Vec<String>>,
 }
 
 /// How often Esc is looked at. A quick tap lasts longer.
@@ -264,6 +266,7 @@ impl Session {
     /// The user asked for something new.
     pub fn go_on(&mut self) {
         self.still = None;
+        self.around = None;
         self.follow();
         self.escaped();
         self.drop_stopped();
@@ -687,6 +690,9 @@ fn act(
         (_, true) => Shown::Picture,
         _ => Shown::Controls,
     };
+    if s.around.is_none() {
+        s.around = platform::apps().ok();
+    }
     // The lines can open the private window, or close it.
     let before = platform::has_private(hand.app());
     let ran = run(hand, seen);
@@ -722,7 +728,34 @@ fn act(
         }
         Err(e) => out.push(text(format!("no new screenshot: {e}"))),
     }
+    out.extend(came_up(s));
     Ok(out)
+}
+
+/// What to tell of apps that came up since the last steps: the pictures show only the one in use.
+fn came_up(s: &mut Session) -> Option<Value> {
+    let known = s.around.as_mut()?;
+    let own = s.hand.as_ref().map(Hand::app).unwrap_or_default();
+    let mut new = platform::apps().ok()?;
+    new.retain(|a| !same_app(a, own) && !known.contains(a) && not_us(a).is_ok());
+    known.extend(new.iter().cloned());
+    new.retain(|a| ruled_out(&s.never, std::slice::from_ref(a)).is_ok());
+    beside(&new).map(text)
+}
+
+fn beside(new: &[String]) -> Option<String> {
+    if new.is_empty() {
+        return None;
+    }
+    let asks = match new.iter().any(|a| same_app(a, "OpenWith")) {
+        true => {
+            " OpenWith is Windows asking which app should open the file, so nothing is open yet: attach it and press \"Just once\", or ask the user which app."
+        }
+        false => "",
+    };
+    Some(format!(
+        "NOTE: a window of {new:?} came up meanwhile, outside this app.{asks} When it belongs to the request, attach it and see before you say that it is done."
+    ))
 }
 
 /// Whether this many steps in a row have changed nothing.
@@ -836,7 +869,11 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
                 now.join("\n")
             ))])
         }
-        "look" => Ok(shown(s.hand.as_mut().ok_or(NOT_ATTACHED)?.look()?, images)),
+        "look" => {
+            let mut out = shown(s.hand.as_mut().ok_or(NOT_ATTACHED)?.look()?, images);
+            out.extend(came_up(s));
+            Ok(out)
+        }
         "act" => {
             let lines: Option<Vec<String>> = args["lines"]
                 .as_array()
@@ -1001,6 +1038,14 @@ pub fn serve(input: impl BufRead, mut output: impl Write, images: bool, mut sess
 mod tests {
     use super::*;
     use crate::hand::STOPPED;
+
+    #[test]
+    fn tells_which_app_came_up_and_when_it_asks() {
+        assert_eq!(beside(&[]), None);
+        let word = beside(&["WINWORD".into()]).unwrap();
+        assert!(word.contains("WINWORD") && !word.contains("Just once"), "{word}");
+        assert!(beside(&["OpenWith".into()]).unwrap().contains("Just once"));
+    }
 
     #[test]
     fn steps_that_change_nothing_are_told_at_the_third() {
