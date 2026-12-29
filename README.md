@@ -4,10 +4,12 @@
 
 # SpaceLaunch
 
+An open source AI agent for your computer, and a free alternative to OpenAI Skydive.
+
 **Get the most out of your computer. Talk to it.**
 
 SpaceLaunch works in your apps, keeps track of your AI sessions and repeats what you teach it.<br>
-Free and open source, for Windows and Mac, with the AI you choose.
+For Windows and Mac, with the AI you choose.
 
 [**Download for Windows**](https://github.com/RitvikDayal/spacelaunch/releases/latest/download/spacelaunch-setup-x64.exe) &nbsp;·&nbsp; [**Download for Mac**](https://github.com/RitvikDayal/spacelaunch/releases/latest/download/spacelaunch-macos-arm64.zip) &nbsp;·&nbsp; [Linux](docs/install.md) &nbsp;·&nbsp; [Website](https://ritvikdayal.github.io/spacelaunch/)
 
