@@ -330,8 +330,7 @@ pub fn is_elsewhere(app: &str, chosen: isize) -> bool {
     shown.find(|(_, w)| of_app(w)).is_some_and(|(h, _)| *h != chosen)
 }
 
-/// A small video that stays on top is not what the user means.
-/// Not a dialog, and not a video that stays on top.
+/// Not a dialog, and nothing that stays on top.
 fn is_main(h: isize) -> bool {
     !floats(h) && !probe::is_owned(probe::hwnd(h))
 }
@@ -343,6 +342,7 @@ fn front() -> Option<isize> {
         .map(|(h, _)| h)
 }
 
+/// A small video that stays on top is not what the user means.
 fn floats(h: isize) -> bool {
     // SAFETY: a plain question about a window handle.
     unsafe { GetWindowLongPtrW(probe::hwnd(h), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
@@ -844,15 +844,17 @@ fn private_option(browser: &str) -> &'static str {
 pub fn visit(address: &str, app: Option<&str>, window: Option<isize>) -> Result<(), String> {
     let is_page = address.starts_with("https:");
     let is_it = |h: isize, a: &str| app_of(h).is_some_and(|o| o.eq_ignore_ascii_case(a.trim_end_matches(".exe")));
-    let from = match app {
-        _ if !is_page => None,
-        Some(a) if !is_browser(a) => None,
-        Some(a) => window
+    // A private window the user is in comes first: the one in use can be left from an earlier request.
+    let is_mine = |h: &isize| app_of(*h).is_some_and(|a| is_browser(&a)) && is_private(*h, &probe::title(*h));
+    let own = |a: &str| {
+        let all: Vec<_> = all_windows_of(a).into_iter().map(|(h, _)| h).collect();
+        window
             .filter(|h| is_it(*h, a))
-            .or_else(|| all_windows_of(a).into_iter().map(|(h, _)| h).find(|h| is_main(*h))),
-        // Nothing is in use yet: only a private window the user is in counts.
-        None => front().filter(|h| app_of(*h).is_some_and(|a| is_browser(&a)) && is_private(*h, &probe::title(*h))),
+            .or_else(|| all.iter().copied().find(|h| is_main(*h)))
+            .or(all.first().copied())
     };
+    let browser = app.filter(|a| is_page && is_browser(a));
+    let from = front().filter(|h| is_page && is_mine(h)).or_else(|| own(browser?));
     let private = from.is_some_and(|h| is_private(h, &probe::title(h)));
     let path = from.and_then(|h| probe::image_path(probe::pid_of(probe::hwnd(h))));
     if path.is_some() && from.is_some_and(|h| probe::title(h).ends_with(TOR)) {
