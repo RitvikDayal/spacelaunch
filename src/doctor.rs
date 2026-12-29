@@ -1,0 +1,163 @@
+//! `spacelaunch doctor`: what is missing, and how to fix it. Sends no screen,
+//! no request and nothing a service charges for.
+
+use crate::config::{self, Agent, Config, NO_AI};
+use crate::orb::voice;
+use crate::{agent, link, platform};
+
+/// What was looked at, and what to do when it is not right.
+type Finding = (String, Option<String>);
+
+fn fine(what: impl Into<String>) -> Finding {
+    (what.into(), None)
+}
+
+fn wrong(what: impl Into<String>, fix: impl Into<String>) -> Finding {
+    (what.into(), Some(fix.into()))
+}
+
+/// The findings as lines, and whether all is fine.
+fn report(all: &[Finding]) -> (String, bool) {
+    let line = |(what, fix): &Finding| match fix {
+        None => format!("ok       {what}\n"),
+        Some(fix) => format!("MISSING  {what}\n         {fix}\n"),
+    };
+    let missing = all.iter().filter(|(_, fix)| fix.is_some()).count();
+    let end = match missing {
+        0 => "All fine.".into(),
+        1 => "1 thing to fix.".into(),
+        n => format!("{n} things to fix."),
+    };
+    (all.iter().map(line).collect::<String>() + &end, missing == 0)
+}
+
+fn ai(settings: &Config, name: &str) -> Finding {
+    let agent = match settings.agent(name) {
+        Ok((_, a)) => a,
+        Err(e) => return wrong(format!("AI {name}"), e),
+    };
+    match agent {
+        Agent::App { run, .. } => {
+            let program = run.first().map_or("", String::as_str);
+            match config::find_program(program) {
+                Some(_) => fine(format!("AI {name}: the program {program} is installed")),
+                None => wrong(
+                    format!("AI {name}: the program {program} was not found"),
+                    "Install it, or open a new terminal if you just did. Or choose another AI in the settings.",
+                ),
+            }
+        }
+        Agent::Model { model, .. } => {
+            let what = format!("AI {name}: {} at {}", model.name, model.url);
+            match agent::models(&model.url, model.key.as_deref()) {
+                Ok(all) if all.is_empty() || all.contains(&model.name) => fine(what + " answers"),
+                // Some lists leave out models that work, or name them with a tag.
+                Ok(_) => fine(what + " answers, but does not list that model"),
+                Err(e) => wrong(what, e),
+            }
+        }
+    }
+}
+
+fn hearing(settings: &Config) -> Vec<Finding> {
+    let all = voice::microphones();
+    let mic = match &settings.mic {
+        _ if all.is_empty() => wrong(
+            "Microphone",
+            "Connect one, and allow apps to use it in the system's privacy settings.",
+        ),
+        Some(m) if !all.iter().any(|n| n.to_lowercase().contains(&m.to_lowercase())) => wrong(
+            format!("Microphone {m:?} is not connected"),
+            format!("Connect it, or choose another in the settings: {}.", all.join(", ")),
+        ),
+        Some(m) => fine(format!("Microphone {m:?}")),
+        None => fine("Microphone: the system's default"),
+    };
+    let local = settings.local_speech;
+    let speech = match voice::have_model(local) {
+        _ if settings.speech.is_some() => fine("Speech: the service in the settings"),
+        Ok(true) => fine("Speech model on this computer"),
+        Ok(false) => wrong(
+            "Speech model",
+            format!(
+                "Open the orb once with internet: it downloads {} MB.",
+                local.megabytes()
+            ),
+        ),
+        Err(e) => wrong("Speech model", e),
+    };
+    vec![mic, speech]
+}
+
+#[cfg(target_os = "macos")]
+fn rights() -> Vec<Finding> {
+    let look = |r: platform::access::Right| match r.is_on() {
+        true => fine(format!("macOS allows {}", r.name())),
+        false => wrong(
+            format!("macOS does not allow {}", r.name()),
+            "Turn SpaceLaunch on there: System Settings, Privacy & Security. In a terminal this is about the terminal, not the app.",
+        ),
+    };
+    platform::access::ALL.map(look).into()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn rights() -> Vec<Finding> {
+    vec![match platform::apps() {
+        Ok(_) => fine("It can see which apps are open"),
+        Err(e) => wrong("It cannot see which apps are open", e),
+    }]
+}
+
+pub fn run() -> (String, bool) {
+    let mut all = vec![fine(format!("SpaceLaunch {}", env!("CARGO_PKG_VERSION")))];
+    let settings = match config::load() {
+        Ok(s) => s,
+        Err(e) => {
+            all.push(wrong("Settings", format!("{e}. Open them with: spacelaunch settings")));
+            return report(&all);
+        }
+    };
+    all.push(fine("Settings"));
+    let used = settings.used();
+    if used.is_empty() {
+        all.push(fine(format!(
+            "No AI (\"default\" is {NO_AI:?}): only what needs none works"
+        )));
+    }
+    all.extend(used.iter().map(|name| ai(&settings, name)));
+    all.extend(hearing(&settings));
+    all.extend(rights());
+    for dir in settings.projects.iter().filter(|d| !d.is_dir()) {
+        all.push(wrong(
+            format!("Project folder {}", dir.display()),
+            "It is gone. Change it in the settings, on the page Sessions.",
+        ));
+    }
+    all.push(fine(match link::is_open() {
+        true => "The orb is open",
+        false => "The orb is closed. Open it with: spacelaunch orb",
+    }));
+    report(&all)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn says_what_is_missing_and_how_to_fix_it() {
+        let (text, ok) = report(&[fine("Settings"), wrong("Microphone", "Connect one.")]);
+        assert!(!ok && text.ends_with("1 thing to fix."), "{text}");
+        assert!(text.contains("ok       Settings\nMISSING  Microphone\n         Connect one.\n"));
+        assert!(report(&[fine("Settings")]).1);
+    }
+
+    #[test]
+    fn a_program_that_is_not_there_is_named() {
+        let settings = config::parse(r#"{"default":"x","agents":{"x":{"run":["no-such-program-1"]}}}"#).unwrap();
+        assert_eq!(settings.used(), ["x"]);
+        let (what, fix) = ai(&settings, "x");
+        assert!(what.contains("no-such-program-1") && fix.is_some());
+    }
+}

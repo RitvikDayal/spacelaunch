@@ -5,13 +5,14 @@ use spacelaunch::agent::{self, Model};
 use spacelaunch::config::{self, Agent};
 use spacelaunch::hand::Consent;
 use spacelaunch::mcp::Session;
-use spacelaunch::{acp, crew, instant, mcp, orb, platform, risk, settings as window};
+use spacelaunch::{acp, crew, doctor, instant, mcp, orb, platform, risk, settings as window};
 
 const USAGE: &str = "usage:
   spacelaunch \"use gemini to prepare notes on X\"        start the AI you name with your request
   spacelaunch orb                                        the orb: hold it and say what you want
   spacelaunch sessions [ORDER]                           AI sessions on this computer; an order is
                                                          such as \"start claude in web to fix the tests\"
+  spacelaunch doctor                                     what is missing, and how to fix it
   spacelaunch settings                                   AIs and their keys, voice, permissions
   spacelaunch [--text]                                   tools for an AI app (MCP over stdio);
                                                          in a terminal or by double click: the orb
@@ -61,6 +62,12 @@ fn main() {
     #[cfg(windows)]
     if std::env::args_os().nth(1).is_some_and(|a| a == "in-window") {
         return or_fail(config::in_window(std::env::args_os().skip(2)));
+    }
+    if std::env::args().skip(1).eq(["doctor"]) {
+        or_fail(platform::init());
+        let (report, fine) = doctor::run();
+        println!("{report}");
+        exit(if fine { 0 } else { 1 });
     }
     // SpaceLaunch.app was opened: macOS itself starts it, and an AI app never does that.
     let is_app = cfg!(target_os = "macos") && std::env::args().len() == 1 && parent() == Some(1);

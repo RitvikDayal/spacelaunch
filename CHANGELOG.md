@@ -6,6 +6,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 **New**
 - "Email bob@example.com, subject lunch, saying see you at noon" opens a draft in your mail app at once, without an AI. It is never sent.
+- `spacelaunch doctor` in a terminal says what is missing and how to fix it: the AI and its key, the microphone, the speech model and the permissions. It sends no picture of your screen and asks no AI anything.
 
 **Better**
 - It asks before an AI types something that looks like a key, such as an API key or access token, and before it joins or starts a call or a recording.
