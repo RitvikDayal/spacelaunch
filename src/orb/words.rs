@@ -10,20 +10,16 @@ pub const MOST: usize = 50;
 
 /// Where a word begins, in the model's list of pieces.
 const START: char = '\u{2581}';
-/// Words that orders need and the model gets wrong without help: from a computer
-/// voice it wrote "every week they add nine" in 3 of 5 repeats.
-const OURS: [&str; 1] = ["weekday"];
 
-/// The words as the model writes them, for one recording, ours included. Without
-/// those that it has no letters for.
+/// The words as the model writes them, for one recording. Without those that it
+/// has no letters for.
 pub fn hints(words: &[String], tokens: &str) -> String {
     let ids: HashMap<&str, u32> = tokens
         .lines()
         .filter_map(|l| l.rsplit_once(' '))
         .filter_map(|(piece, id)| Some((piece, id.parse().ok()?)))
         .collect();
-    let words = words.iter().map(String::as_str).chain(OURS);
-    let all: Vec<_> = words.filter_map(|w| pieces(w, &ids)).collect();
+    let all: Vec<_> = words.iter().filter_map(|w| pieces(w, &ids)).collect();
     all.join("/")
 }
 
@@ -66,8 +62,5 @@ mod tests {
             hints(&["Het".into(), "Hä".into(), "Het: z".into(), "ter".into()], TOKENS),
             "\u{2581}Het/\u{2581}t er"
         );
-        let letters = "\u{2581} 1\nw 2\ne 3\nk 4\nd 5\na 6\ny 7\nH 8\n";
-        assert_eq!(hints(&[], letters), "\u{2581} w e e k d a y", "ours without the user's");
-        assert_eq!(hints(&["He".into()], letters), "\u{2581} H e/\u{2581} w e e k d a y");
     }
 }
