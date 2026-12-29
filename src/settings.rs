@@ -1327,6 +1327,8 @@ impl Window {
             soft(ui, say);
         }
         if let Some(did) = did {
+            // A test still under way was for the address before.
+            self.sends = None;
             self.phone = (phone::address().is_some(), false);
             self.own_phone.clear();
             self.note = match did {

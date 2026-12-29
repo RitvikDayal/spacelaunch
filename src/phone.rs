@@ -73,7 +73,7 @@ pub fn remove() -> Result<(), String> {
 
 pub fn send(text: &str) -> Result<(), String> {
     let to = address().ok_or("There is no address for your phone yet.")?;
-    let is_local = check_url(&to)?;
+    let is_local = check_url(&to).map_err(|_| "The address for your phone is not valid.")?;
     let mut config = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(20)))
         .max_redirects(0)
