@@ -543,8 +543,12 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
         0 => String::new(),
         n => format!("\nIt also gets the titles of {n} other windows of that app."),
     };
+    let (use_it, may) = match s.consent {
+        Consent::Guide | Consent::DryRun => ("see", "but presses and types nothing"),
+        _ => ("see and use", "and can click and type in it"),
+    };
     let question = format!(
-        "Let the AI see and use {app:?}{also}?{shows}{more}\n\nThe AI gets screenshots of its windows, and can click and type in it. If your AI runs online, they leave this computer.\n{}",
+        "Let the AI {use_it} {app:?}{also}?{shows}{more}\n\nThe AI gets screenshots of its windows, {may}. If your AI runs online, they leave this computer.\n{}",
         platform::STOP_HINT
     );
     if s.asks() {
