@@ -237,6 +237,11 @@ impl Session {
         }
     }
 
+    /// Whether the user said no to something since this was last asked.
+    pub fn take_no(&mut self) -> bool {
+        self.hand.as_mut().is_some_and(|h| std::mem::take(&mut h.said_no))
+    }
+
     pub fn only_shows(&self) -> bool {
         self.consent == Consent::Guide
     }

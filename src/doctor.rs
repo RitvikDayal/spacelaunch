@@ -95,7 +95,7 @@ fn rights() -> Vec<Finding> {
         true => fine(format!("macOS allows {}", r.name())),
         false => wrong(
             format!("macOS does not allow {}", r.name()),
-            "Turn SpaceLaunch on there: System Settings, Privacy & Security. In a terminal this is about the terminal, not the app. If it is not listed, use the orb once, so that macOS asks.",
+            "Turn SpaceLaunch on there: System Settings, Privacy & Security. In a terminal this is about the terminal, not the app. If it is not listed, hold the orb and speak once, so that macOS asks.",
         ),
     };
     platform::access::ALL.map(look).into()

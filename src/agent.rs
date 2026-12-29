@@ -301,10 +301,16 @@ pub enum Use<'a> {
 }
 
 fn use_it(session: &mut Session, images: bool, what: Use) -> Result<Vec<Value>, String> {
-    match what {
+    let mut done = match what {
         Use::Tool(name, args) => call(session, images, name, args),
         Use::Lines(app, lines) => act_as_written(session, images, app, lines),
+    };
+    if session.take_no()
+        && let Ok(parts) = &mut done
+    {
+        parts.push(json!({ "type": NO }));
     }
+    done
 }
 
 /// Let the model work until it answers without using a tool.
@@ -380,16 +386,19 @@ fn failure(result: &Result<Vec<Value>, String>) -> Option<String> {
 /// In the user's place, so without the reason: that can hold words from the app.
 const SENT_BACK: &str = "Your last step failed; see its result above. Look at the app and finish what I asked for, unless it is done after all or cannot be done. I have not seen your answer, so give me all of it again.";
 
+/// Goes with a result when the user said no to a part of it, and never to the model.
+const NO: &str = "no";
+
 /// Whether the user did not allow it.
-fn says_no(result: &Result<Vec<Value>, String>) -> bool {
+fn take_no(result: &mut Result<Vec<Value>, String>) -> bool {
     match result {
-        // Elsewhere the words can be the app's own.
-        Ok(parts) => parts
-            .iter()
-            .filter_map(|p| p["text"].as_str())
-            .flat_map(str::lines)
-            .any(|l| l.starts_with("FAILED: ") && l.contains(&format!(": {SAID_NO}. Do not"))),
-        Err(e) => e.contains(SAID_NO),
+        Ok(parts) => {
+            let all = parts.len();
+            parts.retain(|p| p["type"] != NO);
+            parts.len() < all
+        }
+        // An error with an app's own words begins with ours.
+        Err(e) => e.starts_with(SAID_NO),
     }
 }
 
@@ -468,6 +477,7 @@ fn work(
                 Ok(Written::Whole(args)) => tool(Use::Tool(&name, &args)),
                 Err(e) => Err(e),
             });
+            let refused = results.last_mut().is_some_and(take_no);
             if let Some(result) = results.last() {
                 // Neither the calls after it nor another turn.
                 if let Err(e) = result
@@ -476,7 +486,7 @@ fn work(
                     return Err(STOPPED.into());
                 }
                 acted |= name == "act" && result.is_ok();
-                if says_no(result) {
+                if refused {
                     unfinished = false;
                 } else if name == "act" {
                     unfinished = is_unfinished(result);
@@ -1216,7 +1226,14 @@ mod tests {
             },
             {
                 let mut results = ["ok: a", result].into_iter();
-                move |_| Ok(vec![json!({ "type": "text", "text": results.next().unwrap() })])
+                move |_| {
+                    let text = results.next().unwrap();
+                    let mut parts = vec![json!({ "type": "text", "text": text })];
+                    if text.ends_with("ask them what they want") {
+                        parts.push(json!({ "type": NO }));
+                    }
+                    Ok(parts)
+                }
             },
         );
         assert_eq!(requests(&messages).len(), 1, "being sent back is no request");
@@ -1239,9 +1256,13 @@ mod tests {
             assert_eq!(after("FAILED: b: gone", &[honest]), (honest.into(), 1));
         }
         // The user's no is final, and what cannot be confirmed may well be done.
-        for fine in ["FAILED: b: the user said no. Do not retry it", "UNCONFIRMED: b: sent"] {
+        let no = "FAILED: b: the user said no. Do not retry it another way; ask them what they want";
+        for fine in [no, "UNCONFIRMED: b: sent"] {
             assert_eq!(after(fine, &["It stays a draft."]), ("It stays a draft.".into(), 1));
         }
+        // A button can be called like that.
+        let button = "FAILED: b: no Alert: the user said no. Do not proceed";
+        assert_eq!(after(button, &["Done.", "It is done."]), ("It is done.".into(), 2));
     }
 
     #[test]

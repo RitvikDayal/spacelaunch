@@ -648,7 +648,10 @@ fn a_second_key_in_parts_is_asked_about_too_and_a_rehearsal_shows_none() {
         let mut lines: Vec<_> = lines.iter().map(String::as_str).collect();
         lines.insert(0, "click 150 110");
         let out = act(&mut r, &lines).unwrap();
-        assert!(out.contains("a key or password") && !out.contains(two), "{out}");
+        assert!(
+            out.contains("a key or password") && !out.contains(two) && !out.contains(one),
+            "{out}"
+        );
     }
     assert!(r.fake.posted.borrow().is_empty());
 }

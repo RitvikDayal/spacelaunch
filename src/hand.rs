@@ -801,6 +801,9 @@ pub struct Hand {
     menu: bool,
     /// Every line that worked since this was last taken, by name where there is one.
     pub did: Vec<String>,
+    /// The user said no to something since this was last taken. The text of an
+    /// answer cannot tell: an app can have a button with these words.
+    pub said_no: bool,
     /// A private window was open around some of its lines, so none are saved for later.
     pub private: bool,
 }
@@ -851,6 +854,7 @@ impl Hand {
             worked: VecDeque::new(),
             menu: false,
             did: vec![],
+            said_no: false,
             private: false,
         })
     }
@@ -1460,6 +1464,8 @@ impl Hand {
     /// screen as it is now.
     fn rehearse(&mut self, steps: impl Iterator<Item = Result<(String, Step), String>>) -> String {
         let mut out = String::from("DRY RUN: nothing was sent to the app.\n");
+        // Typed so far, and can be the start of a key.
+        let mut parts: Vec<String> = Vec::new();
         for next in steps {
             let (raw, step) = match next {
                 Ok(s) => s,
@@ -1487,6 +1493,14 @@ impl Hand {
                 out += &format!("would look for it first: {raw}\n");
                 continue;
             };
+            if self.is_secret(&line, &cmd) {
+                for part in parts.drain(..) {
+                    out = out.replace(&format!(": {part}\n"), &format!(": {HIDDEN}\n"));
+                    out = out.replace(&format!(": {part}: "), &format!(": {HIDDEN}: "));
+                }
+            } else if matches!(line, Line::Type { .. } | Line::TypeElement { .. } | Line::Press { .. }) {
+                parts.extend([shorten(&describe(&line)), raw.clone()]);
+            }
             match self.needs_yes(&line, &cmd) {
                 Ok(None) => out += &format!("would run: {raw}\n"),
                 Ok(Some((what, why))) => out += &format!("would ask first: {}: {why}\n", shorten(&what)),
@@ -1537,6 +1551,7 @@ impl Hand {
                 self.app
             );
             if !(self.ask)(&question) {
+                self.said_no = true;
                 return Err(format!(
                     "{SAID_NO}. Do not retry it another way; ask them what they want"
                 ));
@@ -1715,6 +1730,7 @@ impl Hand {
                 self.app
             );
             if !(self.ask)(&question) {
+                self.said_no = true;
                 return Err(format!(
                     "{SAID_NO}. Do not retry it another way; ask them what they want"
                 ));
