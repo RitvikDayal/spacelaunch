@@ -12,4 +12,4 @@ These count as security problems:
 - an API key or a screenshot going anywhere except the AI you chose
 - Esc twice not stopping it
 
-Known limits are in the README: the risk check goes by names and is not a guarantee. Only the newest release gets fixes.
+Known limits are in [Safety and limits](docs/safety.md): the risk check goes by names and is not a guarantee. Only the newest release gets fixes.
