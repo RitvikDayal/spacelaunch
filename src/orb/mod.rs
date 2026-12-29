@@ -2164,7 +2164,9 @@ impl Orb {
             State::Stopped | State::Done | State::Idle
                 if (self.state != State::Idle || !self.text.is_empty()) && quiet > reading_time(&self.text) =>
             {
-                self.show(State::Idle, "");
+                // What it said can be about something else than what it still does.
+                let is_on = self.state != State::Idle && self.working();
+                self.show(if is_on { State::Thinking } else { State::Idle }, "");
             }
             _ => {}
         }

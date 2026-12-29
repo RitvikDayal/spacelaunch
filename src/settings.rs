@@ -1404,20 +1404,29 @@ impl Window {
         if self.diary.0.all.is_empty() {
             return soft(ui, "Nothing yet.");
         }
-        for (minute, what) in self.diary.0.all.iter().rev() {
-            let at = format!("{}:{:02}", minute / 60, minute % 60);
-            line(ui, 64.0, &at, |ui| match what {
-                What::Asked(said) => {
-                    ui.add(egui::Label::new(RichText::new(said).strong()).truncate());
-                }
-                What::Did(app, steps, by_ai) => {
-                    let by = if *by_ai { "" } else { ", without an AI" };
-                    let all = steps.join("\n");
-                    let text = format!("{app}{by}: {}", steps.join(", "));
-                    ui.add(egui::Label::new(RichText::new(text).color(SOFT)).truncate())
-                        .on_hover_text(all);
-                }
-            });
+        // The newest first, and what was done under what was asked for it.
+        let all = &self.diary.0.all;
+        let is_start = |i: &usize| *i == 0 || matches!(all[*i].1, What::Asked(_));
+        let starts: Vec<usize> = (0..all.len()).filter(is_start).collect();
+        for (n, &from) in starts.iter().enumerate().rev() {
+            let to = starts.get(n + 1).copied().unwrap_or(all.len());
+            for (i, (minute, what)) in all[from..to].iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let at = format!("{}:{:02}", minute / 60, minute % 60);
+                    let at = RichText::new(if i == 0 { at } else { String::new() }).color(SOFT);
+                    ui.add_sized([56.0, 20.0], egui::Label::new(at).halign(egui::Align::LEFT));
+                    match what {
+                        What::Asked(said) => ui.add(egui::Label::new(said).truncate()),
+                        What::Did(app, steps, by_ai) => {
+                            let by = if *by_ai { "" } else { ", without an AI" };
+                            let text = format!("{app}{by}: {}", steps.join(", "));
+                            ui.add(egui::Label::new(RichText::new(text).color(SOFT)).truncate())
+                                .on_hover_text(steps.join("\n"))
+                        }
+                    };
+                });
+            }
+            ui.add_space(10.0);
         }
     }
 

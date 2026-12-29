@@ -82,7 +82,8 @@ impl Diary {
     }
 }
 
-/// The step without what was typed: that can be a letter, or a password in a plain field.
+/// The step for the user to read, without what was typed: that can be a letter, or a
+/// password in a plain field.
 fn hidden(step: &str) -> String {
     let (verb, rest) = step.split_once(' ').unwrap_or((step, ""));
     let mut values = serde_json::Deserializer::from_str(rest).into_iter::<String>();
@@ -93,6 +94,8 @@ fn hidden(step: &str) -> String {
         ("type", Some(text), None) => format!("type {}", letters(&text)),
         ("type" | "fill", Some(name), Some(text)) => format!("{verb} {name:?} with {}", letters(&text)),
         ("type" | "fill" | "paste", ..) => verb.into(),
+        // Only a place in the window.
+        ("click" | "double" | "scroll" | "move" | "drag" | "draw", None, _) => verb.into(),
         _ => step.into(),
     }
 }
@@ -127,6 +130,7 @@ mod tests {
         d.add(542, did("chrome", r#"type "Search" "my \"own\" words""#));
         d.add(542, did("chrome", r#"press "Sign in""#));
         d.add(543, did("notepad", r#"type "broken"#));
+        d.add(543, did("notepad", "scroll 10 20 0 605"));
         let steps = |i: usize| match &d.all[i].1 {
             What::Did(_, steps, _) => steps.clone(),
             other => panic!("{other:?}"),
@@ -138,7 +142,7 @@ mod tests {
             r#"press "Sign in""#,
         ];
         assert_eq!(steps(1), want);
-        assert_eq!(steps(2), ["type"], "not understood, so not shown");
+        assert_eq!(steps(2), ["type", "scroll"], "not understood, so not shown");
         assert_eq!((d.all.len(), d.all[1].0), (3, 541));
         assert_eq!(d.clone().of("2026-12-29".into()), d);
         assert!(d.of("2026-12-30".into()).all.is_empty());
