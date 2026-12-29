@@ -15,9 +15,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GA_ROOT, GUITHREADINFO, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW,
-    GetGUIThreadInfo, GetWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
-    WS_EX_TRANSPARENT, WindowFromPoint,
+    GetForegroundWindow, GetGUIThreadInfo, GetWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WindowFromPoint,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -110,6 +110,13 @@ pub fn raw_windows() -> Vec<RawWindow> {
     // SAFETY: the callback only pushes into `hwnds`, which outlives the call.
     if unsafe { EnumWindows(Some(collect), LPARAM(&mut hwnds as *mut Vec<HWND> as isize)) }.is_err() {
         return Vec::new();
+    }
+    // Windows leaves some of its own out of that list, such as the question which app
+    // should open a file.
+    // SAFETY: a plain question; none is a null handle.
+    let front = unsafe { GetForegroundWindow() };
+    if !front.is_invalid() && !hwnds.contains(&front) {
+        hwnds.insert(0, front);
     }
     hwnds.into_iter().map(raw_window).collect()
 }
