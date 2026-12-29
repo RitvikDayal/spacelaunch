@@ -14,12 +14,12 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GA_ROOT, GUITHREADINFO, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW,
-    GetGUIThreadInfo, GetWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
-    WS_EX_TRANSPARENT, WindowFromPoint,
+    EnumChildWindows, EnumWindows, FindWindowExW, GA_ROOT, GUITHREADINFO, GW_OWNER, GWL_EXSTYLE, GetAncestor,
+    GetClassNameW, GetGUIThreadInfo, GetWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WindowFromPoint,
 };
-use windows::core::{BOOL, PWSTR};
+use windows::core::{BOOL, PCWSTR, PWSTR, w};
 
 use crate::winlist::{self, RawWindow};
 
@@ -104,6 +104,15 @@ unsafe extern "system" fn collect(h: HWND, lparam: LPARAM) -> BOOL {
     BOOL(1)
 }
 
+/// Windows' question which app should open a file.
+const OPEN_WITH: PCWSTR = w!("Open With");
+
+/// Such a question has no title, as other windows have that a user can see.
+pub fn is_open_with(h: HWND) -> bool {
+    // SAFETY: a constant of ours that ends in 0.
+    class_name(h) == unsafe { OPEN_WITH.to_string() }.unwrap_or_default()
+}
+
 /// Every top-level window, topmost first.
 pub fn raw_windows() -> Vec<RawWindow> {
     let mut hwnds: Vec<HWND> = Vec::new();
@@ -111,6 +120,16 @@ pub fn raw_windows() -> Vec<RawWindow> {
     if unsafe { EnumWindows(Some(collect), LPARAM(&mut hwnds as *mut Vec<HWND> as isize)) }.is_err() {
         return Vec::new();
     }
+    // Windows leaves this one out of that list. It is always on top.
+    let mut questions: Vec<HWND> = Vec::new();
+    // SAFETY: a plain question; the end is an error.
+    while let Ok(h) = unsafe { FindWindowExW(None, questions.last().copied(), OPEN_WITH, None) } {
+        if hwnds.contains(&h) || questions.contains(&h) {
+            break;
+        }
+        questions.push(h);
+    }
+    hwnds.splice(0..0, questions);
     hwnds.into_iter().map(raw_window).collect()
 }
 
@@ -136,13 +155,18 @@ fn hosted(h: HWND, class: &str) -> Vec<(String, u32, isize)> {
     if class != winlist::FRAME_HOST_CLASS {
         return Vec::new();
     }
-    let mut children: Vec<HWND> = Vec::new();
-    // SAFETY: the callback only pushes into `children`, which outlives the call.
-    let _ = unsafe { EnumChildWindows(Some(h), Some(collect), LPARAM(&mut children as *mut Vec<HWND> as isize)) };
-    children
+    children(h)
         .into_iter()
         .map(|c| (class_name(c), pid_of(c), c.0 as isize))
         .collect()
+}
+
+/// All windows inside this one.
+pub fn children(h: HWND) -> Vec<HWND> {
+    let mut all: Vec<HWND> = Vec::new();
+    // SAFETY: the callback only pushes into `all`, which outlives the call.
+    let _ = unsafe { EnumChildWindows(Some(h), Some(collect), LPARAM(&mut all as *mut Vec<HWND> as isize)) };
+    all
 }
 
 /// The app process a top-level window belongs to, and the window UI

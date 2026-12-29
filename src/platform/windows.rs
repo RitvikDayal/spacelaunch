@@ -354,7 +354,7 @@ pub fn apps() -> Result<Vec<String>, String> {
     let mut out: Vec<String> = Vec::new();
     for (_, w) in probe::all_windows()
         .iter()
-        .filter(|(h, w)| w.on_screen && has_title(*h))
+        .filter(|(h, w)| w.on_screen && (has_title(*h) || probe::is_open_with(HWND(*h as *mut _))))
     {
         let Some(path) = probe::image_path(w.owner.pid) else {
             continue;

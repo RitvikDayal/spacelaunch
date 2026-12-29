@@ -22,7 +22,7 @@ use spacelaunch_client_core::backend::{Accessibility, AxAction};
 use spacelaunch_client_core::plan::PlannedEvent;
 use spacelaunch_client_core::privacy::{AxNode, TargetBinding};
 use spacelaunch_client_core::protocol::AxElement;
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
@@ -40,7 +40,8 @@ use windows::Win32::UI::Accessibility::{
     UIA_TogglePatternId, UIA_ValuePatternId, UIA_WindowIsModalPropertyId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETTEXTLENGTH,
+    GWL_STYLE, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsWindowVisible, SMTO_ABORTIFHUNG,
+    SendMessageTimeoutW, WM_GETTEXTLENGTH,
 };
 use windows::core::{BSTR, Interface};
 
@@ -124,6 +125,61 @@ fn click_forms_button(live: &IUIAutomationElement) -> Option<Result<(), String>>
             }
         }
         Some(Ok(()))
+    }
+}
+
+/// Press a button in one of Office's old dialogs, such as Find and Replace, with a posted
+/// click. `Invoke` there returns only once the message that it opens is closed, and until
+/// then Office answers no other question, so nobody could close that. None: not such a button.
+fn click_office_dialog(live: &IUIAutomationElement, target: TargetBinding) -> Option<Result<(), String>> {
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP};
+    // The window that the button is in, whatever lies over it on the screen.
+    let hwnd = office_dialog(live, target)?;
+    // SAFETY: property reads on a live element, and messages without pointers to a window
+    // of the target.
+    unsafe {
+        // `Invoke` would wait for the message that is open.
+        if !IsWindowEnabled(hwnd).as_bool() || !live.CurrentIsEnabled().is_ok_and(|b| b.as_bool()) {
+            return Some(Err("element_disabled: close the message in front of it first".into()));
+        }
+        let r = live.CurrentBoundingRectangle().ok()?;
+        let mut at = POINT {
+            x: (r.left + r.right) / 2,
+            y: (r.top + r.bottom) / 2,
+        };
+        if !ScreenToClient(hwnd, &mut at).as_bool() {
+            return None;
+        }
+        let place = LPARAM(((at.y << 16) | (at.x & 0xffff)) as isize);
+        let sent = [(WM_LBUTTONDOWN, 1), (WM_LBUTTONUP, 0)]
+            .into_iter()
+            .try_for_each(|(m, held)| PostMessageW(Some(hwnd), m, WPARAM(held), place));
+        Some(sent.map_err(err("act")))
+    }
+}
+
+/// The old Office dialog that this control is in.
+fn office_dialog(e: &IUIAutomationElement, target: TargetBinding) -> Option<HWND> {
+    let is_one = |class: &str, pid: u32| class.starts_with("bosa_sdm") && pid == target.pid;
+    // Going up from a control asks the app at each step, and hardly any app has such a window.
+    let any = probe::raw_windows()
+        .iter()
+        .any(|w| w.visible && is_one(&w.class, w.pid));
+    let h = any.then(|| window_around(e)).flatten()?;
+    (is_one(&probe::class_name(h), probe::pid_of(h)) && !probe::is_aside(h)).then_some(h)
+}
+
+/// The nearest window that this control is in.
+fn window_around(e: &IUIAutomationElement) -> Option<HWND> {
+    // SAFETY: plain calls on COM objects made here and live elements.
+    unsafe {
+        let client: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
+        let walker = client.ControlViewWalker().ok()?;
+        std::iter::successors(Some(e.clone()), |e| walker.GetParentElement(e).ok())
+            .take(32)
+            .find_map(|e| e.CurrentNativeWindowHandle().ok().filter(|h| !h.is_invalid()))
     }
 }
 
@@ -316,6 +372,36 @@ fn edit_window(e: &IUIAutomationElement, target: TargetBinding) -> Option<HWND> 
     (!h.0.is_null() && probe::pid_of(h) == target.pid && uia::types_by_message(&probe::class_name(h))).then_some(h)
 }
 
+/// The edit control of a field in one of Office's old dialogs. The field has no window of its
+/// own, takes a text without an error, and does nothing with it; the control lies in it.
+fn inner_edit(e: &IUIAutomationElement, dialog: HWND) -> Option<HWND> {
+    // SAFETY: a property read on a live element.
+    let field = unsafe { e.CurrentBoundingRectangle() }.ok()?;
+    probe::children(dialog).into_iter().find(|h| {
+        let mut r = RECT::default();
+        // SAFETY: plain questions, one with a valid out pointer.
+        let is_shown = unsafe { IsWindowVisible(*h).as_bool() && GetWindowRect(*h, &mut r).is_ok() };
+        is_shown && lies_in(r, field) && uia::types_by_message(&probe::class_name(*h))
+    })
+}
+
+/// Edges can differ by a pixel or two where the screen is scaled.
+fn lies_in(r: RECT, field: RECT) -> bool {
+    const OFF: i32 = 3;
+    r.left >= field.left - OFF
+        && r.top >= field.top - OFF
+        && r.right <= field.right + OFF
+        && r.bottom <= field.bottom + OFF
+}
+
+/// Whether a text may go into this edit control: no password, not read-only, not disabled.
+fn takes_text(style: u32) -> bool {
+    const ES_PASSWORD: u32 = 0x20;
+    const ES_READONLY: u32 = 0x800;
+    const WS_DISABLED: u32 = 0x0800_0000;
+    style & (ES_PASSWORD | ES_READONLY | WS_DISABLED) == 0
+}
+
 /// One message, sent and waited for (so the text is in before the next
 /// command runs), with a bound in case the app hangs.
 fn send(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<usize, String> {
@@ -489,22 +575,42 @@ impl Accessibility for WinAx {
         // Background: text for a classic edit control goes to the control's
         // own window as messages, which leave the foreground alone; SetValue
         // would bring the app to the front (#747).
+        let mut dialog = None;
         if self.background
             && let (UiaAct::SetValue(_), AxAction::Insert(text) | AxAction::Replace(text)) = (&act, action)
-            && let Some(h) = edit_window(&live, target)
         {
-            type_into(h, text, matches!(action, AxAction::Replace(_)))?;
-            take_keyboard(&live, target);
-            return Ok("ax-insert");
+            let mut edit = edit_window(&live, target);
+            if edit.is_none() {
+                dialog = office_dialog(&live, target);
+                edit = dialog.and_then(|d| inner_edit(&live, d));
+                // SAFETY: a plain question about a window handle.
+                if edit.is_some_and(|h| !takes_text(unsafe { GetWindowLongPtrW(h, GWL_STYLE) } as u32)) {
+                    return Err("bad_command: that field takes no text from here".into());
+                }
+            }
+            if let Some(h) = edit {
+                type_into(h, text, matches!(action, AxAction::Replace(_)))?;
+                take_keyboard(&live, target);
+                return Ok("ax-insert");
+            }
         }
         if matches!(act, UiaAct::Invoke | UiaAct::DefaultAction)
-            && let Some(clicked) = click_forms_button(&live)
+            && let Some(clicked) = click_forms_button(&live).or_else(|| click_office_dialog(&live, target))
         {
             return clicked.map(|()| act.via());
         }
         // SAFETY: a live element of the bound target.
         unsafe { perform(&live, &act) }.map_err(err("act"))?;
-        if matches!(act, UiaAct::SetValue(_)) {
+        if let UiaAct::SetValue(wanted) = &act {
+            // Such a field can take a text without an error and stay as it is.
+            // SAFETY: ValuePattern on a live element of the target.
+            let now = unsafe {
+                live.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .and_then(|p| p.CurrentValue())
+            };
+            if dialog.is_some() && now.is_ok_and(|v| v != wanted.as_str()) {
+                return Err("the field did not take the text; press it and type instead".into());
+            }
             take_keyboard(&live, target);
         }
         Ok(act.via())
@@ -843,6 +949,30 @@ impl AtPoint {
             Err(surface::refused(
                 "it did not scroll; something open in the app may hold it",
             ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_goes_only_into_the_open_box_that_lies_in_its_field() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        // Word's "Find what" and "Replace with".
+        let field = rect(774, 479, 1224, 499);
+        assert!(lies_in(rect(776, 482, 1206, 496), field));
+        assert!(lies_in(rect(773, 478, 1225, 500), field), "a pixel over");
+        assert!(!lies_in(rect(776, 542, 1206, 556), field), "the next field");
+        assert!(takes_text(0x5000_0004));
+        for no in [0x20, 0x800, 0x0800_0000] {
+            assert!(!takes_text(0x5000_0004 | no), "{no:x}");
         }
     }
 }

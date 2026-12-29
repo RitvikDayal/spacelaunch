@@ -160,6 +160,8 @@ pub struct Session {
     still: Option<(Look, usize)>,
     /// The app where `share` ended up in another window than before, until the AI is told.
     moved: Option<String>,
+    /// The apps with a window when this request first acted, and those the AI was told of since.
+    around: Option<Vec<String>>,
     /// The tool whose last use was not done, until one is.
     undone: Option<&'static str>,
 }
@@ -282,6 +284,7 @@ impl Session {
     /// The user asked for something new.
     pub fn go_on(&mut self) {
         self.still = None;
+        self.around = None;
         self.follow();
         self.escaped();
         self.drop_stopped();
@@ -742,6 +745,9 @@ fn act(
         (_, true) => Shown::Picture,
         _ => Shown::Controls,
     };
+    if s.around.is_none() {
+        s.around = platform::apps().ok();
+    }
     // The lines can open the private window, or close it.
     let before = platform::has_private(hand.app());
     let ran = run(hand, seen);
@@ -779,7 +785,45 @@ fn act(
         }
         Err(e) => out.push(text(format!("no new screenshot: {e}"))),
     }
+    out.extend(came_up(s));
     Ok(out)
+}
+
+/// What to tell of apps that came up since the last steps: the pictures show only the one in use.
+fn came_up(s: &mut Session) -> Option<Value> {
+    let known = s.around.as_mut()?;
+    let own = s.hand.as_ref().map(Hand::app).unwrap_or_default();
+    let mut new = new_apps(known, platform::apps().ok()?, own);
+    new.retain(|a| not_us(a).is_ok() && ruled_out(&s.never, std::slice::from_ref(a)).is_ok());
+    beside(&new).map(text)
+}
+
+/// Those of `now` that are not known yet; they are from here on, and so is the one in use.
+fn new_apps(known: &mut Vec<String>, now: Vec<String>, own: &str) -> Vec<String> {
+    // One that was closed is news again, above all the question about the next file.
+    known.retain(|a| now.contains(a));
+    let (mut new, mine): (Vec<_>, Vec<_>) = now.into_iter().partition(|a| !same_app(a, own));
+    new.retain(|a| !known.contains(a));
+    known.extend(mine.into_iter().chain(new.iter().cloned()));
+    new
+}
+
+/// The program that asks which app should open a file.
+const OPEN_WITH: &str = "OpenWith";
+
+fn beside(new: &[String]) -> Option<String> {
+    if new.is_empty() {
+        return None;
+    }
+    let asks = match new.iter().any(|a| same_app(a, OPEN_WITH)) {
+        true => {
+            " OpenWith is Windows asking which app should open the file, so nothing is open yet: attach it and press \"Just once\", or ask the user which app."
+        }
+        false => "",
+    };
+    Some(format!(
+        "NOTE: {new:?} came up meanwhile, outside this app.{asks} When it belongs to the request, attach it and see before you say that it is done."
+    ))
 }
 
 /// Whether this many steps in a row have changed nothing.
@@ -862,10 +906,11 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
                         }
                         (s.chosen, s.window) = (one.window, None);
                     }
-                    done += &format!(
-                        " It is in the browser. Open apps now:\n{}",
-                        platform::apps()?.join("\n")
-                    );
+                    let now = platform::apps()?;
+                    done += &format!(" It is in the browser. Open apps now:\n{}", now.join("\n"));
+                    if let Some(known) = &mut s.around {
+                        known.extend(now);
+                    }
                 }
                 return Ok(vec![text(done)]);
             }
@@ -885,6 +930,10 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
             // Its window is there, but still empty.
             std::thread::sleep(Duration::from_millis(500));
             let now = platform::apps()?;
+            // This answer tells of them.
+            if let Some(known) = &mut s.around {
+                known.extend(now.iter().cloned());
+            }
             let new = if now == before {
                 " No new app has shown up: it was open already, maybe under another name, or is still starting."
             } else {
@@ -895,7 +944,11 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
                 now.join("\n")
             ))])
         }
-        "look" => Ok(shown(s.hand.as_mut().ok_or(NOT_ATTACHED)?.look()?, images)),
+        "look" => {
+            let mut out = shown(s.hand.as_mut().ok_or(NOT_ATTACHED)?.look()?, images);
+            out.extend(came_up(s));
+            Ok(out)
+        }
         "act" => {
             let lines: Option<Vec<String>> = args["lines"]
                 .as_array()
@@ -1078,6 +1131,29 @@ mod tests {
         assert!(!after(&[("act", true), ("act", false)]));
         assert!(!after(&[("attach", true), ("attach", false)]));
         assert!(!after(&[("learn", true)]));
+    }
+
+    #[test]
+    fn an_app_is_new_once_and_a_question_each_time() {
+        let all = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let mut known = all(&["explorer"]);
+        assert!(new_apps(&mut known, all(&["explorer", "WINWORD"]), "winword.exe").is_empty());
+        // The AI is in Explorer again; it was the one that used Word.
+        assert!(new_apps(&mut known, all(&["explorer", "WINWORD"]), "explorer").is_empty());
+        let asks = all(&["OpenWith", "explorer"]);
+        assert_eq!(new_apps(&mut known, asks.clone(), "explorer"), ["OpenWith"]);
+        assert!(new_apps(&mut known, asks.clone(), "explorer").is_empty());
+        // Closed, and one for the next file.
+        assert!(new_apps(&mut known, all(&["explorer"]), "explorer").is_empty());
+        assert_eq!(new_apps(&mut known, asks, "explorer"), ["OpenWith"]);
+    }
+
+    #[test]
+    fn tells_which_app_came_up_and_when_it_asks() {
+        assert_eq!(beside(&[]), None);
+        let word = beside(&["WINWORD".into()]).unwrap();
+        assert!(word.contains("WINWORD") && !word.contains("Just once"), "{word}");
+        assert!(beside(&["OpenWith".into()]).unwrap().contains("Just once"));
     }
 
     #[test]
