@@ -30,6 +30,9 @@ Hold the orb or **Ctrl+Space**, speak, and let go. Or click the orb and type.
 | "Who needs me?" | It names the AI sessions that wait for you |
 | "Every weekday at 9, start claude in web to run the tests" | A new session starts on time |
 | "... and remember how to do this" | It saves the steps and repeats them without an AI |
+| "Every weekday at 9, refresh my report" | A task it has learned repeats by itself, without an AI (Windows) |
+| "What did you do today?" | A page with what you asked and what it did, deleted the next day |
+| "How much quota is left?" | What is left of your Claude and Codex plans |
 
 ## Simple things need no AI
 
@@ -47,7 +50,7 @@ Use the plan you already pay for, your own key, or [a local AI model](https://ri
 
 <picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/media/ask-still.webp"><img src="docs/media/ask.webp" width="100%" alt="The request stops at a gate until Allow is pressed: first to use the app, then before Place order"></picture>
 
-You allow each app before your AI sees it. It asks again before a button that may send, pay or delete, and Esc twice stops everything.
+You allow each app before your AI sees it. It asks again before a button that may send, pay or delete, and Esc twice stops everything. When you are away, it can send a message to your phone that a question waits, through ntfy or your own server (Windows, off until you set it up).
 
 ## Teach it once
 
