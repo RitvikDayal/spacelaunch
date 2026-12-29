@@ -358,7 +358,7 @@ fn now(messages: &[Value], acted: bool) -> String {
                 .first()
                 .and_then(|m| m["content"].as_str())
                 .is_some_and(|s| s.contains(ONLY_SHOWS)) =>
-                "Show the next step with `point`, or answer when nothing is left to show.",
+                "If you have pointed at the next step, answer now with what to do there. If not, show it with `point`.",
             true =>
                 "If it is not done yet, send the next lines with `act`, other ones if the last failed. If it is done, say so.",
             false => "Nothing has been done yet, only looked at. If it needs doing, send the lines with `act`.",
@@ -380,14 +380,24 @@ fn failure(result: &Result<Vec<Value>, String>) -> Option<String> {
 /// In the user's place, so without the reason: that can hold words from the app.
 const SENT_BACK: &str = "Your last step failed; see its result above. Look at the app and finish what I asked for, unless it is done after all or cannot be done. I have not seen your answer, so give me all of it again.";
 
+/// Whether the user did not allow it.
+fn says_no(result: &Result<Vec<Value>, String>) -> bool {
+    match result {
+        Ok(parts) => parts
+            .iter()
+            .any(|p| p["text"].as_str().is_some_and(|t| t.contains(SAID_NO))),
+        Err(e) => e.contains(SAID_NO),
+    }
+}
+
 /// Whether the lines of an `act` were not all done, and not because the user said no.
 fn is_unfinished(result: &Result<Vec<Value>, String>) -> bool {
     match result {
         Ok(parts) => {
-            let texts = || parts.iter().filter_map(|p| p["text"].as_str());
-            texts().flat_map(str::lines).any(|l| l.starts_with("FAILED: ")) && !texts().any(|t| t.contains(SAID_NO))
+            let mut lines = parts.iter().filter_map(|p| p["text"].as_str()).flat_map(str::lines);
+            lines.any(|l| l.starts_with("FAILED: "))
         }
-        Err(e) => !e.contains(SAID_NO) && !e.contains(ONLY_SHOWS),
+        Err(e) => !e.contains(ONLY_SHOWS),
     }
 }
 
@@ -395,10 +405,15 @@ fn is_unfinished(result: &Result<Vec<Value>, String>) -> bool {
 /// shortcut: in English only; in other languages it costs one more turn.
 fn admits(said: &str) -> bool {
     static NO: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)[?\u{ff1f}]|n['\u{2019}]t\b|\b(no|not|cannot|unable|failed|need|missing|cancell?ed|stopped)\b")
+        Regex::new(r"(?i)[?\u{ff1f}]|n['\u{2019}]t\b|\b(no|not|cannot|unable|failed|missing|cancell?ed|stopped)\b")
             .expect("a pattern of ours")
     });
-    NO.is_match(said)
+    // How answers end that claim success.
+    static POLITE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)((is there|do you need|can i (do|help with)) )?\banything else\b[^.!?]*[.!?]?|\blet me know\b[^.!?]*[.!?]?|\bno (problem|worries)\b")
+            .expect("a pattern of ours")
+    });
+    NO.is_match(&POLITE.replace_all(said, ""))
 }
 
 fn work(
@@ -458,7 +473,9 @@ fn work(
                     return Err(STOPPED.into());
                 }
                 acted |= name == "act" && result.is_ok();
-                if name == "act" {
+                if says_no(result) {
+                    unfinished = false;
+                } else if name == "act" {
                     unfinished = is_unfinished(result);
                 } else if name == "open" && result.is_ok() {
                     unfinished = false;
@@ -700,6 +717,25 @@ mod tests {
 
     fn says(message: Value) -> Result<Reply, String> {
         Ok(Reply::whole(message, &Value::Null))
+    }
+
+    #[test]
+    fn a_polite_ending_admits_nothing() {
+        for said in [
+            "Done! Let me know if you need anything else.",
+            "Done. Anything else?",
+            "Done, no problem.",
+            "It is saved. Do you need anything else?",
+        ] {
+            assert!(!admits(said), "{said}");
+        }
+        for said in [
+            "I could not save it. Let me know how to go on.",
+            "Which file?",
+            "It didn't work. Anything else?",
+        ] {
+            assert!(admits(said), "{said}");
+        }
     }
 
     #[test]

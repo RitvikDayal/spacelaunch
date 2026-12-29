@@ -315,7 +315,8 @@ fn runs_alone(r: &Request) -> bool {
 
 /// From the other AI sessions on this computer. The number says which stop it came after.
 enum Crew {
-    Answer(u64, Result<String, String>),
+    /// True for a task of a list.
+    Answer(u64, Result<String, String>, bool),
     /// It was about something else. True when its turn had come, so nothing goes before it.
     Not(u64, Next, bool),
     News(String),
@@ -425,8 +426,8 @@ struct Orb {
     /// What was last said about them, until the AI answers. Not `answer` itself:
     /// a question mark there has the next request taken for a reply.
     crew_said: String,
-    /// The order that is a task of a list.
-    task: Option<u64>,
+    /// The user said no to something in this task of a list.
+    refused: bool,
     keys: Receiver<GlobalHotKeyEvent>,
     /// Dropping it would give the shortcut back.
     _manager: Option<GlobalHotKeyManager>,
@@ -657,7 +658,7 @@ impl Orb {
             crew_news: VecDeque::new(),
             phone: phone::Watch::default(),
             crew_said: String::new(),
-            task: None,
+            refused: false,
             keys,
             _manager: manager,
             press: Press::default(),
@@ -1119,6 +1120,12 @@ impl Orb {
     fn work_through(&mut self, tasks: Vec<String>, overheard: bool) -> bool {
         let all = tasks.len();
         let refused = match all {
+            _ if config::load().is_ok_and(|c| c.mode == Consent::Guide) => {
+                "While I only show you, give me one task at a time.".into()
+            }
+            _ if cfg!(windows) && tasks.iter().any(|t| until::heard_then(t).is_some()) => {
+                "A list cannot wait for something. Say that task on its own.".into()
+            }
             0 => "Everything on that list is ticked.".into(),
             _ if all + self.next.len() > list::LONGEST => {
                 format!("That is too much at once. Give me up to {} tasks.", list::LONGEST)
@@ -1126,7 +1133,7 @@ impl Orb {
             _ => String::new(),
         };
         if !refused.is_empty() {
-            self.show(State::Thinking, refused);
+            self.show(State::Stopped, refused);
             return false;
         }
         let waits = self.must_wait(&tasks[0]);
@@ -1154,6 +1161,7 @@ impl Orb {
     /// Start what waited, or the first of a list.
     fn begin(&mut self, n: Next) -> bool {
         let before = std::mem::replace(&mut self.front, n.front);
+        self.refused = false;
         let mut ok = true;
         if n.order
             .is_some_and(|o| self.about_me(&n.said, o).is_some() || self.lined_up(&n.said, o, Some(&n)))
@@ -1282,7 +1290,8 @@ impl Orb {
         self.show(State::Thinking, request);
         let (to, ctx) = (self.crew.0.clone(), self.ctx.clone());
         let (begun, stops, front) = (self.orders.begin(), self.orders.stops.clone(), self.front);
-        let (next, its_turn) = self.if_not(request, begun, turn);
+        let (next, its_turn) = self.if_not(request, turn);
+        let listed = next.of.is_some();
         let shown = self.shown.clone();
         std::thread::spawn(move || {
             let (later, wake) = (to.clone(), ctx.clone());
@@ -1319,8 +1328,9 @@ impl Orb {
                         Some(then) => format!("{said} Then I do this: \u{201c}{then}\u{201d}."),
                         None => said,
                     }),
+                    listed,
                 ),
-                Err(e) => Crew::Answer(begun, Err(e)),
+                Err(e) => Crew::Answer(begun, Err(e), listed),
             });
             ctx.request_repaint();
         });
@@ -1332,8 +1342,8 @@ impl Orb {
         if !self.must_wait(request) {
             return self.run(request);
         }
-        if self.next.len() >= MOST_WAITING {
-            self.show(State::Thinking, "Five requests are waiting already.");
+        if self.next.iter().filter(|n| n.of.is_none()).count() >= MOST_WAITING {
+            self.show(State::Stopped, "Five requests are waiting already.");
             return false;
         }
         self.next.push_back(Next {
@@ -1348,11 +1358,8 @@ impl Orb {
         true
     }
 
-    /// What to go on with when the order `begun` turns out to be none.
-    fn if_not(&mut self, request: &str, begun: u64, turn: Option<&Next>) -> (Next, bool) {
-        if turn.is_some_and(|t| t.of.is_some()) {
-            self.task = Some(begun);
-        }
+    /// What to go on with when an order turns out to be none.
+    fn if_not(&self, request: &str, turn: Option<&Next>) -> (Next, bool) {
         let next = match turn {
             Some(t) => Next {
                 order: None,
@@ -1374,7 +1381,8 @@ impl Orb {
         self.show(State::Thinking, request);
         let (to, ctx) = (self.crew.0.clone(), self.ctx.clone());
         let (begun, stops) = (self.orders.begin(), self.orders.stops.clone());
-        let (next, its_turn) = self.if_not(request, begun, turn);
+        let (next, its_turn) = self.if_not(request, turn);
+        let listed = next.of.is_some();
         std::thread::spawn(move || {
             platform::let_others_show();
             let found = crew::look_up(&order, &settings, false);
@@ -1386,9 +1394,9 @@ impl Orb {
             let refused = "Click me and type that, or turn hands-free off and say it again.";
             let _ = to.send(match found {
                 Ok(None) => Crew::Not(begun, next, its_turn),
-                Ok(Some(d)) if overheard && d.question().is_some() => Crew::Answer(begun, Err(refused.into())),
-                Ok(Some(d)) => Crew::Answer(begun, d.act(&settings, settings.mode, &wanted)),
-                Err(e) => Crew::Answer(begun, Err(e)),
+                Ok(Some(d)) if overheard && d.question().is_some() => Crew::Answer(begun, Err(refused.into()), listed),
+                Ok(Some(d)) => Crew::Answer(begun, d.act(&settings, settings.mode, &wanted), listed),
+                Err(e) => Crew::Answer(begun, Err(e), listed),
             });
             ctx.request_repaint();
         });
@@ -1403,15 +1411,15 @@ impl Orb {
                 self.phone.only_began();
             }
             // The tasks after it can build on it.
-            if let Crew::Answer(begun, Err(why)) = &mut c
-                && self.task == Some(*begun)
+            if let Crew::Answer(begun, Err(why), true) = &mut c
+                && self.orders.counts(*begun)
                 && !self.next.is_empty()
             {
                 self.next.clear();
                 *why += " What you asked after it was not started.";
             }
             // The user counts on it, and it will not happen.
-            if matches!(&c, Crew::Answer(begun, Err(_)) if self.orders.counts(*begun)) {
+            if matches!(&c, Crew::Answer(begun, Err(_), _) if self.orders.counts(*begun)) {
                 self.phone.news("");
             }
             match c {
@@ -1425,9 +1433,9 @@ impl Orb {
                     self.crew_news.push_back(n);
                     self.next.push_back(next);
                 }
-                Crew::Not(begun, ..) | Crew::Answer(begun, _) if !self.orders.end(begun) => {
+                Crew::Not(begun, ..) | Crew::Answer(begun, ..) if !self.orders.end(begun) => {
                     // It was done before the stop, so the user has to know.
-                    if let Crew::Answer(_, Ok(a)) = c {
+                    if let Crew::Answer(_, Ok(a), _) = c {
                         self.crew_news.push_back(a);
                     }
                 }
@@ -1452,7 +1460,7 @@ impl Orb {
                     self.submit_here(&said);
                     self.front = now;
                 }
-                Crew::Answer(_, a)
+                Crew::Answer(_, a, _)
                     if self.working()
                         || self.talk.on
                         || self.talk.reading
@@ -1461,8 +1469,8 @@ impl Orb {
                 {
                     self.crew_news.push_back(a.unwrap_or_else(|e| e));
                 }
-                Crew::Answer(_, Ok(a)) => self.say(&a),
-                Crew::Answer(_, Err(e)) => {
+                Crew::Answer(_, Ok(a), _) => self.say(&a),
+                Crew::Answer(_, Err(e), _) => {
                     self.show(State::Stopped, shorten(&e));
                     self.crew_said = e;
                 }
@@ -1978,6 +1986,7 @@ impl Orb {
         if let Some(q) = self.questions.pop_front() {
             let _ = q.reply.send(yes);
         }
+        self.refused |= !yes;
         if let Some(next) = self.questions.front_mut() {
             next.since = Instant::now();
         }
@@ -2108,6 +2117,10 @@ impl Orb {
                         if let Some(next) = self.practice.done(&memory, doing) {
                             self.show(State::Done, format!("{}\n{next}", shorten(&a)));
                         }
+                    }
+                    // The tasks after it can build on what was not done.
+                    if self.refused && self.list_goes_on() {
+                        self.fail(&a);
                     }
                     (self.answer, self.crew_said) = (a, String::new());
                 }
@@ -2559,7 +2572,8 @@ impl Orb {
         let cue = self.guide.as_ref().filter(|_| free).and_then(Guide::cue);
         let typing = self.typing.is_some() && question.is_none();
         let title = match self.mood_state() {
-            _ if typing => "",
+            // Why the request that is still there was not taken.
+            _ if typing && self.state != State::Stopped => "",
             _ if cue.is_some() => cue.as_ref().map_or("", |c| c.0.as_str()),
             State::Idle | State::Done => "",
             State::Listening if self.state == State::Idle => "",
@@ -2573,7 +2587,7 @@ impl Orb {
         let body = question.as_ref().map_or(self.text.as_str(), |q| q.0.as_str());
         let body = match &cue {
             Some(c) => c.1,
-            None if typing => "",
+            None if typing && self.state != State::Stopped => "",
             None => body,
         };
         let answers = question.is_some() || typing || cue.is_some();

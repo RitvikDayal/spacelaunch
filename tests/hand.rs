@@ -630,6 +630,20 @@ fn a_key_is_typed_only_after_a_yes_that_does_not_show_it() {
 }
 
 #[test]
+fn a_second_key_in_parts_is_asked_about_too_and_a_rehearsal_shows_none() {
+    let key = format!("ghp_{}", "a1B2".repeat(10));
+    let (one, two) = key.split_at(12);
+    let mut r = rig(true);
+    r.fake.tree.borrow_mut()[0].children[0].focused = true;
+    act(&mut r, &["click 150 110"]).unwrap();
+    for part in [&key, " ", one, two] {
+        act(&mut r, &[&format!("type \"{part}\"")]).unwrap();
+    }
+    let asked = r.asked.borrow().join("\n");
+    assert_eq!(asked.matches("looks like a secret").count(), 2, "{asked}");
+}
+
+#[test]
 fn return_runs_a_search_without_a_question() {
     let mut r = rig(false);
     r.fake.tree.borrow_mut()[0].children[0].focused = true;

@@ -130,8 +130,8 @@ static MAIL: LazyLock<Regex> = LazyLock::new(|| {
 /// More than words for the mail: something to do, or how to write it.
 static MORE_THAN_WORDS: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
-        r"\bb?cc\b|(?:,|\band\b|\bwith\b) (?:also |then |the |a )*(?:attach|ask|body|text|use|include|remind|mention|tell|sign|translate|thank)|",
-        r"\bin (?:an? .{2,20} (?:tone|way|style|voice)|english|french|german|spanish|italian|portuguese|dutch|hindi|chinese|japanese)$"
+        r"\bb?cc\b|(?:,|\band\b|\bwith\b) (?:also |then |the |a )*(?:attach|ask|body|text|use|include|remind|mention|tell|sign|translate|thank|keep|be|call)\b|\b(?:this|column|page|summary of)\b|",
+        r"\bin (?:an? .{2,20} (?:tone|way|style|voice)|(?-i:[A-Z])\w+|english|french|german|spanish|italian|portuguese|dutch|hindi|chinese|japanese)$"
     ))
 });
 /// A mail that is being dictated is whole only at its end.
@@ -283,6 +283,9 @@ mod tests {
             ("email a@b.org subject lunch with body see you", None),
             ("email a@b.org saying hi, cc c@d.org", None),
             ("email a@b.org saying hello in french", None),
+            ("email a@b.org saying hi in Swedish", None),
+            ("email a@b.org saying I will be late, keep it short", None),
+            ("email a@b.org subject the summary of this page", None),
             ("mailbox at example.com", None),
             ("emails@example.com", None),
             ("mailto:a@b.org", Some("mailto:a@b.org")),

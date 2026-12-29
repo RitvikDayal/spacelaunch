@@ -131,7 +131,7 @@ static APP_NOTE: LazyLock<Regex> = LazyLock::new(|| {
 /// Something to do now, or no rule at all.
 static NO_NOTE: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"^never ?mind\b|[.!?;] |(?:,|\band\b|\bthen\b) (?:now |then |also )*(?:make|do|create|write|open|sort|find|show|tell|give|send|add|change|start|go|delete|copy)\b",
+        r"^never ?mind\b|[.!?;] |\bthis one\b|\bnow$|(?:,|\band\b|\bthen\b) (?:now |then |also )*(?:make|do|create|write|open|sort|find|show|tell|give|send|add|change|start|go|delete|copy|reply|put|email|scroll)\b",
     )
 });
 static NOTE_BEGINS: LazyLock<Regex> =
@@ -647,6 +647,7 @@ mod tests {
             ("in this app find the total", None),
             ("in this app never mind", None),
             ("in this app, always use tables, and make one from this", None),
+            ("in this app, always reply in German and reply to this one", None),
             ("note for this page: call mom at 5", None),
             ("always use tables", None),
         ] {

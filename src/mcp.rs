@@ -229,7 +229,11 @@ impl Session {
             own.unwrap_or(settings.mode)
         };
         if new != self.consent {
-            (self.consent, self.hand) = (new, None);
+            self.consent = new;
+            // Another window can be in front by now, so the next steps have to look first.
+            if let Some(hand) = self.hand.take() {
+                self.moved = Some(hand.app().into());
+            }
         }
     }
 
@@ -651,7 +655,8 @@ fn act(
     if new && moved {
         s.moved = None;
         // The lines were meant for the one before.
-        let told = "Nothing was done: the window you were in is closed or minimized.";
+        let told =
+            "Nothing was done: the window you were in is closed or minimized, or the user changed what you may do.";
         let mut out = vec![text(told.to_string() + &std::mem::take(&mut s.others))];
         out.extend(shown(hand.look()?, images));
         return Ok(out);

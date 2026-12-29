@@ -15,7 +15,7 @@ static BOX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|\s)[-*] \[([ xX
 
 /// The tasks in their order, without the ticked ones; None when it is no list.
 pub fn tasks(request: &str) -> Option<Vec<String>> {
-    let said = &request[INTRO.find(request).map_or(0, |m| m.end())..];
+    let said = &request[INTRO.find(request).map_or(0, |m| m.end())..].trim_start();
     let clean = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
     let boxes: Vec<_> = BOX.captures_iter(said).collect();
     if let Some(first) = boxes.first()
@@ -54,6 +54,15 @@ pub fn tasks(request: &str) -> Option<Vec<String>> {
         }
         all.push(clean(&rest[..to]));
         rest = &rest[from..];
+        // "Go to page 2. Copy it 2. paste it": which one begins the task is a guess.
+        let after = [format!(" {}. ", n + 1), format!(" {}) ", n + 1)];
+        let end = after.iter().filter_map(|m| rest.find(m.as_str())).min();
+        if next
+            .iter()
+            .any(|m| rest[..end.unwrap_or(rest.len())].contains(m.as_str()))
+        {
+            return None;
+        }
     }
     all.push(clean(rest));
     if all.len() < 2 || all.iter().any(String::is_empty) {
@@ -98,6 +107,8 @@ mod tests {
                 "Please do the following: 1. mute 2. scroll",
                 Some(vec!["mute", "scroll"]),
             ),
+            ("Do these:  1. mute 2. scroll", Some(vec!["mute", "scroll"])),
+            ("1. go to page 2. Copy the table 2. paste it into Excel", None),
             ("1. only one", None),
             ("make a list in Word: 1. milk 2. eggs", None),
             ("open version 1. 2. of the file", None),

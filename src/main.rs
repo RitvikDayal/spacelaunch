@@ -87,6 +87,8 @@ fn main() {
     let (no_ask, dry_run) = (flag("--no-ask"), flag("--dry-run"));
     let consent = match (no_ask, dry_run) {
         (true, true) => usage(),
+        // Whoever chose that wants no exception.
+        _ if settings.mode == Consent::Guide => Consent::Guide,
         (true, false) => Consent::NoAsk,
         (false, true) => Consent::DryRun,
         (false, false) => settings.mode,
@@ -187,6 +189,10 @@ fn main() {
             match chosen {
                 Agent::App { .. } if no_ask || dry_run => {
                     eprintln!("spacelaunch: {name} starts SpaceLaunch itself, so set \"mode\" in the settings instead");
+                    exit(2)
+                }
+                Agent::App { .. } if consent == Consent::Guide => {
+                    eprintln!("spacelaunch: {name} can do more than show, and the settings say \"mode\": \"guide\". Change that first");
                     exit(2)
                 }
                 Agent::App { run, .. } => exit(or_fail(config::open(&run, request)).code().unwrap_or(1)),

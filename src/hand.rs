@@ -784,6 +784,8 @@ pub struct Hand {
     typed: String,
     /// A key or password is part of that.
     typed_secret: bool,
+    /// What was typed after the last one, which can be the start of another.
+    after_secret: String,
     /// Nothing but waiting came after the last typing.
     just_typed: bool,
     /// That was put in a field directly, which does not need the keyboard.
@@ -840,6 +842,7 @@ impl Hand {
             in_text: false,
             typed: String::new(),
             typed_secret: false,
+            after_secret: String::new(),
             just_typed: false,
             just_filled: false,
             looked: None,
@@ -1465,6 +1468,7 @@ impl Hand {
                     break;
                 }
             };
+            let raw = if risk::is_secret(&raw) { HIDDEN.into() } else { raw };
             if let Step::Draw(strokes) = &step {
                 match self.may_draw(strokes) {
                     Ok(_) => out += &format!("would draw {} strokes\n", strokes.len()),
@@ -1610,25 +1614,35 @@ impl Hand {
 
     /// Keep what was typed since the last Return, for the shell-text rule.
     fn note_typed(&mut self, line: &Line, cmd: &Command) {
-        self.typed_secret |= self.is_secret(line, cmd);
-        match line {
+        let secret = self.is_secret(line, cmd);
+        self.typed_secret |= secret;
+        let text = match line {
             Line::TypeElement {
                 text, replace: true, ..
             } => {
-                self.typed.clone_from(text);
-                self.typed_secret = risk::is_secret(text);
+                self.typed.clear();
+                self.after_secret.clear();
+                self.typed_secret = secret;
+                text
             }
-            Line::Type { text } | Line::TypeElement { text, .. } => self.typed.push_str(text),
+            Line::Type { text } | Line::TypeElement { text, .. } => text,
             Line::Press { .. } => match cmd.keys.as_deref() {
                 Some([k]) if k == "return" => {
                     self.typed.clear();
+                    self.after_secret.clear();
                     self.typed_secret = false;
+                    return;
                 }
-                Some([k]) if k == "space" => self.typed.push(' '),
-                Some([k]) if k.chars().count() == 1 => self.typed.push_str(k),
-                _ => {}
+                Some([k]) if k == "space" => " ",
+                Some([k]) if k.chars().count() == 1 => k,
+                _ => return,
             },
-            _ => {}
+            _ => return,
+        };
+        self.typed.push_str(text);
+        match secret {
+            true => self.after_secret.clear(),
+            false => self.after_secret.push_str(text),
         }
     }
 
@@ -1636,11 +1650,17 @@ impl Hand {
     /// The rest of one that was allowed is none, but another one is.
     fn is_secret(&self, line: &Line, cmd: &Command) -> bool {
         let text = match (line, cmd.keys.as_deref()) {
+            (
+                Line::TypeElement {
+                    text, replace: true, ..
+                },
+                _,
+            ) => return risk::is_secret(text),
             (Line::Type { text } | Line::TypeElement { text, .. }, _) => text,
             (_, Some([k])) if k.chars().count() == 1 => k,
             _ => return false,
         };
-        risk::is_secret(text) || !self.typed_secret && risk::is_secret(&format!("{}{text}", self.typed))
+        risk::is_secret(text) || risk::is_secret(&format!("{}{text}", self.after_secret))
     }
 
     /// What the app's fields hold, before or after a line types; None when it

@@ -13,8 +13,8 @@ static RISKY: LazyLock<Regex> = LazyLock::new(|| {
         r"place (an? |the |your )?order|order now|transfer|subscribe|unsubscribe|cancel (my |the |your )?(subscription|membership|plan|account|order)|",
         r"passwords?|passcodes?|passphrases?|credentials?|(api|secret|private|ssh|access|encryption) keys?|(access|auth|bearer) tokens?|expir(y|ation) date|sign[ -]?(in|up|out)|log[ -]?(in|out)|",
         r"card number|cvv|cvc|security code|verification code|one.time code|otp|iban|",
-        r"(audio|video|voice|phone) call|meet now|start (an? |the )?((new|instant|audio|video|voice) )*(call|meeting|recording|webinar|video)|",
-        r"(call|dial|answer|record) now|^call$|^record$|",
+        r"(audio|video|voice|phone) call|meet now|start (an? |the )?((new|instant|audio|video|voice|screen) )*(call|meeting|recording|webinar|video|huddle)|new meeting|",
+        r"(call|dial|answer|record) now|^(call|dial|answer|record)( \S+)?$|",
         r"accept|agree|allow|authori[sz]e|approve|grant|confirm|close|quit|exit|shut ?down|restart|reboot|empty|clear all|run|",
         r"pin|account number|routing number|(recovery|seed) phrase|private key|social security|ssn|",
         r"terminate|revoke|(de|in)activate|disable|turn off|switch off|force stop|end (task|process|session)|",
@@ -44,7 +44,7 @@ static RISKY: LazyLock<Regex> = LazyLock::new(|| {
 /// Keys as the services write them.
 static SECRET: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"\bsk-[\w-]{16}|\b[srp]k_(live|test)_\w{10}|\bgh[pousr]_\w{20}|\bgithub_pat_\w{20}|\bglpat-[\w-]{16}|",
+        r"\b(sk|xai)-[\w-]{16}|\b[srp]k_(live|test)_\w{10}|\bgh[pousr]_\w{20}|\bgithub_pat_\w{20}|\bglpat-[\w-]{16}|",
         r"\b(AKIA|ASIA)[0-9A-Z]{16}|\b(npm|hf|gsk)_[A-Za-z0-9]{20}|\bxox[abeoprs]-[\w-]{10}|\bAIza[\w-]{30}|\beyJ[\w-]{10,}\.[\w-]{10,}\.|PRIVATE KEY-----"
     ))
     .unwrap()
@@ -227,6 +227,11 @@ mod tests {
             "Start an audio call",
             "Start a new meeting",
             "Record",
+            "New meeting",
+            "Call Bob",
+            "Answer",
+            "Record screen",
+            "Start huddle",
             "Start recording",
             "PIN",
             "Account number",
