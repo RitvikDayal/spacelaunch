@@ -38,9 +38,19 @@ pub struct Model {
     pub thousandths: bool,
 }
 
+/// The server alone: the rest of an address can hold a key.
+pub fn server_of(url: &str) -> String {
+    let uri: Option<ureq::http::Uri> = url.parse().ok();
+    let host = uri.as_ref().and_then(|u| u.host());
+    let port = uri.as_ref().and_then(|u| u.port_u16());
+    host.map_or("its address".into(), |h| {
+        format!("{h}{}", port.map_or(String::new(), |p| format!(":{p}")))
+    })
+}
+
 /// Screens go to this address, so plain http is only for this computer.
 pub fn check_url(url: &str) -> Result<bool, String> {
-    let uri: ureq::http::Uri = url.parse().map_err(|_| format!("{url:?} is not a web address"))?;
+    let uri: ureq::http::Uri = url.parse().map_err(|_| "that is not a web address")?;
     let host = uri.host().unwrap_or_default();
     let local = matches!(host, "127.0.0.1" | "localhost" | "[::1]");
     match uri.scheme_str() {
@@ -237,7 +247,7 @@ pub fn chat<'a>(
                 } else {
                     ""
                 };
-                format!("cannot reach the model at {url}: {e}{hint}")
+                format!("cannot reach the model at {}: {e}{hint}", server_of(&url))
             })?;
             let streams = reply
                 .headers()
@@ -1181,6 +1191,19 @@ mod tests {
         let text = messages[3]["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("\"scroll to the end\""), "{text}");
         assert!(text.contains("Nothing has been done yet"), "{text}");
+    }
+
+    #[test]
+    fn an_address_is_shown_without_what_can_be_a_key() {
+        for (url, server) in [
+            ("https://gateway.example/key/SECRET/v1?k=SECRET", "gateway.example"),
+            ("https://me:SECRET@gateway.example:8443/v1", "gateway.example:8443"),
+            ("http://localhost:11434/v1", "localhost:11434"),
+            ("SECRET with spaces", "its address"),
+        ] {
+            assert_eq!(server_of(url), server);
+        }
+        assert!(!check_url("SECRET with spaces").unwrap_err().contains("SECRET"));
     }
 
     #[test]

@@ -1486,8 +1486,9 @@ impl Hand {
             let types = raw.starts_with("type ") || raw.strip_prefix("press ").is_some_and(|k| k.chars().count() == 1);
             // Nor may the first part be there when the rest comes with a later call.
             let begins = risk::may_begin_secret(raw.trim_end_matches('"'));
-            let hides = risk::is_secret(&raw) || types && (self.typed_secret || begins);
-            let raw = if hides { HIDDEN.into() } else { raw };
+            let goes_on = || self.typed_makes("", risk::may_begin_secret);
+            let mut hides = risk::is_secret(&raw) || types && (self.typed_secret || begins || goes_on());
+            let mut raw = if hides { HIDDEN.into() } else { raw };
             if let Step::Draw(strokes) = &step {
                 match self.may_draw(strokes) {
                     Ok(_) => out += &format!("would draw {} strokes\n", strokes.len()),
@@ -1506,7 +1507,11 @@ impl Hand {
                 out += &format!("would look for it first: {raw}\n");
                 continue;
             };
-            if self.is_secret(&line, &cmd) {
+            let secret = self.is_secret(&line, &cmd);
+            if secret || self.makes(&line, &cmd, risk::may_begin_secret) {
+                (hides, raw) = (true, HIDDEN.into());
+            }
+            if secret {
                 for part in parts.drain(..) {
                     out = out.replace(&format!(": {part}\n"), &format!(": {HIDDEN}\n"));
                     out = out.replace(&format!(": {part}: "), &format!(": {HIDDEN}: "));
@@ -1681,17 +1686,26 @@ impl Hand {
     /// Whether this line types a key or password, or what makes one with the text before it.
     /// The rest of one that was allowed is none, but another one is.
     fn is_secret(&self, line: &Line, cmd: &Command) -> bool {
+        self.makes(line, cmd, risk::is_secret)
+    }
+
+    /// Whether what this line types is that, by itself or with the text before it.
+    fn makes(&self, line: &Line, cmd: &Command, is: fn(&str) -> bool) -> bool {
         let text = match (line, cmd.keys.as_deref()) {
             (
                 Line::TypeElement {
                     text, replace: true, ..
                 },
                 _,
-            ) => return risk::is_secret(text),
+            ) => return is(text),
             (Line::Type { text } | Line::TypeElement { text, .. }, _) => text,
             (_, Some([k])) if k.chars().count() == 1 => k,
             _ => return false,
         };
+        is(text) || self.typed_makes(text, is)
+    }
+
+    fn typed_makes(&self, text: &str, is: fn(&str) -> bool) -> bool {
         // The key can begin with any of the pieces, right after a word.
         const PIECES: usize = 64;
         let all = self.after_secret.concat() + text;
@@ -1700,7 +1714,7 @@ impl Hand {
             from -= p.len();
             from
         });
-        risk::is_secret(text) || risk::is_secret(&all) || starts.into_iter().any(|at| risk::is_secret(&all[at..]))
+        is(&all) || starts.into_iter().any(|at| is(&all[at..]))
     }
 
     /// What the app's fields hold, before or after a line types; None when it

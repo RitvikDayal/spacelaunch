@@ -230,12 +230,25 @@ impl Session {
         *seen = now;
         let new = wanted(settings.mode, *own);
         if new != self.consent {
-            self.consent = new;
-            // Another window can be in front by now, so the next steps have to look first.
-            if let Some(hand) = self.hand.take() {
-                self.moved = Some(hand.app().into());
-            }
+            self.change_to(new);
         }
+    }
+
+    fn change_to(&mut self, new: Consent) {
+        self.consent = new;
+        // Another window can be in front by now, so the next steps have to look first.
+        if let Some(hand) = self.hand.take() {
+            self.moved = Some(hand.app().into());
+        }
+        // A practice needed nobody to look for Esc.
+        if self.used.is_some() && !self.orb_stops() {
+            self.begin();
+        }
+    }
+
+    /// Such an orb ends its AI when the user presses Esc twice.
+    fn orb_stops(&self) -> bool {
+        self.by_orb && !cfg!(target_os = "linux")
     }
 
     /// Whether the user said no to something since this was last asked.
@@ -326,8 +339,8 @@ impl Session {
         &mut self,
         tool: impl FnOnce(&mut Session) -> Result<Vec<Value>, String>,
     ) -> Result<Vec<Value>, String> {
-        if self.by_orb && !cfg!(target_os = "linux") {
-            // Such an orb ends its AI, so this one was not at it when the user pressed Esc.
+        if self.orb_stops() {
+            // This one was not at it when the user pressed Esc.
             self.drop_stopped();
         } else {
             if self.used.is_none() {
@@ -691,6 +704,8 @@ fn start_app(s: &mut Session, name: &str, id: &str) -> Result<(), String> {
 
 fn may_open(s: &mut Session, name: &str) -> Result<(), String> {
     ruled_out(&s.never, &[name.into()])?;
+    // Finding the app can take seconds, and the user can have chosen another mode since.
+    s.follow();
     s.may_do()?;
     if s.is_dry() {
         return Ok(());
@@ -717,8 +732,7 @@ fn act(
     if new && moved {
         s.moved = None;
         // The lines were meant for the one before.
-        let told =
-            "Nothing was done: the window you were in is closed or minimized, or the user changed what you may do.";
+        let told = "NOT RUN: the window you were in is closed or minimized, or the user changed what you may do.";
         let mut out = vec![text(told.to_string() + &std::mem::take(&mut s.others))];
         out.extend(shown(hand.look()?, images));
         return Ok(out);
@@ -1138,6 +1152,17 @@ mod tests {
         assert!(s.asks());
         detach(&mut s).unwrap();
         assert!(s.asks(), "until the user says yes");
+    }
+
+    #[test]
+    fn a_stop_counts_after_a_practice_too() {
+        let mut s = Session::new(vec![], Consent::DryRun, Memory::default());
+        call(&mut s, true, "detach", &json!({})).unwrap();
+        assert!(s.watch.is_none());
+        s.change_to(Consent::NoAsk);
+        *s.watch.as_ref().unwrap().lock().unwrap() = Some(Instant::now());
+        let e = call(&mut s, true, "open", &json!({ "app": "no such app" })).unwrap_err();
+        assert!(e.starts_with(STOPPED), "{e}");
     }
 
     #[test]

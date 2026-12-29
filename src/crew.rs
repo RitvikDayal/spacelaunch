@@ -192,6 +192,11 @@ static FORGET_EVERY: LazyLock<Regex> =
 static STOP: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:stop|end|cancel|quit)(?: the| my)? (.+?) session$"));
 
 /// The order in what the user said; None when it is about something else.
+/// Whether this is for later, so giving the order is not yet doing it.
+pub fn is_for_later(said: &str, settings: &Config) -> bool {
+    matches!(heard(said, settings), Some(Order::After(..) | Order::In(..)))
+}
+
 pub fn heard(said: &str, settings: &Config) -> Option<Order> {
     let said = crate::instant::plain(said);
     let said = said.trim_end_matches('?').trim();
@@ -724,8 +729,6 @@ impl Deed {
         }
         // Ending or forgetting something is no work.
         let ends = matches!(self, Deed::Stop(_) | Deed::Forget | Deed::ForgetEvery);
-        const SHOWS: &str =
-            "You chose \"Only show me\", so I start and tell no session anything. Right-click me to change that.";
         if !ends && self.question().is_some() && (consent == Consent::Guide || shows_now()) {
             return Err(SHOWS.into());
         }
@@ -755,7 +758,7 @@ impl Deed {
                 task,
                 terminal,
             } => start(settings, &who, &folder, &task, terminal, wanted),
-            Deed::Tell(w, words) => tell(settings, &now(w)?, &words, wanted),
+            Deed::Tell(w, words) => tell(settings, &now(w)?, &words, wanted, shows_now),
             Deed::Open(w) => open(settings, &now(w)?),
             Deed::Stop(w) => stop(&now(w)?),
             Deed::After(w, order, then) => {
@@ -1456,7 +1459,16 @@ fn start(
     }
 }
 
-fn tell(settings: &Config, w: &Worker, said: &str, wanted: &dyn Fn() -> bool) -> Result<String, String> {
+const SHOWS: &str =
+    "You chose \"Only show me\", so I start and tell no session anything. Right-click me to change that.";
+
+fn tell(
+    settings: &Config,
+    w: &Worker,
+    said: &str,
+    wanted: &dyn Fn() -> bool,
+    shows_now: &dyn Fn() -> bool,
+) -> Result<String, String> {
     if said.is_empty() {
         return Err("Tell it what?".into());
     }
@@ -1490,6 +1502,10 @@ fn tell(settings: &Config, w: &Worker, said: &str, wanted: &dyn Fn() -> bool) ->
     let _ = ask_claude(c);
     if !wanted() {
         return Err(STOPPED.into());
+    }
+    // That can take a while.
+    if shows_now() {
+        return Err(SHOWS.into());
     }
     let (found, _, args) = program(settings, &w.who)?;
     let mut c = claude_at(&found);
@@ -2464,6 +2480,14 @@ mod tests {
     #[test]
     fn practice_starts_nothing_and_says_what_it_would() {
         let (root, settings) = projects("dry");
+        for (said, later) in [
+            ("when the web session is done, tell the api session to test", true),
+            ("in 2 hours, tell the web session to run the tests", true),
+            ("tell the web session to run the tests", false),
+            ("scroll down", false),
+        ] {
+            assert_eq!(is_for_later(said, &settings), later, "{said}");
+        }
         let deed = || Deed::Start {
             who: "nobody".into(),
             folder: root.clone(),

@@ -54,6 +54,19 @@ pub fn is_secret(text: &str) -> bool {
     SECRET.is_match(text)
 }
 
+/// Whether it names a password or key and gives it: "password: x", "my API key is x1".
+pub fn tells_secret(text: &str) -> bool {
+    static TELLS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)\b(passwords?|passcode|passphrase|pin|secret|token|(api|secret|private|access|ssh)[ _-]?key)",
+            r"\s*([:=]\s*\S|is\s+[^\s\d]*\d)|",
+            r"\b(my|our)\s+(\S+\s+){0,2}(passwords?|passcode|passphrase|pin|secret|token|key)\s+is\s+\S"
+        ))
+        .unwrap()
+    });
+    is_secret(text) || TELLS.is_match(text)
+}
+
 /// Whether it ends in what can be the first part of such a key.
 pub fn may_begin_secret(text: &str) -> bool {
     static BEGINS: LazyLock<Regex> = LazyLock::new(|| {

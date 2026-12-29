@@ -700,6 +700,23 @@ fn a_second_key_in_parts_is_asked_about_too_and_a_rehearsal_shows_none() {
     let mut r = rig_mode(true, |_| (), Consent::DryRun);
     let out = act(&mut r, &["click 150 110", &format!("type \"{one}\"")]).unwrap();
     assert!(!out.contains(one), "{out}");
+    for part in two.as_bytes().chunks(9).map(|c| std::str::from_utf8(c).unwrap()) {
+        let out = act(&mut r, &[&format!("type \"{part}\"")]).unwrap();
+        assert!(!out.contains(part), "{out}");
+    }
+    // Also for a field that is not there yet.
+    let mut r = rig_mode(true, |_| (), Consent::DryRun);
+    act(&mut r, &["click 150 110", &format!("type \"{one}\"")]).unwrap();
+    let out = act(&mut r, &["type \"Nowhere\" \"b2A1b2A1\""]).unwrap();
+    assert!(out.contains("look for it first") && !out.contains("b2A1"), "{out}");
+    // Its beginning can be in two calls itself.
+    let mut r = rig_mode(true, |_| (), Consent::DryRun);
+    act(&mut r, &["click 150 110", "type \"gh\""]).unwrap();
+    let out = act(&mut r, &[&format!("type \"{}\"", &one[2..])]).unwrap();
+    assert!(!out.contains(&one[2..]), "{out}");
+    let mut r = rig_mode(true, |_| (), Consent::DryRun);
+    act(&mut r, &["click 150 110", "type \"hello\""]).unwrap();
+    assert!(act(&mut r, &["type \"world\""]).unwrap().contains("world"));
 
     // The first part of the last one is long enough to be a key by itself.
     let (long, rest) = key.split_at(30);

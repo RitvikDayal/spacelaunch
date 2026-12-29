@@ -65,7 +65,7 @@ fn ai(settings: &Config, name: &str) -> Finding {
             app(name, found, program, needs, settings.mode == Consent::Guide)
         }
         Agent::Model { model, .. } => {
-            let what = format!("AI {name}: {} at {}", model.name, model.url);
+            let what = format!("AI {name}: {} at {}", model.name, agent::server_of(&model.url));
             match agent::models(&model.url, model.key.as_deref()) {
                 Ok(all) if all.is_empty() || all.contains(&model.name) => fine(what + " answers"),
                 // Some lists leave out models that work, or name them with a tag.
@@ -73,6 +73,16 @@ fn ai(settings: &Config, name: &str) -> Finding {
                 Err(e) => wrong(what, e),
             }
         }
+    }
+}
+
+fn service(url: &str) -> Finding {
+    match agent::check_url(url) {
+        Ok(_) => fine("Speech: the service in the settings"),
+        Err(e) => wrong(
+            format!("Speech service: {e}"),
+            "Change the address under \"speech\" in the settings file.",
+        ),
     }
 }
 
@@ -91,8 +101,8 @@ fn hearing(settings: &Config) -> Vec<Finding> {
         None => fine("Microphone: the system's default"),
     };
     let local = settings.local_speech;
-    let speech = match voice::have_model(local) {
-        _ if settings.speech.is_some() => fine("Speech: the service in the settings"),
+    let service = settings.speech.as_ref().map(|s| service(&s.url));
+    let speech = service.unwrap_or_else(|| match voice::have_model(local) {
         Ok(true) => fine("Speech model on this computer"),
         Ok(false) => wrong(
             "Speech model",
@@ -102,7 +112,7 @@ fn hearing(settings: &Config) -> Vec<Finding> {
             ),
         ),
         Err(e) => wrong("Speech model", e),
-    };
+    });
     vec![mic, speech]
 }
 
@@ -189,5 +199,7 @@ mod tests {
         let (what, fix) = codex(Ok(false), true);
         assert!(what.contains("codex-acp") && fix.is_some());
         assert!(codex(Err("no".into()), true).1.is_some());
+        assert!(service("https://speech.example/v1").1.is_none());
+        assert!(service("http://speech.example/v1").1.is_some());
     }
 }

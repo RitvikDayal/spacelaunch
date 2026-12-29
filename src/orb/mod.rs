@@ -1147,7 +1147,7 @@ impl Orb {
     fn peek(&mut self) {
         self.peeked = None;
         let app = self.front.and_then(platform::app_of);
-        let may = config::load().is_ok_and(|c| c.mode == Consent::NoAsk);
+        let may = may_peek(config::load().map(|c| c.mode));
         let Ok(quick) = self.wake_quick() else { return };
         if let Some(app) = app.filter(|_| may)
             && quick.ask(&brain::message(PEEK, Some(&app), "")).is_ok()
@@ -1200,7 +1200,8 @@ impl Orb {
         }
         // Sessions need no screen, so this never waits for what is on it.
         let waiting = self.next.len();
-        let took = self.lined_up(request, overheard, None) || self.submit_here(request);
+        let lined_up = self.lined_up(request, overheard, None);
+        let took = lined_up.unwrap_or_else(|| self.submit_here(request));
         // What waits is noted when it starts: the steps until then are not for it.
         if took && self.next.len() == waiting {
             self.note_asked(request);
@@ -1232,23 +1233,27 @@ impl Orb {
         None
     }
 
-    /// Whether this was for later or for the other sessions. `turn`: it waited, and this is it.
-    fn lined_up(&mut self, request: &str, overheard: bool, turn: Option<&Next>) -> bool {
-        self.wait_for(request, overheard, turn)
-            || self.order(request, overheard, turn)
-            || self.repeat(request, overheard)
+    /// None when this was not for later or for the other sessions; false when it was refused.
+    /// `turn`: it waited, and this is it.
+    fn lined_up(&mut self, request: &str, overheard: bool, turn: Option<&Next>) -> Option<bool> {
+        if self.wait_for(request, overheard, turn) || self.order(request, overheard, turn) {
+            return Some(true);
+        }
+        self.repeat(request, overheard)
     }
 
     /// Do one after the other. One that fails ends the list, because the others can build on it.
     fn work_through(&mut self, tasks: Vec<String>, overheard: bool) -> bool {
         let all = tasks.len();
+        let settings = config::load();
+        let waits = |t: &String| {
+            cfg!(windows) && until::heard_then(t).is_some() || settings.as_ref().is_ok_and(|s| crew::is_for_later(t, s))
+        };
         let refused = match all {
-            _ if config::load().is_ok_and(|c| c.mode == Consent::Guide) => {
+            _ if settings.as_ref().is_ok_and(|c| c.mode == Consent::Guide) => {
                 "While I only show you, give me one task at a time.".into()
             }
-            _ if cfg!(windows) && tasks.iter().any(|t| until::heard_then(t).is_some()) => {
-                "A list cannot wait for something. Say that task on its own.".into()
-            }
+            _ if tasks.iter().any(waits) => "A list cannot wait for something. Say that task on its own.".into(),
             0 => "Everything on that list is ticked.".into(),
             _ if all + self.next.len() > list::LONGEST => {
                 format!("That is too much at once. Give me up to {} tasks.", list::LONGEST)
@@ -1288,7 +1293,7 @@ impl Orb {
         (self.refused, self.undone, self.began) = (false, false, link::now_ms());
         let done = match n.order {
             Some(overheard) => match self.about_me(&n.said, overheard) {
-                None => self.lined_up(&n.said, overheard, Some(&n)).then_some(true),
+                None => self.lined_up(&n.said, overheard, Some(&n)),
                 done => done,
             },
             None => None,
@@ -1352,19 +1357,17 @@ impl Orb {
         diary::note(self.front, What::Asked(said.into()));
     }
 
-    /// Whether this was "every weekday at 9, refresh my report", for the app the user is in.
-    fn repeat(&mut self, request: &str, overheard: bool) -> bool {
+    /// "Every weekday at 9, refresh my report", for the app the user is in. None when it is
+    /// something else; false when it was refused.
+    fn repeat(&mut self, request: &str, overheard: bool) -> Option<bool> {
         let said = instant::plain(request);
-        let Some((when, task)) = timetable::heard(&said).filter(|(_, task)| cfg!(windows) && !task.is_empty()) else {
-            return false;
-        };
+        let (when, task) = timetable::heard(&said).filter(|(_, task)| cfg!(windows) && !task.is_empty())?;
         let looked = self.look_at(task);
         let is_known = runs_alone(&looked);
         // "Every Monday should be red" is about what is on the screen.
         if when.is_none() && !is_known {
-            return false;
+            return None;
         }
-        self.typing = None;
         let own = looked.app.as_deref().map(platform::windows_of).unwrap_or_default();
         let title = own.into_iter().find(|(w, _)| Some(*w) == self.front).map(|(_, t)| t);
         let added = match (when, looked.app.zip(title)) {
@@ -1391,11 +1394,15 @@ impl Orb {
                 timetable::add(new).map(|()| said)
             }
         };
+        let ok = added.is_ok();
         match added {
-            Ok(said) => self.say(&said),
+            Ok(said) => {
+                self.typing = None;
+                self.say(&said);
+            }
             Err(e) => self.show(State::Stopped, e),
         }
-        true
+        Some(ok)
     }
 
     /// Whether this was "tell me when this is done"; it is on its way then.
@@ -1919,7 +1926,7 @@ impl Orb {
     /// What runs keeps the permission it began with, so it ends here, also what only waits.
     fn set_mode(&mut self, mode: &str, label: &str) {
         self.halt();
-        (self.quick, self.peeking) = (None, None);
+        (self.quick, self.peeking, self.peeked) = (None, None, None);
         match config::change(|v| v["mode"] = mode.into()).and_then(|()| config::load()) {
             Ok(_) => self.show(State::Done, label),
             Err(e) => self.fail(&e),
@@ -1930,7 +1937,8 @@ impl Orb {
     fn renew(&mut self) {
         let now = config::changed();
         if now != self.settled && !self.working() {
-            (self.brain, self.quick, self.peeking) = (None, None, None);
+            (self.brain, self.quick) = (None, None);
+            (self.peeking, self.peeked) = (None, None);
             self.left = None;
             self.settled = now;
         }
@@ -2159,7 +2167,10 @@ impl Orb {
             self.unheard.clear();
         }
         // What was done meanwhile can have changed the app.
-        if let Some((_, names)) = self.peeked.take().filter(|(seen, _)| app.as_ref() == Some(seen)) {
+        if let Some((_, names)) = self.peeked.take().filter(|(seen, _)| app.as_ref() == Some(seen))
+            // The user can have chosen another mode since it was read.
+            && may_peek(config::load().map(|c| c.mode))
+        {
             learned += &format!("\n{CONTROLS}\n{names}");
         }
         let shown = std::mem::take(&mut self.shown);
@@ -3405,9 +3416,23 @@ pub(crate) fn without_window(c: &mut Command) {
     std::os::unix::process::CommandExt::process_group(c, 0);
 }
 
+/// Whether an app may be read, and what was read sent, before the user asked for something there.
+fn may_peek(mode: Result<Consent, String>) -> bool {
+    mode == Ok(Consent::NoAsk)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_was_read_of_an_app_goes_along_only_when_no_app_needs_a_yes() {
+        assert!(may_peek(Ok(Consent::NoAsk)));
+        for mode in [Consent::Ask, Consent::Guide, Consent::DryRun] {
+            assert!(!may_peek(Ok(mode)));
+        }
+        assert!(!may_peek(Err("no settings".into())));
+    }
 
     #[test]
     fn an_answer_goes_before_what_waits() {
