@@ -25,3 +25,4 @@ pub mod sites;
 pub mod skills;
 mod timetable;
 pub mod until;
+mod updates;

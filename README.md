@@ -4,10 +4,12 @@
 
 # SpaceLaunch
 
+An open source AI agent for your computer, and a free alternative to OpenAI Skydive.
+
 **Get the most out of your computer. Talk to it.**
 
 SpaceLaunch works in your apps, keeps track of your AI sessions and repeats what you teach it.<br>
-Free and open source, for Windows and Mac, with the AI you choose.
+For Windows and Mac, with the AI you choose.
 
 [**Download for Windows**](https://github.com/RitvikDayal/spacelaunch/releases/latest/download/spacelaunch-setup-x64.exe) &nbsp;·&nbsp; [**Download for Mac**](https://github.com/RitvikDayal/spacelaunch/releases/latest/download/spacelaunch-macos-arm64.zip) &nbsp;·&nbsp; [Linux](docs/install.md) &nbsp;·&nbsp; [Website](https://ritvikdayal.github.io/spacelaunch/)
 
@@ -30,6 +32,9 @@ Hold the orb or **Ctrl+Space**, speak, and let go. Or click the orb and type.
 | "Who needs me?" | It names the AI sessions that wait for you |
 | "Every weekday at 9, start claude in web to run the tests" | A new session starts on time |
 | "... and remember how to do this" | It saves the steps and repeats them without an AI |
+| "Every weekday at 9, refresh my report" | A task it has learned repeats by itself, without an AI (Windows) |
+| "What did you do today?" | A page with what you asked and what it did, deleted the next day |
+| "How much quota is left?" | What is left of your Claude and Codex plans |
 
 ## Simple things need no AI
 
@@ -77,7 +82,15 @@ Our own test with one form in Edge on one Windows 11 PC, version 0.11.2, without
 2. **Follow the orb.** It tries your microphone, asks which AI to use, and has you practise once.
 3. **Say something.** "Scroll down" is a good start.
 
-**Already in Claude Code?** Give it hands, with the full path of the program:
+**Or let your AI agent set it up.** Paste this into Claude Code, Codex or Cursor:
+
+```
+Set up SpaceLaunch from https://ritvikdayal.github.io/spacelaunch/llms.txt
+```
+
+The guide has it ask you before it installs anything, then connect SpaceLaunch to that AI app.
+
+**Already installed?** Give Claude Code hands, with the full path of the program:
 
 ```
 claude mcp add --scope user spacelaunch -- PATH
@@ -89,6 +102,7 @@ Then ask: "use spacelaunch to fill in the form open in Chrome". It is an MCP ser
 
 - One Rust program: no account, no telemetry, no background service.
 - Screenshots of an app you allowed go to the AI you use. With a local model, they stay on your computer.
+- When the orb starts and once a day it asks GitHub for the number of the newest version. You can turn that off.
 - The risk check goes by names and is **not a guarantee**. Do not leave it alone with anything you cannot undo. [Safety and limits](docs/safety.md)
 
 ## Read more

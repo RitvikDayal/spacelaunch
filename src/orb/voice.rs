@@ -624,6 +624,7 @@ fn fetch_model(speech: &Speech, say: &impl Fn(Heard)) -> Result<(), String> {
             if got * 100 / total != before {
                 say(Heard::Loading(got * 100 / total));
             }
+            true
         })
         .map_err(|e| format!("Could not get the speech model: {e}"))?;
     }
@@ -653,7 +654,15 @@ pub fn drop_parts(dir: &Path, age: Duration) {
     }
 }
 
-fn fetch(dir: &Path, from: &str, name: &str, size: u64, hash: &str, mut more: impl FnMut(u64)) -> Result<(), String> {
+/// `more` hears how much came, and says whether to go on.
+pub fn fetch(
+    dir: &Path,
+    from: &str,
+    name: &str,
+    size: u64,
+    hash: &str,
+    mut more: impl FnMut(u64) -> bool,
+) -> Result<(), String> {
     let mut from = ureq::get(format!("{from}{name}"))
         .config()
         .timeout_connect(Some(Duration::from_secs(20)))
@@ -679,12 +688,18 @@ fn fetch(dir: &Path, from: &str, name: &str, size: u64, hash: &str, mut more: im
         }
         sum.update(&buf[..n]);
         to.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-        more(n as u64);
+        if !more(n as u64) {
+            return Err("stopped".into());
+        }
     }
     drop(to);
     let sum: String = sum.finalize().iter().map(|b| format!("{b:02x}")).collect();
     if sum != hash {
         return Err(format!("{name} is not the expected file"));
+    }
+    // Stopped after the last part came.
+    if !more(0) {
+        return Err("stopped".into());
     }
     std::fs::rename(&part.0, dir.join(name)).map_err(|e| e.to_string())
 }
@@ -779,6 +794,56 @@ fn ask_service(m: &Model, words: &[String], samples: &[f32], rate: usize) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `size` bytes from this computer; stopped at the call of `more` with this number.
+    fn fetch_and_stop(size: usize, stop_at: usize) -> (Result<(), String>, Vec<String>, usize) {
+        use std::io::{BufRead, BufReader};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let from = format!("http://{}/", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut s, _) = server.accept().unwrap();
+            let asked = BufReader::new(s.try_clone().unwrap());
+            asked
+                .lines()
+                .take_while(|l| l.as_ref().is_ok_and(|l| !l.is_empty()))
+                .count();
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = s.write_all(&vec![7; size]);
+        });
+        let dir = std::env::temp_dir().join(format!("spacelaunch-fetch-{}-{size}-{stop_at}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hash: String = Sha256::digest(vec![7u8; size])
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let (mut calls, mut last) = (0, 1);
+        let said = fetch(&dir, &from, "setup", size as u64, &hash, |n| {
+            (calls, last) = (calls + 1, n);
+            calls != stop_at && (n > 0 || stop_at != 0)
+        });
+        let files = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(said.is_err() == (stop_at != usize::MAX));
+        let _ = std::fs::remove_file(dir.join("setup"));
+        std::fs::remove_dir(&dir).unwrap();
+        (said, files, last as usize)
+    }
+
+    #[test]
+    fn a_stopped_download_leaves_nothing() {
+        let (said, files, _) = fetch_and_stop(300_000, usize::MAX);
+        assert_eq!((said, files), (Ok(()), vec!["setup".to_string()]));
+        let (said, files, last) = fetch_and_stop(300_000, 1);
+        assert!(last > 0 && said.is_err() && files.is_empty(), "at the first part");
+        // 0: only once everything came, and before the file gets its name.
+        let (said, files, last) = fetch_and_stop(300_000, 0);
+        assert!(last == 0 && said.is_err() && files.is_empty(), "after the last part");
+    }
 
     #[test]
     fn an_open_recording_stays_short_and_keeps_new_words() {
