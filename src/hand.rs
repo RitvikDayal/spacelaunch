@@ -1541,7 +1541,15 @@ impl Hand {
             platform::show(&self.app);
         }
         let client = &mut self.client;
+        let mut told = Some(Instant::now());
         let mut go_on = || {
+            // The pointer follows the pen over the orb, which has to let it by.
+            if told.is_some_and(|t| t.elapsed() > Duration::from_millis(300)) {
+                let asked = Instant::now();
+                link::tell(State::Acting, "Drawing", None);
+                // One that crashed keeps this waiting, with the pen down.
+                told = (asked.elapsed() < Duration::from_millis(100)).then(Instant::now);
+            }
             client.poll_user()?;
             match client.stopped() {
                 true => Err(STOPPED.to_string()),

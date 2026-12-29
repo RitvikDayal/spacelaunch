@@ -56,6 +56,8 @@ const EDGE: f32 = 150.0;
 const TEXT_WIDTH: f32 = 380.0;
 /// More text than this does not fit above the orb with its buttons.
 const TALLEST: f32 = 240.0;
+/// How long clicks go through the orb for a step under it.
+const LET_BY: Duration = Duration::from_secs(1);
 const TITLE: &str = "SpaceLaunch";
 const CURSOR_TITLE: &str = "SpaceLaunch cursor";
 const MARKS_TITLE: &str = "SpaceLaunch marks";
@@ -417,6 +419,8 @@ struct Orb {
     orb: Option<Spring>,
     cursor: Spring,
     goal: Option<Vec2>,
+    /// When a step was last announced; it can be aimed at what is under this window.
+    acted: Option<Instant>,
     /// It points at something for the user: how far that reaches, and since when.
     ring: Option<(f32, Instant)>,
     tap: f32,
@@ -641,6 +645,7 @@ impl Orb {
             orb: None,
             cursor: Spring::at(Vec2::ZERO),
             goal: None,
+            acted: None,
             ring: None,
             tap: 0.0,
             flown: 0,
@@ -2127,6 +2132,7 @@ impl Orb {
                     self.untouched = None;
                 }
                 self.tap = 1.0;
+                self.acted = Some(Instant::now());
                 self.goal = n.at.map(|[x, y]| vec2(x, y)).or(self.goal);
                 self.ring = n.ring.map(|r| (r, Instant::now()));
                 self.marks = n.marks;
@@ -2629,10 +2635,14 @@ impl Orb {
     fn let_clicks_through(&mut self, ctx: &Context, pointer: Pos2, orb: Pos2, panel: Option<Rect>) {
         let busy = self.press.since.is_some() || self.held_at.is_some() || egui::Popup::is_any_open(ctx);
         self.near = pointer.distance(orb) < self.reach();
-        let ours = busy || self.near || panel.is_some_and(|r| r.contains(pointer));
+        // A click on "Allow" must never go to what is under it.
+        let acts = self.questions.is_empty() && self.acted.is_some_and(|t| t.elapsed() < LET_BY);
+        let ours = busy || !acts && (self.near || panel.is_some_and(|r| r.contains(pointer)));
         if ours == self.through {
             self.through = !ours;
             ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(self.through));
+        } else if ours && !ctx.input(|i| i.pointer.has_pointer()) {
+            desk::say_pointer(TITLE);
         }
     }
 }
