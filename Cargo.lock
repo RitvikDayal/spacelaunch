@@ -3122,6 +3122,7 @@ dependencies = [
  "spacelaunch-lines",
  "spacelaunch-linux",
  "spacelaunch-windows",
+ "tungstenite",
  "ureq 3.6.0",
  "windows",
  "zune-jpeg",
@@ -3467,8 +3468,11 @@ dependencies = [
  "httparse",
  "log",
  "rand",
+ "rustls",
+ "rustls-pki-types",
  "sha1",
  "thiserror 2.0.21",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]

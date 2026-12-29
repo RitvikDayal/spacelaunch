@@ -87,7 +87,9 @@ fn reader_gone() -> io::Error {
 /// the thread ends when the brain closes its end (on Windows, a shutdown does
 /// not wake a read that is already blocked, so a brain that hangs with the
 /// socket open keeps one parked thread until it closes or exits).
-struct Pipe {
+///
+/// SpaceLaunch: public, for Live, whose service is not on this machine.
+pub struct Pipe {
     tcp: TcpStream,
     rx: Receiver<io::Result<Vec<u8>>>,
     buf: Vec<u8>,
@@ -101,7 +103,7 @@ struct Pipe {
 }
 
 impl Pipe {
-    fn new(tcp: TcpStream) -> io::Result<Pipe> {
+    pub fn new(tcp: TcpStream) -> io::Result<Pipe> {
         let mut reader = tcp.try_clone()?;
         let (tx, rx) = sync_channel(PIPE_CHUNKS);
         std::thread::Builder::new()
@@ -131,8 +133,13 @@ impl Pipe {
         })
     }
 
+    /// SpaceLaunch: until `block(None)`, reads wait this long for data, as a handshake needs.
+    pub fn block(&mut self, timeout: Option<Duration>) {
+        self.block_until = timeout.map(deadline_after);
+    }
+
     /// Wait up to `timeout` for bytes (or the end of the stream) to read.
-    fn wait(&mut self, timeout: Duration) {
+    pub fn wait(&mut self, timeout: Duration) {
         if self.pos < self.buf.len() || self.done {
             return;
         }
@@ -227,9 +234,9 @@ impl WsTransport {
         let stream = TcpStream::connect_timeout(&addr, timeout).map_err(|e| format!("cannot reach the brain: {e}"))?;
         stream.set_nodelay(true).ok();
         let mut pipe = Pipe::new(stream).map_err(|e| e.to_string())?;
-        pipe.block_until = Some(deadline_after(timeout));
+        pipe.block(Some(timeout));
         let (mut ws, _resp) = tungstenite::client::client(url, pipe).map_err(|e| format!("handshake failed: {e}"))?;
-        ws.get_mut().block_until = None;
+        ws.get_mut().block(None);
         Ok(WsTransport { ws, close_reason: None })
     }
 }
