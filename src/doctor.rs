@@ -91,23 +91,21 @@ fn hearing(settings: &Config) -> Vec<Finding> {
 
 #[cfg(target_os = "macos")]
 fn rights() -> Vec<Finding> {
-    use platform::access::Right;
+    use platform::access::{ALL, Right};
     let look = |r: Right| match r.is_on() {
         true => fine(format!("macOS allows {}", r.name())),
         false => wrong(
             format!("macOS does not allow {}", r.name()),
             format!(
-                "Turn SpaceLaunch on there: System Settings, Privacy & Security, {}. In a terminal this is about the terminal, not the app. {}",
-                r.name(),
-                match r {
-                    Right::Hear =>
-                        "If it is not listed, hold the orb and speak, so that macOS asks; the first time that can only download the speech model, so then do it again.",
-                    Right::Control | Right::See => "If it is not listed, add it there with the plus.",
-                }
+                "Turn SpaceLaunch on there: System Settings, Privacy & Security, {}. In a terminal this is about the terminal, not the app. If it is not listed, add it there with the plus.",
+                r.name()
             ),
         ),
     };
-    platform::access::ALL.map(look).into()
+    // shortcut: nothing on the microphone, as a Mac that was never asked looks like one that
+    // said no; once issue 115 has been checked on a Mac.
+    let all = ALL.into_iter().filter(|r| !matches!(r, Right::Hear));
+    all.map(look).collect()
 }
 
 #[cfg(not(target_os = "macos"))]

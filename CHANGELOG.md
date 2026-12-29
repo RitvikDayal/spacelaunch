@@ -7,7 +7,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 **New**
 - "Only show me where to click": it points at the place and says what to do there, and presses, types and opens nothing. Right-click the orb, "Before it acts", to change this, or between asking, not asking and practice. AI apps that are already connected follow at their next step.
 - "Email bob@example.com, subject lunch, saying see you at noon" opens a draft in your mail app at once, without an AI. It is never sent.
-- `spacelaunch doctor` in a terminal says what is missing and how to fix it: the AI and its key, the microphone, the speech model and the permissions. It sends no picture of your screen and asks no AI anything.
+- `spacelaunch doctor` in a terminal says what is missing and how to fix it: the AI and its key, the microphone, the speech model and the permissions (on a Mac not yet the one for the microphone). It sends no picture of your screen and asks no AI anything.
 - A list of up to 20 tasks in one request, such as "1. ... 2. ..." or a pasted list with boxes to tick: they are done one after another, ticked ones are left out, and an error ends the list.
 - "In this app, always ..." or "note for this app: ...": every AI is told so whenever it works in that app, or on that site. The notes are lines in the app's text file, which you can edit.
 - "Skip the ad" presses the button at once, without an AI.
