@@ -89,17 +89,17 @@ struct Order {
 
 /// Which text is read; 0 is none. One with another ticket is no longer wanted.
 #[derive(Default)]
-struct Turn {
+pub(super) struct Turn {
     last: AtomicU64,
-    now: AtomicU64,
+    pub now: AtomicU64,
     /// Quiet, because the user seems to speak.
-    dim: AtomicBool,
+    pub dim: AtomicBool,
     /// It can be heard right now.
     sounds: AtomicBool,
     /// The name of the sound output.
-    output: Mutex<String>,
+    pub output: Mutex<String>,
     /// Samples of this text that were played.
-    played: AtomicU64,
+    pub played: AtomicU64,
     /// Where its sentences end: in samples, and in the text.
     ends: Mutex<Vec<(u64, usize)>>,
 }
@@ -267,15 +267,17 @@ fn ends(text: &str, parts: impl Fn(&str) -> usize) -> Vec<(usize, usize)> {
 /// How loud it reads on while the user seems to speak.
 const DIM: f32 = 0.15;
 
-struct Output {
+pub(super) struct Output {
     /// Plays for as long as it is kept.
     _stream: cpal::Stream,
-    tape: Arc<Mutex<VecDeque<f32>>>,
+    pub tape: Arc<Mutex<VecDeque<f32>>>,
+    /// Samples a second that it plays.
+    pub rate: u32,
     from: LinearResampler,
 }
 
 impl Output {
-    fn open(rate: i32, ticket: u64, turn: Arc<Turn>) -> Result<Output, String> {
+    pub fn open(rate: i32, ticket: u64, turn: Arc<Turn>) -> Result<Output, String> {
         let no_sound = |e: cpal::Error| format!("The sound output does not work: {e}");
         let device = cpal::default_host()
             .default_output_device()
@@ -298,12 +300,13 @@ impl Output {
         Ok(Output {
             _stream: stream,
             tape,
+            rate: config.sample_rate(),
             from,
         })
     }
 
     /// How many samples it takes to play.
-    fn add(&self, samples: &[f32]) -> Result<u64, String> {
+    pub fn add(&self, samples: &[f32]) -> Result<u64, String> {
         let samples = self.from.resample(samples, false);
         let many = samples.len() as u64;
         self.tape.lock().map_err(|e| e.to_string())?.extend(samples);

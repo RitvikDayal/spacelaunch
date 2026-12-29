@@ -5,7 +5,7 @@ use spacelaunch::agent::{self, Model};
 use spacelaunch::config::{self, Agent};
 use spacelaunch::hand::Consent;
 use spacelaunch::mcp::Session;
-use spacelaunch::{acp, crew, doctor, instant, mcp, orb, platform, risk, settings as window};
+use spacelaunch::{acp, crew, doctor, instant, live, mcp, orb, platform, risk, settings as window};
 
 const USAGE: &str = "usage:
   spacelaunch \"use gemini to prepare notes on X\"        start the AI you name with your request
@@ -154,6 +154,13 @@ fn main() {
                 &settings.instructions,
                 session,
             ));
+        }
+        // The orb starts it too, and ends it with a line.
+        ["live", name] => {
+            or_fail(platform::init());
+            let stopped = || _ = std::io::stdin().read_line(&mut String::new());
+            // The orb reads why it ended here.
+            return live::run(name, session, settings.never_apps.clone(), stopped).unwrap_or_else(|e| println!("{e}"));
         }
         ["run", ref rest @ ..] => {
             let (mut images, mut name, mut task) = (true, None, None);

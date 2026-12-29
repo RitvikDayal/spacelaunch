@@ -116,7 +116,7 @@ impl Speaker {
 
 /// How loud the sound output is set, from 0 to 1.
 #[cfg(windows)]
-fn volume() -> Option<f32> {
+pub(super) fn volume() -> Option<f32> {
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
     use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
@@ -136,7 +136,7 @@ fn volume() -> Option<f32> {
 
 /// shortcut: not read here, so every answer is measured anew; CoreAudio could tell.
 #[cfg(not(windows))]
-fn volume() -> Option<f32> {
+pub(super) fn volume() -> Option<f32> {
     None
 }
 

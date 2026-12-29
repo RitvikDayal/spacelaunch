@@ -344,7 +344,7 @@ pub fn run(
 }
 
 /// The instructions, with what the user allows now.
-fn told(instructions: &str, session: &Session) -> String {
+pub(crate) fn told(instructions: &str, session: &Session) -> String {
     match session.only_shows() {
         true => format!("{instructions}\n\nNow {ONLY_SHOWS}."),
         false => instructions.into(),

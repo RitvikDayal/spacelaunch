@@ -366,6 +366,11 @@ fn rms(s: &[f32]) -> f32 {
     (s.iter().map(|v| v * v).sum::<f32>() / s.len().max(1) as f32).sqrt()
 }
 
+/// From 0 to 1, as `Voice::level` gives it.
+pub(super) fn loudness(s: &[f32]) -> f32 {
+    (rms(s) * 9.0).min(1.0)
+}
+
 /// Finds what can be handed over in a recording that still grows.
 #[derive(Default)]
 struct Parts {
@@ -460,18 +465,56 @@ fn microphone(wanted: Option<&str>) -> Result<(cpal::Device, String), String> {
     Ok((device, name))
 }
 
+fn no_mic(e: cpal::Error) -> String {
+    format!("The microphone does not work: {e}")
+}
+
+/// An open microphone, for as long as it is kept.
+pub(super) struct Mic {
+    _stream: cpal::Stream,
+    tape: Arc<Mutex<Vec<f32>>>,
+    pub rate: i32,
+}
+
+impl Mic {
+    pub fn open(wanted: Option<&str>) -> Result<Mic, String> {
+        let (device, _) = microphone(wanted)?;
+        let config = device.default_input_config().map_err(no_mic)?;
+        let tape = Arc::new(Mutex::new(Vec::new()));
+        let input = Input {
+            device: &device,
+            config: config.config(),
+            tape: tape.clone(),
+            level: Arc::default(),
+            first: channel().0,
+            deaf: None,
+        };
+        Ok(Mic {
+            _stream: input.start(config.sample_format())?,
+            tape,
+            rate: config.sample_rate() as i32,
+        })
+    }
+
+    /// What it heard since the last time.
+    pub fn take(&self) -> Vec<f32> {
+        self.tape
+            .lock()
+            .map(|mut t| std::mem::take(&mut *t))
+            .unwrap_or_default()
+    }
+}
+
 /// The recording up to the next `Hold`, its rate and how much `now` took of it.
 /// `open`: go on without an end, except that nothing is heard while this is set.
 fn record(
     device: &cpal::Device,
-
     holds: &Receiver<Hold>,
     level: &Arc<AtomicU32>,
     open: Option<&Arc<AtomicBool>>,
     say: &impl Fn(Heard),
     now: &mut dyn FnMut(&[f32], usize, bool) -> bool,
 ) -> Result<Option<(usize, Vec<f32>, usize)>, String> {
-    let no_mic = |e: cpal::Error| format!("The microphone does not work: {e}");
     let config = device.default_input_config().map_err(no_mic)?;
     let rate = config.sample_rate() as usize;
     let tape = Arc::new(Mutex::new(Vec::new()));
@@ -484,16 +527,7 @@ fn record(
         first,
         deaf: open.cloned(),
     };
-    let stream = match config.sample_format() {
-        SampleFormat::F32 => input.stream::<f32>(),
-        SampleFormat::I16 => input.stream::<i16>(),
-        SampleFormat::U16 => input.stream::<u16>(),
-        SampleFormat::I32 => input.stream::<i32>(),
-        SampleFormat::U8 => input.stream::<u8>(),
-        other => return Err(format!("The microphone gives {other} sound, which is not supported.")),
-    }
-    .map_err(no_mic)?;
-    stream.play().map_err(no_mic)?;
+    let stream = input.start(config.sample_format())?;
     if live.recv_timeout(Duration::from_secs(3)).is_ok() {
         say(Heard::Live);
     }
@@ -533,6 +567,20 @@ struct Input<'a> {
 }
 
 impl Input<'_> {
+    fn start(self, format: SampleFormat) -> Result<cpal::Stream, String> {
+        let stream = match format {
+            SampleFormat::F32 => self.stream::<f32>(),
+            SampleFormat::I16 => self.stream::<i16>(),
+            SampleFormat::U16 => self.stream::<u16>(),
+            SampleFormat::I32 => self.stream::<i32>(),
+            SampleFormat::U8 => self.stream::<u8>(),
+            other => return Err(format!("The microphone gives {other} sound, which is not supported.")),
+        }
+        .map_err(no_mic)?;
+        stream.play().map_err(no_mic)?;
+        Ok(stream)
+    }
+
     fn stream<T: SizedSample>(self) -> Result<cpal::Stream, cpal::Error>
     where
         f32: FromSample<T>,
@@ -547,7 +595,7 @@ impl Input<'_> {
                     .chunks(channels)
                     .map(|f| f.iter().map(|s| f32::from_sample_(*s)).sum::<f32>() / channels as f32)
                     .collect();
-                level.store((rms(&mono) * 9.0).min(1.0).to_bits(), Relaxed);
+                level.store(loudness(&mono).to_bits(), Relaxed);
                 let hears = deaf.as_ref().is_none_or(|d| !d.load(Relaxed));
                 if hears && let Ok(mut t) = tape.lock() {
                     let room = most.saturating_sub(t.len());

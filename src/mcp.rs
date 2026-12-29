@@ -91,7 +91,7 @@ pub fn tools(sessions: bool) -> Value {
     all
 }
 
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for c in bytes.chunks(3) {
@@ -170,7 +170,7 @@ const PACE: Duration = Duration::from_millis(15);
 const AT_IT: Duration = Duration::from_secs(600);
 
 /// Notes when Esc is pressed twice, as long as somebody holds what it returns.
-fn watch() -> Arc<Mutex<Option<Instant>>> {
+pub(crate) fn watch() -> Arc<Mutex<Option<Instant>>> {
     let seen = Arc::new(Mutex::new(None));
     let theirs = Arc::downgrade(&seen);
     std::thread::spawn(move || {

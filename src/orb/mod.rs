@@ -12,6 +12,7 @@ mod english;
 mod guide;
 pub mod kokoro;
 mod list;
+pub(crate) mod live;
 pub mod paint;
 mod pointed;
 pub mod speaker;
