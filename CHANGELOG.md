@@ -4,6 +4,11 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**Fixed**
+- "Go to YouTube" said in a private window opens a private window too, instead of your normal one with its history (Windows).
+- A drawing is no longer called failed on a slow computer only because looking at it took too long.
+- LibreWolf, Waterfox, Floorp and Thorium count as browsers.
+
 ## 0.14.0 (2026-12-29)
 
 It tells you on your phone when it needs you, repeats what it has learned, and shows what it did today. Scrolling works again right after you click the orb.
