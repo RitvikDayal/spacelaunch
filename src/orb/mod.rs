@@ -1872,7 +1872,7 @@ impl Orb {
     /// What runs keeps the permission it began with, so it ends here, also what only waits.
     fn set_mode(&mut self, mode: &str, label: &str) {
         self.halt();
-        (self.quick, self.peeking) = (None, None);
+        (self.quick, self.peeking, self.peeked) = (None, None, None);
         match config::change(|v| v["mode"] = mode.into()).and_then(|()| config::load()) {
             Ok(_) => self.show(State::Done, label),
             Err(e) => self.fail(&e),
@@ -1883,7 +1883,8 @@ impl Orb {
     fn renew(&mut self) {
         let now = config::changed();
         if now != self.settled && !self.working() {
-            (self.brain, self.quick, self.peeking) = (None, None, None);
+            (self.brain, self.quick) = (None, None);
+            (self.peeking, self.peeked) = (None, None);
             self.left = None;
             self.settled = now;
         }

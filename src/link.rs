@@ -7,7 +7,7 @@ use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, channel};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -131,9 +131,17 @@ pub fn did(app: &str, lines: &[String], private: bool) {
     let _ = send(json!({ "state": "thinking", "text": app, "did": lines, "private": private }));
 }
 
+/// The same clock for every process.
 pub fn now_ms() -> u64 {
-    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-    since.map_or(0, |t| t.as_millis() as u64)
+    // Since the start of the computer, so nobody can set it back.
+    #[cfg(windows)]
+    // SAFETY: it only reads a counter.
+    return unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
+    // shortcut: this one can be set back; a status held up by then can count for the next task.
+    #[cfg(not(windows))]
+    std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map_or(0, |t| t.as_millis() as u64)
 }
 
 /// Whether a status is about the task that began then, and not one before it that was

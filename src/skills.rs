@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::hand::{BROWSERS, is_browser};
-use crate::risk::is_secret;
+use crate::risk::tells_secret;
 use crate::sites;
 
 const LONGEST_RECALL: usize = 8000;
@@ -280,7 +280,7 @@ impl Memory {
         if note.is_empty() || note.chars().count() > LONGEST {
             return Err(format!("a note for an app has at most {LONGEST} characters"));
         }
-        if is_secret(&note) {
+        if tells_secret(&note) {
             return Err("that looks like a key or password, and every AI would get it".into());
         }
         let line = format!("- {note}");
@@ -292,11 +292,18 @@ impl Memory {
                 old.find("\n## ")
             };
             let (before, tasks) = old.split_at(first.unwrap_or(old.len()));
-            if before.lines().any(|l| l == line) {
-                return old.into();
+            // How much comes before it, up to where recall stops, less what recall adds.
+            let is_late = |before: usize| before + line.chars().count() + 200 > LONGEST_RECALL;
+            let mut above = 0;
+            for l in before.lines() {
+                if l == line {
+                    late = is_late(above);
+                    return old.into();
+                }
+                above += l.chars().count() + 1;
             }
             full = before.lines().filter(|l| l.starts_with("- ")).count() >= MOST;
-            late = before.chars().count() + line.chars().count() + 200 > LONGEST_RECALL;
+            late = is_late(before.chars().count());
             if full || late {
                 return old.into();
             }
@@ -506,6 +513,10 @@ mod tests {
         assert!(m.note("Excel", &"x".repeat(201)).is_err());
         let key = format!("my token is ghp_{}", "a1B2".repeat(10));
         assert!(m.note("Excel", &key).is_err() && !m.recall("Excel", "").contains("ghp_"));
+        for tells in ["password: hunter", "my API key is a1b2c3", "PIN = 1234"] {
+            assert!(m.note("Excel", tells).is_err(), "{tells}");
+        }
+        assert!(!crate::risk::tells_secret("the password is asked twice; never type it"));
         let before = fs::read_to_string(&path).unwrap();
         m.note("Excel", "always use tables").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), before, "it is there already");
@@ -537,6 +548,22 @@ mod tests {
         assert!(other.try_lock().is_err());
         drop((held, other));
         fs::remove_file(&path).unwrap();
+        fs::remove_dir(d).unwrap();
+    }
+
+    #[test]
+    fn a_note_that_is_there_but_never_read_is_told() {
+        let d = folder("late");
+        let m = Memory {
+            skills: Some(d.clone()),
+            notes: None,
+        };
+        let file = d.join("excel.md");
+        fs::write(&file, format!("{}\n- use tables\n", "x".repeat(8100))).unwrap();
+        assert!(m.note("Excel", "use tables").is_err());
+        fs::write(&file, "# Excel\n\n- use tables\n").unwrap();
+        assert!(m.note("Excel", "use tables").is_ok());
+        fs::remove_file(file).unwrap();
         fs::remove_dir(d).unwrap();
     }
 
