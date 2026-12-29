@@ -5,6 +5,9 @@ $ErrorActionPreference = 'Stop'
 $root = Resolve-Path "$PSScriptRoot\..\.."
 $version = [regex]::Match([IO.File]::ReadAllText("$root\Cargo.toml"), '(?m)^version = "(\d+\.\d+\.\d+)"').Groups[1].Value
 if (-not $version) { throw 'Cargo.toml has no version' }
+# The Store refuses a first number of 0, so its copy counts one higher: 0.14.2 is 1.14.2 there.
+$first, $rest = $version -split '\.', 2
+$version = "$([int] $first + 1).$rest"
 $to = "$root\target\installer"
 $folder = "$to\msix-$([guid]::NewGuid())"
 New-Item -ItemType Directory "$folder\store" -Force | Out-Null
