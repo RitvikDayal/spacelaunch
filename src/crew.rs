@@ -329,12 +329,22 @@ pub fn may_begin(said: &str) -> bool {
 
 /// Whether it is for later, and what is to be done then is still to be said or may go on.
 pub fn is_open(said: &str) -> bool {
+    config::load().is_ok_and(|c| goes_on(said, &c))
+}
+
+fn goes_on(said: &str, settings: &Config) -> bool {
     let said = crate::instant::plain(said);
     let is_time = || timetable::heard(&said).is_some_and(|(_, then)| then.is_empty());
     let begins = || WHEN.is_match(&said) || IN.captures(&said).is_some_and(|c| c.get(2).is_none()) || is_time();
+    // Only a task or a message can go on, unless what to wait for came last.
+    let is_later = |o| match o {
+        Order::After(_, then) | Order::In(_, then) | Order::Every(_, then) => {
+            matches!(*then, Order::Start { .. } | Order::Tell { .. }) && !AT_LAST.is_match(&said)
+        }
+        _ => false,
+    };
     // Also without sessions: what follows is not for now.
-    let is_later = |o| matches!(o, Order::After(..) | Order::In(..) | Order::Every(..));
-    begins() || config::load().is_ok_and(|c| heard(&said, &c).is_some_and(is_later))
+    begins() || heard(&said, settings).is_some_and(is_later)
 }
 
 /// Tell what the sessions have to say, as long as somebody listens.
@@ -1762,6 +1772,31 @@ mod tests {
         }
         let settings = config::parse(&json!({ "projects": [root] }).to_string()).unwrap();
         (root, settings)
+    }
+
+    #[test]
+    fn only_what_can_take_more_words_is_open() {
+        let (root, mut settings) = projects("open");
+        for open in [
+            "When the web session is done.",
+            "When the web session is done, start codex in web to update the client.",
+            "In 2 hours, tell the web session to run the tests.",
+            "Every day at 9, start claude in web to run the tests.",
+        ] {
+            assert!(goes_on(open, &settings), "{open}");
+        }
+        for whole in [
+            "Start codex in web to update the client after the api session is done.",
+            "Tell the api session to run the tests when the web session is done.",
+            "In 2 hours, stop the web session.",
+            "What's running?",
+        ] {
+            assert!(heard(whole, &settings).is_some(), "{whole}");
+            assert!(!goes_on(whole, &settings), "{whole}");
+        }
+        settings.projects.clear();
+        assert!(goes_on("In 2 hours.", &settings) && goes_on("Every day at 9.", &settings));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

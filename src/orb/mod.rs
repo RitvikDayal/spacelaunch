@@ -248,8 +248,9 @@ impl Early {
 
     /// Whether this part has to wait until all is said.
     fn holds(&mut self, said: &str) -> bool {
-        let start = said.trim_start().to_lowercase();
-        let adds = start.starts_with("then ") || start.starts_with("and then ");
+        let start = said.to_lowercase().replace(',', " ");
+        let mut words = start.split_whitespace().skip_while(|w| *w == "and");
+        let adds = words.next() == Some("then");
         // "Tell me when this is done" is whole: what follows is another request.
         let begins = crew::is_open(said) || until::is_open(said);
         self.later = begins || (adds || self.later) && !self.left.is_empty();
@@ -2699,7 +2700,7 @@ mod tests {
             let mut e = Early::default();
             assert!(e.holds(whole), "{whole}");
             assert!(!e.holds("Open Notepad."), "{whole}");
-            assert!(e.holds("Then press Publish."), "{whole}: that is for later");
+            assert!(e.holds("Then, press Publish."), "{whole}: that is for later");
         }
     }
 
