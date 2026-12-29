@@ -82,7 +82,15 @@ Our own test with one form in Edge on one Windows 11 PC, version 0.11.2, without
 2. **Follow the orb.** It tries your microphone, asks which AI to use, and has you practise once.
 3. **Say something.** "Scroll down" is a good start.
 
-**Already in Claude Code?** Give it hands, with the full path of the program:
+**Or let your AI agent set it up.** Paste this into Claude Code, Codex or Cursor:
+
+```
+Set up SpaceLaunch from https://ritvikdayal.github.io/spacelaunch/llms.txt
+```
+
+The guide has it ask you before it installs anything, then connect SpaceLaunch to that AI app.
+
+**Already installed?** Give Claude Code hands, with the full path of the program:
 
 ```
 claude mcp add --scope user spacelaunch -- PATH
