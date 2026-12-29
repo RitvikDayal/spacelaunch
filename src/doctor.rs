@@ -51,6 +51,9 @@ fn app(name: &str, found: Result<bool, String>, program: &str, needs: Option<&st
     }
 }
 
+/// Where a hint can be pasted.
+const SHELL: &str = if cfg!(windows) { " in PowerShell" } else { "" };
+
 /// How to run this in a terminal. The installer does not put the program on the PATH.
 fn command(what: &str) -> String {
     let me = std::env::current_exe().map_or("spacelaunch".into(), |p| p.display().to_string());
@@ -58,11 +61,10 @@ fn command(what: &str) -> String {
 }
 
 fn in_terminal(me: &str, what: &str) -> String {
-    match me.contains(' ') {
-        // PowerShell takes a quoted path for a text without the "&".
-        true if cfg!(windows) => format!("& \"{me}\" {what}"),
-        true => format!("\"{me}\" {what}"),
-        false => format!("{me} {what}"),
+    // Between single quotes a shell leaves every other character as it is.
+    match cfg!(windows) {
+        true => format!("& '{}' {what}", me.replace('\'', "''")),
+        false => format!("'{}' {what}", me.replace('\'', r"'\''")),
     }
 }
 
@@ -166,7 +168,7 @@ pub fn run() -> (String, bool) {
         Err(e) => {
             all.push(wrong(
                 "Settings",
-                format!("{e}. Open them with: {}", command("settings")),
+                format!("{e}. Open them{} with: {}", SHELL, command("settings")),
             ));
             return report(&all);
         }
@@ -189,7 +191,7 @@ pub fn run() -> (String, bool) {
     }
     all.push(fine(match link::is_open() {
         true => "The orb is open".to_string(),
-        false => format!("The orb is closed. Open it with: {}", command("orb")),
+        false => format!("The orb is closed. Open it{} with: {}", SHELL, command("orb")),
     }));
     report(&all)
 }
@@ -208,10 +210,12 @@ mod tests {
 
     #[test]
     fn a_hint_can_be_pasted_into_a_terminal() {
-        assert_eq!(in_terminal("/opt/spacelaunch", "orb"), "/opt/spacelaunch orb");
-        let spaced = in_terminal("/my apps/spacelaunch", "orb");
-        assert_eq!(spaced.trim_start_matches("& "), "\"/my apps/spacelaunch\" orb");
-        assert_eq!(spaced.starts_with('&'), cfg!(windows));
+        let hint = in_terminal("/R&D/Pat O'Brien/spacelaunch", "orb");
+        let wanted = match cfg!(windows) {
+            true => "& '/R&D/Pat O''Brien/spacelaunch' orb",
+            false => r"'/R&D/Pat O'\''Brien/spacelaunch' orb",
+        };
+        assert_eq!(hint, wanted);
     }
 
     #[test]

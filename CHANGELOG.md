@@ -5,7 +5,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 ## Unreleased
 
 **Fixed**
-- The hints of `spacelaunch doctor` can be pasted into a terminal as they are: they name the full path, because the installer does not make `spacelaunch` a command of its own.
+- The hints of `spacelaunch doctor` can be pasted into PowerShell, or a terminal on Mac and Linux, as they are: they name the full path, because the installer does not make `spacelaunch` a command of its own.
 
 ## 0.15.0 (2026-12-30)
 
