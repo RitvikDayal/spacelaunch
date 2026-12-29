@@ -81,6 +81,7 @@ const DRAWN: Duration = Duration::from_secs(2);
 /// How many lines that worked are kept.
 const WORKED: usize = 50;
 
+pub(crate) const LEFT_OUT: &str = "Later lines were not run.";
 pub const SAID_NO: &str = "the user said no";
 pub const STOPPED: &str = "stopped: the user pressed Esc twice";
 
@@ -99,7 +100,11 @@ pub enum Consent {
     NoAsk,
     /// Say what would happen; send nothing.
     DryRun,
+    /// Point at things and explain; press, type and open nothing.
+    Guide,
 }
+
+pub const ONLY_SHOWS: &str = "the user chose \"Only show me\", so nothing is pressed, typed or opened. Show the next step with `point` and say what to do there";
 
 pub type Ask = Box<dyn FnMut(&str) -> bool>;
 
@@ -742,11 +747,21 @@ fn did(worked: &VecDeque<String>, steps: &str) -> bool {
     })
 }
 
+#[derive(Clone)]
 pub struct Look {
     pub text: String,
     /// The same without places, for a model that gets no picture.
     pub plain: String,
     pub jpeg: Vec<u8>,
+}
+
+impl Look {
+    /// The same controls and picture, but for a text cursor that blinks.
+    pub fn is_same(&self, other: &Look) -> bool {
+        const CURSOR: usize = 40;
+        let whole = [vec![(0, 0), (i64::MAX / 2, i64::MAX / 2)]];
+        self.text == other.text && !differs(&self.jpeg, &other.jpeg, &whole, CURSOR)
+    }
 }
 
 pub struct Hand {
@@ -759,6 +774,8 @@ pub struct Hand {
     pub front: bool,
     ask: Ask,
     consent: Consent,
+    /// What the settings say by now: the user can change it while lines run.
+    pub live: Box<dyn FnMut() -> Consent>,
     rules: Rules,
     /// The model counts places in thousandths of the screenshot, not in pixels.
     pub thousandths: bool,
@@ -768,6 +785,10 @@ pub struct Hand {
     in_text: bool,
     /// Text typed since the last Return, so a command cannot arrive in pieces.
     typed: String,
+    /// A key or password is part of that.
+    typed_secret: bool,
+    /// What was typed after the last one, which can be the start of another.
+    after_secret: Vec<String>,
     /// Nothing but waiting came after the last typing.
     just_typed: bool,
     /// That was put in a field directly, which does not need the keyboard.
@@ -783,6 +804,9 @@ pub struct Hand {
     menu: bool,
     /// Every line that worked since this was last taken, by name where there is one.
     pub did: Vec<String>,
+    /// The user said no to something since this was last taken. The text of an
+    /// answer cannot tell: an app can have a button with these words.
+    pub said_no: bool,
     /// A private window was open around some of its lines, so none are saved for later.
     pub private: bool,
 }
@@ -818,11 +842,14 @@ impl Hand {
             front: true,
             ask,
             consent,
+            live: Box::new(move || consent),
             rules,
             thousandths: false,
             seen: None,
             in_text: false,
             typed: String::new(),
+            typed_secret: false,
+            after_secret: Vec::new(),
             just_typed: false,
             just_filled: false,
             looked: None,
@@ -831,6 +858,7 @@ impl Hand {
             worked: VecDeque::new(),
             menu: false,
             did: vec![],
+            said_no: false,
             private: false,
         })
     }
@@ -1049,6 +1077,9 @@ impl Hand {
         if self.seen.is_none() {
             return Err("look first".into());
         }
+        if self.consent == Consent::Guide {
+            return Err(ONLY_SHOWS.into());
+        }
         if self.consent == Consent::DryRun {
             return Ok(self.rehearse(steps));
         }
@@ -1064,6 +1095,7 @@ impl Hand {
             if let Some(t) = typed.take()
                 && !self.confirm(t, &mut out)
             {
+                out += &format!("{LEFT_OUT}\n");
                 break;
             }
             let (r, step) = match next {
@@ -1111,7 +1143,7 @@ impl Hand {
                 },
                 other => other,
             };
-            let settled = self.settle_on(step, true);
+            let settled = self.still_may().and_then(|()| self.settle_on(step, true));
             // It is from before what this line does.
             self.peeked = None;
             let (line, cmd) = match settled {
@@ -1185,6 +1217,9 @@ impl Hand {
                     if arrived == Arrived::Once {
                         typed = Some(t);
                     } else if !self.note_arrived(t, arrived == Arrived::Yes, &mut out) {
+                        if steps.peek().is_some() {
+                            out += &format!("{LEFT_OUT}\n");
+                        }
                         break;
                     }
                 }
@@ -1229,7 +1264,7 @@ impl Hand {
             self.did.push(t.by_name);
         } else {
             *out += &format!(
-                "UNCONFIRMED: {r}: sent, but the app does not show that text. Check the screenshot.\n{}Later lines were not run.\n",
+                "UNCONFIRMED: {r}: sent, but the app does not show that text. Check the screenshot.\n{}",
                 self.seen.as_ref().map_or(String::new(), |v| v.choosing(&t.line))
             );
         }
@@ -1437,6 +1472,8 @@ impl Hand {
     /// screen as it is now.
     fn rehearse(&mut self, steps: impl Iterator<Item = Result<(String, Step), String>>) -> String {
         let mut out = String::from("DRY RUN: nothing was sent to the app.\n");
+        // Typed so far, and can be the start of a key.
+        let mut parts: Vec<String> = Vec::new();
         for next in steps {
             let (raw, step) = match next {
                 Ok(s) => s,
@@ -1445,6 +1482,13 @@ impl Hand {
                     break;
                 }
             };
+            // The rest of a key looks like any other text.
+            let types = raw.starts_with("type ") || raw.strip_prefix("press ").is_some_and(|k| k.chars().count() == 1);
+            // Nor may the first part be there when the rest comes with a later call.
+            let begins = risk::may_begin_secret(raw.trim_end_matches('"'));
+            let goes_on = || self.typed_makes("", risk::may_begin_secret);
+            let mut hides = risk::is_secret(&raw) || types && (self.typed_secret || begins || goes_on());
+            let mut raw = if hides { HIDDEN.into() } else { raw };
             if let Step::Draw(strokes) = &step {
                 match self.may_draw(strokes) {
                     Ok(_) => out += &format!("would draw {} strokes\n", strokes.len()),
@@ -1463,8 +1507,21 @@ impl Hand {
                 out += &format!("would look for it first: {raw}\n");
                 continue;
             };
+            let secret = self.is_secret(&line, &cmd);
+            if secret || self.makes(&line, &cmd, risk::may_begin_secret) {
+                (hides, raw) = (true, HIDDEN.into());
+            }
+            if secret {
+                for part in parts.drain(..) {
+                    out = out.replace(&format!(": {part}\n"), &format!(": {HIDDEN}\n"));
+                    out = out.replace(&format!(": {part}: "), &format!(": {HIDDEN}: "));
+                }
+            } else if matches!(line, Line::Type { .. } | Line::TypeElement { .. } | Line::Press { .. }) {
+                parts.extend([shorten(&describe(&line)), raw.clone()]);
+            }
             match self.needs_yes(&line, &cmd) {
                 Ok(None) => out += &format!("would run: {raw}\n"),
+                Ok(Some((_, why))) if hides => out += &format!("would ask first: {HIDDEN}: {why}\n"),
                 Ok(Some((what, why))) => out += &format!("would ask first: {}: {why}\n", shorten(&what)),
                 Err(e) => {
                     out += &format!("would fail: {raw}: {e}\n");
@@ -1513,12 +1570,14 @@ impl Hand {
                 self.app
             );
             if !(self.ask)(&question) {
+                self.said_no = true;
                 return Err(format!(
                     "{SAID_NO}. Do not retry it another way; ask them what they want"
                 ));
             }
             places = self.may_draw(strokes)?;
         }
+        self.still_may()?;
         link::tell(State::Acting, "Drawing", None);
         self.count += 1;
         let before = self.wire.0.borrow().jpeg.clone();
@@ -1539,6 +1598,8 @@ impl Hand {
     /// Draw with a pen of our own, or with the user's `real` mouse.
     fn stroke(&mut self, places: &[Stroke], real: bool) -> Result<(), String> {
         self.wait_let_go()?;
+        // The user can have chosen another mode during the wait.
+        self.still_may()?;
         if real {
             platform::show(&self.app);
         }
@@ -1571,7 +1632,7 @@ impl Hand {
             looks += 1;
             std::thread::sleep(SETTLE);
             self.view()?;
-            let is_other = differs(before, &self.wire.0.borrow().jpeg, strokes);
+            let is_other = differs(before, &self.wire.0.borrow().jpeg, strokes, 8);
             seen = if is_other { seen + 1 } else { 0 };
         }
         Ok(seen >= 4)
@@ -1590,19 +1651,70 @@ impl Hand {
 
     /// Keep what was typed since the last Return, for the shell-text rule.
     fn note_typed(&mut self, line: &Line, cmd: &Command) {
-        match line {
+        let secret = self.is_secret(line, cmd);
+        self.typed_secret |= secret;
+        let text = match line {
             Line::TypeElement {
                 text, replace: true, ..
-            } => self.typed.clone_from(text),
-            Line::Type { text } | Line::TypeElement { text, .. } => self.typed.push_str(text),
+            } => {
+                self.typed.clear();
+                self.after_secret.clear();
+                self.typed_secret = secret;
+                text
+            }
+            Line::Type { text } | Line::TypeElement { text, .. } => text,
             Line::Press { .. } => match cmd.keys.as_deref() {
-                Some([k]) if k == "return" => self.typed.clear(),
-                Some([k]) if k == "space" => self.typed.push(' '),
-                Some([k]) if k.chars().count() == 1 => self.typed.push_str(k),
-                _ => {}
+                Some([k]) if k == "return" => {
+                    self.typed.clear();
+                    self.after_secret.clear();
+                    self.typed_secret = false;
+                    return;
+                }
+                Some([k]) if k == "space" => " ",
+                Some([k]) if k.chars().count() == 1 => k,
+                _ => return,
             },
-            _ => {}
+            _ => return,
+        };
+        self.typed.push_str(text);
+        match secret {
+            true => self.after_secret.clear(),
+            false => self.after_secret.push(text.into()),
         }
+    }
+
+    /// Whether this line types a key or password, or what makes one with the text before it.
+    /// The rest of one that was allowed is none, but another one is.
+    fn is_secret(&self, line: &Line, cmd: &Command) -> bool {
+        self.makes(line, cmd, risk::is_secret)
+    }
+
+    /// Whether what this line types is that, by itself or with the text before it.
+    fn makes(&self, line: &Line, cmd: &Command, is: fn(&str) -> bool) -> bool {
+        let text = match (line, cmd.keys.as_deref()) {
+            (
+                Line::TypeElement {
+                    text, replace: true, ..
+                },
+                _,
+            ) => return is(text),
+            (Line::Type { text } | Line::TypeElement { text, .. }, _) => text,
+            (_, Some([k])) if k.chars().count() == 1 => k,
+            _ => return false,
+        };
+        is(text) || self.typed_makes(text, is)
+    }
+
+    fn typed_makes(&self, text: &str, is: fn(&str) -> bool) -> bool {
+        // The key can begin with any of the pieces, right after a word.
+        const PIECES: usize = 64;
+        let all = self.after_secret.concat() + text;
+        let mut from = all.len() - text.len();
+        let starts = self.after_secret.iter().rev().take(PIECES).map(|p| {
+            from -= p.len();
+            from
+        });
+        is(&all) || starts.into_iter().any(|at| is(&all[at..]))
     }
 
     /// What the app's fields hold, before or after a line types; None when it
@@ -1644,6 +1756,15 @@ impl Hand {
         Arrived::No
     }
 
+    /// Err when the user changed since this call began how much may be done.
+    fn still_may(&mut self) -> Result<(), String> {
+        match (self.live)() {
+            c if c == self.consent => Ok(()),
+            Consent::Guide => Err(ONLY_SHOWS.into()),
+            _ => Err("the user changed just now what you may do without asking; look again".into()),
+        }
+    }
+
     /// Err when the rules or the user say no.
     fn permit(&mut self, line: &Line, cmd: &Command) -> Result<(), String> {
         self.check_stop()?;
@@ -1657,6 +1778,7 @@ impl Hand {
                 self.app
             );
             if !(self.ask)(&question) {
+                self.said_no = true;
                 return Err(format!(
                     "{SAID_NO}. Do not retry it another way; ask them what they want"
                 ));
@@ -1668,11 +1790,11 @@ impl Hand {
                 line,
                 Line::PressElement { .. } | Line::TypeElement { .. } | Line::Click { .. } | Line::Double { .. }
             );
-            if self.needs_yes(line, cmd)? != Some((what, why)) || !own_control && self.surroundings(line)? != before {
+            if self.needs_yes(line, cmd)? != Some((what, why)) || !own_control && !self.is_still(line, &before)? {
                 return Err("the app changed while the user was deciding; look again".into());
             }
         }
-        Ok(())
+        self.still_may()
     }
 
     fn run(&mut self, raw: &str, line: &Line, cmd: &Command) -> Result<(), String> {
@@ -1773,6 +1895,8 @@ impl Hand {
         if self.just_filled && matches!(line, Line::Press { .. }) {
             self.has_keyboard()?;
         }
+        // The user can have chosen another mode during the waits.
+        self.still_may()?;
         let seen = self.seen.as_ref().ok_or("look first")?;
         link::tell(State::Acting, &shorten(&seen.saying(line)), seen.on_screen(line));
         self.count += 1;
@@ -1829,18 +1953,39 @@ impl Hand {
         )
     }
 
+    /// The keyboard comes back to the app a moment after the answer.
+    fn is_still(&mut self, line: &Line, before: &[String]) -> Result<bool, String> {
+        for _ in 0..5 {
+            if self.surroundings(line)? == before {
+                return Ok(true);
+            }
+            std::thread::sleep(SETTLE);
+        }
+        Ok(false)
+    }
+
     /// What must stay the same while the user decides about a key or a drag.
     fn surroundings(&mut self, line: &Line) -> Result<Vec<String>, String> {
         let after_typing = self.just_typed && matches!(line, Line::Press { .. });
         let typed = self.typed.clone();
         let now = self.read()?;
         let field = after_typing.then(|| now.around(&typed)).flatten();
-        Ok(field.unwrap_or_else(|| now.outline()))
+        let mut all = field.unwrap_or_else(|| now.outline());
+        // The text goes to where the keyboard is.
+        if matches!(line, Line::Type { .. }) {
+            let held = now.elements.iter().filter(|e| e.focused);
+            all.extend(held.map(|e| format!("keyboard in {} {:?}", risk::describe(e), (e.x, e.y, e.w, e.h))));
+        }
+        Ok(all)
     }
 
     /// (what, why) when this line needs the user's yes; Err when it may not run.
     fn needs_yes(&mut self, line: &Line, cmd: &Command) -> Result<Option<(String, String)>, String> {
         let mut what = describe(line);
+        let secret = self.is_secret(line, cmd);
+        if secret {
+            what = format!("type {HIDDEN}");
+        }
         if let (Line::Type { text } | Line::TypeElement { text, .. }, false) = (line, self.typed.is_empty()) {
             let whole = Command {
                 text: Some(format!("{}{text}", self.typed)),
@@ -1856,6 +2001,10 @@ impl Hand {
                 Action::Confirm => Ok(Some((what, v.reason))),
                 Action::Allow => Ok(None),
             };
+        }
+        let looks_secret = "what it types looks like a secret";
+        if secret && !matches!(line, Line::TypeElement { .. }) {
+            return Ok(Some((what, looks_secret.into())));
         }
         let seen = self.seen.clone().ok_or("look first")?;
         let named =
@@ -1885,7 +2034,7 @@ impl Hand {
                     .find(twin)
                     .ok_or("that control changed or is gone; look again")?;
                 // The same button can now belong to another question or another row.
-                if same.dialog != el.dialog || (risk::reason(el).is_some() && now.row(el) != seen.row(el)) {
+                if same.dialog != el.dialog || ((secret || risk::reason(el).is_some()) && now.row(el) != seen.row(el)) {
                     return Err("what is around that control changed; look again".into());
                 }
                 let verb = if matches!(line, Line::TypeElement { .. }) {
@@ -1893,7 +2042,11 @@ impl Hand {
                 } else {
                     "press".into()
                 };
-                named(el, &verb)
+                let risky = named(el, &verb);
+                if secret && risky.as_ref().is_none_or(|(_, why)| why != risk::OWN_WORD) {
+                    return Ok(Some((format!("{verb} {}", risk::describe(el)), looks_secret.into())));
+                }
+                risky
             }
             Line::Click { .. } | Line::Double { .. } | Line::Drag { .. } | Line::Scroll { .. } => {
                 let now = self.view()?;
@@ -1972,7 +2125,11 @@ impl Hand {
                     }
                 }
                 if has("return") && !self.typed.is_empty() {
-                    what += &format!(" after typing {:?}", self.typed);
+                    let typed = match self.typed_secret {
+                        true => HIDDEN.into(),
+                        false => quoted(&self.typed),
+                    };
+                    what += &format!(" after typing {typed}");
                 }
                 // In a text field Backspace only takes back typing.
                 let harmless = !self.rules.needs_risk_check(cmd, &[]) || has("backspace") && self.in_text;
@@ -1990,9 +2147,8 @@ fn edits(el: &AxElement) -> bool {
 
 /// Whether two pictures differ around these strokes. Elsewhere a text cursor
 /// blinks or a video plays. A picture that cannot be read counts as changed.
-fn differs(before: &[u8], after: &[u8], strokes: &[Stroke]) -> bool {
+fn differs(before: &[u8], after: &[u8], strokes: &[Stroke], pixels: usize) -> bool {
     const AROUND: i64 = 12;
-    const PIXELS: usize = 8;
     const BY: u8 = 40;
     if before == after {
         return false;
@@ -2018,7 +2174,7 @@ fn differs(before: &[u8], after: &[u8], strokes: &[Stroke]) -> bool {
     let (across, down) = (span(|p| p.0, width), span(|p| p.1, height));
     let is_other = |i: usize| (i * 3..i * 3 + 3).any(|c| old[c].abs_diff(new[c]) > BY);
     let places = down.flat_map(|y| across.clone().map(move |x| y * width + x));
-    places.filter(|i| is_other(*i)).nth(PIXELS).is_some()
+    places.filter(|i| is_other(*i)).nth(pixels).is_some()
 }
 
 /// Places on the picture of the app as pixels of the screen.
@@ -2188,9 +2344,19 @@ fn shorten(what: &str) -> String {
     }
 }
 
+const HIDDEN: &str = "a key or password";
+
+/// Without a secret: a question can be on a screen that others see.
+fn quoted(text: &str) -> String {
+    match risk::is_secret(text) {
+        true => HIDDEN.into(),
+        false => format!("{text:?}"),
+    }
+}
+
 fn describe(line: &Line) -> String {
     match line {
-        Line::Type { text } | Line::TypeElement { text, .. } => format!("type {text:?}"),
+        Line::Type { text } | Line::TypeElement { text, .. } => format!("type {}", quoted(text)),
         Line::Press { keys } => format!("press {}", keys.join("+")),
         Line::Click { x, y, button, count } => format!("{button:?}-click x{count} at {x}, {y}").to_lowercase(),
         Line::Wait { .. } => "wait".into(),
@@ -2290,9 +2456,9 @@ mod tests {
         };
         let stroke = [vec![(20, 20), (60, 30)]];
         let (blank, near, far) = (picture(None), picture(Some((30, 20))), picture(Some((150, 80))));
-        assert!(differs(&blank, &near, &stroke));
-        assert!(!differs(&blank, &far, &stroke) && !differs(&blank, &blank, &stroke));
-        assert!(differs(&blank, b"no picture", &stroke));
+        assert!(differs(&blank, &near, &stroke, 8));
+        assert!(!differs(&blank, &far, &stroke, 8) && !differs(&blank, &blank, &stroke, 8));
+        assert!(differs(&blank, b"no picture", &stroke, 8));
     }
 
     #[test]

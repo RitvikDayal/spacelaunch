@@ -11,6 +11,7 @@ pub const BY_ORB: &str = "SPACELAUNCH_BY_ORB";
 mod english;
 mod guide;
 pub mod kokoro;
+mod list;
 pub mod paint;
 mod pointed;
 pub mod speaker;
@@ -36,7 +37,7 @@ use crate::agent::Model;
 use crate::config::{self, Agent, Config};
 use crate::crew;
 use crate::diary::{self, What};
-use crate::hand::Consent;
+use crate::hand::{Consent, is_browser};
 use crate::instant::{self, Overheard, PEEK, Plan};
 use crate::keys;
 use crate::limits;
@@ -44,6 +45,7 @@ use crate::link::{self, News, State};
 use crate::phone;
 use crate::platform::{self, ASK_SECONDS};
 use crate::practice::{Doing, NOT_KEPT, Practice};
+use crate::sites;
 use crate::timetable;
 use crate::until;
 use crate::updates::{self, Way};
@@ -265,7 +267,9 @@ impl Early {
         let adds = words.next() == Some("then");
         // "Tell me when this is done" is whole: what follows is another request.
         let repeats = cfg!(windows) && timetable::heard(&instant::plain(said)).is_some();
-        let begins = repeats || crew::is_open(said) || until::is_open(said);
+        let mails = crate::sites::may_begin_mail(said);
+        let notes = instant::may_begin_note(said);
+        let begins = repeats || mails || notes || crew::is_open(said) || until::is_open(said);
         self.later = begins || (adds || self.later) && !self.left.is_empty();
         let holds = self.later
             || diary::is_asked(said)
@@ -292,6 +296,8 @@ impl Early {
 struct Question {
     reply: Sender<bool>,
     text: String,
+    /// The orb's own AI asks, not another app's.
+    ours: bool,
     /// When it came up on the orb.
     since: Instant,
     /// When it was sent; the other side stops waiting ASK_SECONDS later.
@@ -333,9 +339,10 @@ const JUST: Duration = Duration::from_secs(15);
 
 /// From the other AI sessions on this computer. The number says which stop it came after.
 enum Crew {
-    Answer(u64, Result<String, String>),
-    /// It was about something else.
-    Not(u64, String, Option<isize>),
+    /// True for a task of a list.
+    Answer(u64, Result<String, String>, bool),
+    /// It was about something else. True when its turn had come, so nothing goes before it.
+    Not(u64, Next, bool),
     News(String),
     /// What a request waited for happened: the news and the request.
     Then(String, Next),
@@ -356,6 +363,21 @@ struct Next {
     /// Not looked at yet whether it is for the other sessions, and whether a
     /// video can have said it.
     order: Option<bool>,
+    /// Which one it is of a list, and how many there are. It goes on where the one before ended.
+    of: Option<(usize, usize)>,
+}
+
+impl Next {
+    fn new(said: String, front: Option<isize>) -> Next {
+        Next {
+            said,
+            front,
+            knew: false,
+            shown: Vec::new(),
+            order: None,
+            of: None,
+        }
+    }
 }
 
 struct Orb {
@@ -434,6 +456,12 @@ struct Orb {
     /// What was last said about them, until the AI answers. Not `answer` itself:
     /// a question mark there has the next request taken for a reply.
     crew_said: String,
+    /// The user said no to something in this task of a list.
+    refused: bool,
+    /// The last step of the orb's AI was not done.
+    undone: bool,
+    /// When the task at hand began, as `link::now_ms`.
+    began: u64,
     keys: Receiver<GlobalHotKeyEvent>,
     /// Dropping it would give the shortcut back.
     _manager: Option<GlobalHotKeyManager>,
@@ -696,6 +724,9 @@ impl Orb {
             download: None,
             phone: phone::Watch::default(),
             crew_said: String::new(),
+            refused: false,
+            undone: false,
+            began: 0,
             keys,
             _manager: manager,
             press: Press::default(),
@@ -800,6 +831,11 @@ impl Orb {
         let done = if to.is_some() { g.save() } else { g.end() };
         // What failed is said on the orb's own words, so the page has to go.
         let failed = done.err();
+        // To practise is to let it type.
+        let to = match to {
+            Some(Step::Practice) if config::load().is_ok_and(|c| c.mode == Consent::Guide) => Some(Step::Ready),
+            to => to,
+        };
         match to {
             Some(step) if failed.is_none() => g.turn(step),
             _ => self.guide = None,
@@ -966,7 +1002,7 @@ impl Orb {
                 Some(Overheard::Stop | Overheard::No) => self.answer(false),
                 Some(Overheard::Request) => {
                     self.shown = self.pointed.take(Some(pointed::OLD));
-                    if self.order(&t, true) {
+                    if self.order(&t, true, None) {
                         self.note_asked(&t);
                     } else {
                         self.submit(&t, true);
@@ -1064,7 +1100,7 @@ impl Orb {
     fn peek(&mut self) {
         self.peeked = None;
         let app = self.front.and_then(platform::app_of);
-        let may = config::load().is_ok_and(|c| c.mode == Consent::NoAsk);
+        let may = may_peek(config::load().map(|c| c.mode));
         let Ok(quick) = self.wake_quick() else { return };
         if let Some(app) = app.filter(|_| may)
             && quick.ask(&brain::message(PEEK, Some(&app), "")).is_ok()
@@ -1104,26 +1140,21 @@ impl Orb {
     /// False when it could not be handed over. `overheard`: see `order`.
     fn submit(&mut self, request: &str, overheard: bool) -> bool {
         self.speaker.hush();
-        if diary::is_asked(request) {
-            self.typing = None;
-            if self.open_settings(&["activity"]) {
-                // Else the user's own window goes back in front of it.
-                self.front = None;
-                self.show(State::Done, "It is on the page Activity of the settings.");
-            }
-            return true;
+        if let Some(done) = self.about_me(request, overheard) {
+            return done;
         }
-        if limits::is_asked(request) {
-            self.typing = None;
-            self.say(&limits::answer());
-            return true;
+        // "No, the other one" goes on, but a plain "no" does not.
+        self.refused |= self.is_asked() && instant::is_plain_no(request);
+        // To a question it can be the answer.
+        if !self.is_asked()
+            && let Some(tasks) = list::tasks(request)
+        {
+            return self.work_through(tasks, overheard);
         }
         // Sessions need no screen, so this never waits for what is on it.
         let waiting = self.next.len();
-        let took = self.wait_for(request, overheard)
-            || self.order(request, overheard)
-            || self.repeat(request, overheard)
-            || self.submit_here(request);
+        let lined_up = self.lined_up(request, overheard, None);
+        let took = lined_up.unwrap_or_else(|| self.submit_here(request));
         // What waits is noted when it starts: the steps until then are not for it.
         if took && self.next.len() == waiting {
             self.note_asked(request);
@@ -1131,28 +1162,172 @@ impl Orb {
         took
     }
 
+    /// None when it is something else; false when it could not be done.
+    fn about_me(&mut self, request: &str, overheard: bool) -> Option<bool> {
+        if diary::is_asked(request) {
+            self.typing = None;
+            if self.open_settings(&["activity"]) {
+                // Else the user's own window goes back in front of it.
+                self.front = None;
+                self.show(State::Done, "It is on the page Activity of the settings.");
+            }
+            return Some(true);
+        }
+        if limits::is_asked(request) {
+            self.typing = None;
+            self.say(&limits::answer());
+            return Some(true);
+        }
+        if let Some((note, site)) = instant::note_for_app(request)
+            && let Some(kept) = self.keep_note(&note, site, overheard)
+        {
+            return Some(kept);
+        }
+        None
+    }
+
+    /// None when this was not for later or for the other sessions; false when it was refused.
+    /// `turn`: it waited, and this is it.
+    fn lined_up(&mut self, request: &str, overheard: bool, turn: Option<&Next>) -> Option<bool> {
+        if self.wait_for(request, overheard, turn) || self.order(request, overheard, turn) {
+            return Some(true);
+        }
+        self.repeat(request, overheard)
+    }
+
+    /// Do one after the other. One that fails ends the list, because the others can build on it.
+    fn work_through(&mut self, tasks: Vec<String>, overheard: bool) -> bool {
+        let all = tasks.len();
+        let settings = config::load();
+        let waits = |t: &String| {
+            cfg!(windows) && until::heard_then(t).is_some() || settings.as_ref().is_ok_and(|s| crew::is_for_later(t, s))
+        };
+        let refused = match all {
+            _ if settings.as_ref().is_ok_and(|c| c.mode == Consent::Guide) => {
+                "While I only show you, give me one task at a time.".into()
+            }
+            _ if tasks.iter().any(waits) => "A list cannot wait for something. Say that task on its own.".into(),
+            0 => "Everything on that list is ticked.".into(),
+            _ if all + self.next.len() > list::LONGEST => {
+                format!("That is too much at once. Give me up to {} tasks.", list::LONGEST)
+            }
+            _ => String::new(),
+        };
+        if !refused.is_empty() {
+            self.show(State::Stopped, refused);
+            return false;
+        }
+        // A no or a failure of what the AI still does would count for the list.
+        let waits = self.working() || self.must_wait(&tasks[0]);
+        let front = self.front;
+        let mut list = tasks.into_iter().enumerate().map(|(i, said)| Next {
+            order: Some(overheard),
+            of: Some((i + 1, all)),
+            ..Next::new(said, front)
+        });
+        let first = if waits { None } else { list.next() };
+        self.next.extend(list);
+        let Some(first) = first else {
+            self.show(State::Thinking, format!("After this: {all} tasks, one by one"));
+            return true;
+        };
+        self.note_asked(&first.said);
+        self.begin(first)
+    }
+
+    /// Whether more tasks of the list follow the one at hand.
+    fn list_goes_on(&self) -> bool {
+        self.next.front().and_then(|n| n.of).is_some_and(|(i, _)| i > 1)
+    }
+
+    /// Start what waited, or the first of a list.
+    fn begin(&mut self, n: Next) -> bool {
+        let before = std::mem::replace(&mut self.front, n.front);
+        (self.refused, self.undone, self.began) = (false, false, link::now_ms());
+        let done = match n.order {
+            Some(overheard) => match self.about_me(&n.said, overheard) {
+                None => self.lined_up(&n.said, overheard, Some(&n)),
+                done => done,
+            },
+            None => None,
+        };
+        let ok = if let Some(done) = done {
+            if self.state == State::Stopped && !self.next.is_empty() {
+                let why = self.text.clone();
+                self.fail(&why);
+            }
+            done
+        } else if (n.of.is_none() || n.front != before) && n.front.is_some_and(|w| !desk::raise(w)) {
+            // It is about the window the user was in then, not another one of that app.
+            self.fail(&format!("The window for \u{201c}{}\u{201d} is closed.", n.said));
+            false
+        } else {
+            self.shown = n.shown;
+            let ok = self.run(&n.said);
+            if ok && let Some((i, all)) = n.of {
+                self.show(State::Thinking, format!("{i} of {all}: {}", n.said));
+            }
+            ok
+        };
+        self.front = before;
+        ok
+    }
+
+    /// "In this app, always ...": every AI gets it with the app the user is in, or the site.
+    /// None when it is not known which app that is, so an AI has to see to it.
+    fn keep_note(&mut self, note: &str, of_site: bool, overheard: bool) -> Option<bool> {
+        let window = self.front?;
+        let app = platform::app_of(window)?;
+        // Of this window, not of the one that is on top by now.
+        let titles = platform::windows_of(&app);
+        let title = titles
+            .into_iter()
+            .find(|(h, _)| *h == window)
+            .map_or(String::new(), |w| w.1);
+        let site = if is_browser(&app) { sites::shown(&title) } else { None };
+        let kept = match site.or((!of_site).then_some(&*app)) {
+            // It stays for good, and a video can have said it.
+            _ if overheard => Err("Click me and type that, or turn hands-free off and say it again.".into()),
+            // For the browser it would count on every page.
+            None => Err("I can keep notes only for sites I know by name, and not for this one.".into()),
+            Some(about) => config::load()
+                .and_then(|c| c.memory().note(about, note))
+                .map(|_| format!("Noted for {about}: {note}")),
+        };
+        let ok = kept.is_ok();
+        match kept {
+            Ok(said) => {
+                self.typing = None;
+                self.say(&said);
+            }
+            Err(e) => self.show(State::Stopped, e),
+        }
+        Some(ok)
+    }
+
     /// For the page Activity.
     fn note_asked(&self, said: &str) {
         diary::note(self.front, What::Asked(said.into()));
     }
 
-    /// Whether this was "every weekday at 9, refresh my report", for the app the user is in.
-    fn repeat(&mut self, request: &str, overheard: bool) -> bool {
+    /// "Every weekday at 9, refresh my report", for the app the user is in. None when it is
+    /// something else; false when it was refused.
+    fn repeat(&mut self, request: &str, overheard: bool) -> Option<bool> {
         let said = instant::plain(request);
-        let Some((when, task)) = timetable::heard(&said).filter(|(_, task)| cfg!(windows) && !task.is_empty()) else {
-            return false;
-        };
+        let (when, task) = timetable::heard(&said).filter(|(_, task)| cfg!(windows) && !task.is_empty())?;
         let looked = self.look_at(task);
         let is_known = runs_alone(&looked);
         // "Every Monday should be red" is about what is on the screen.
         if when.is_none() && !is_known {
-            return false;
+            return None;
         }
-        self.typing = None;
         let own = looked.app.as_deref().map(platform::windows_of).unwrap_or_default();
         let title = own.into_iter().find(|(w, _)| Some(*w) == self.front).map(|(_, t)| t);
         let added = match (when, looked.app.zip(title)) {
             _ if overheard => Err("Click me and type that, or turn hands-free off and say it again.".into()),
+            _ if config::load().is_ok_and(|c| c.mode == Consent::Guide) => {
+                Err("You chose \"Only show me\", so nothing repeats. Right-click me to change that.".into())
+            }
             (None, _) => Err("Say the days and the time first: \"every Friday at 5 pm, ...\".".into()),
             (_, None) => Err("Say that while you are in the app it is for, and not in a private window.".into()),
             _ if !is_known => Err(format!(
@@ -1172,15 +1347,19 @@ impl Orb {
                 timetable::add(new).map(|()| said)
             }
         };
+        let ok = added.is_ok();
         match added {
-            Ok(said) => self.say(&said),
+            Ok(said) => {
+                self.typing = None;
+                self.say(&said);
+            }
             Err(e) => self.show(State::Stopped, e),
         }
-        true
+        Some(ok)
     }
 
     /// Whether this was "tell me when this is done"; it is on its way then.
-    fn wait_for(&mut self, request: &str, overheard: bool) -> bool {
+    fn wait_for(&mut self, request: &str, overheard: bool, turn: Option<&Next>) -> bool {
         // With sessions on, crew.rs drops this together with what waits for them.
         if until::is_forget(request) && config::load().is_ok_and(|c| c.projects.is_empty()) {
             self.typing = None;
@@ -1205,8 +1384,10 @@ impl Orb {
             }
         };
         self.show(State::Thinking, request);
-        let (to, ctx, request) = (self.crew.0.clone(), self.ctx.clone(), request.to_string());
+        let (to, ctx) = (self.crew.0.clone(), self.ctx.clone());
         let (begun, stops, front) = (self.orders.begin(), self.orders.stops.clone(), self.front);
+        let (next, its_turn) = self.if_not(request, turn);
+        let listed = next.of.is_some();
         let shown = self.shown.clone();
         std::thread::spawn(move || {
             let (later, wake) = (to.clone(), ctx.clone());
@@ -1221,6 +1402,7 @@ impl Orb {
                             knew: false,
                             shown,
                             order: Some(overheard),
+                            of: None,
                         },
                     ),
                     Some(then) => Crew::News(format!("{n} So this was not done: \u{201c}{then}\u{201d}.")),
@@ -1235,15 +1417,16 @@ impl Orb {
                 return;
             }
             let _ = to.send(match said {
-                Ok(None) => Crew::Not(begun, request, front),
+                Ok(None) => Crew::Not(begun, next, its_turn),
                 Ok(Some(said)) => Crew::Answer(
                     begun,
                     Ok(match promise {
                         Some(then) => format!("{said} Then I do this: \u{201c}{then}\u{201d}."),
                         None => said,
                     }),
+                    listed,
                 ),
-                Err(e) => Crew::Answer(begun, Err(e)),
+                Err(e) => Crew::Answer(begun, Err(e), listed),
             });
             ctx.request_repaint();
         });
@@ -1255,8 +1438,8 @@ impl Orb {
         if !self.must_wait(request) {
             return self.run(request);
         }
-        if self.next.len() == MOST_WAITING {
-            self.show(State::Thinking, "Five requests are waiting already.");
+        if self.next.iter().filter(|n| n.of.is_none()).count() >= MOST_WAITING {
+            self.show(State::Stopped, "Five requests are waiting already.");
             return false;
         }
         self.next.push_back(Next {
@@ -1265,23 +1448,37 @@ impl Orb {
             knew: self.is_away() && self.next.is_empty(),
             shown: std::mem::take(&mut self.shown),
             order: None,
+            of: None,
         });
         self.show(State::Thinking, format!("After this: {request}"));
         true
     }
 
+    /// What to go on with when an order turns out to be none.
+    fn if_not(&self, request: &str, turn: Option<&Next>) -> (Next, bool) {
+        let next = match turn {
+            Some(t) => Next {
+                order: None,
+                ..t.clone()
+            },
+            None => Next::new(request.into(), self.front),
+        };
+        (next, turn.is_some())
+    }
+
     /// Whether this was for the other AI sessions; it is on its way then.
     /// `overheard`: a video can have said it, so it may only ask, not do.
-    fn order(&mut self, request: &str, overheard: bool) -> bool {
+    fn order(&mut self, request: &str, overheard: bool, turn: Option<&Next>) -> bool {
         let Ok(settings) = config::load() else { return false };
         let Some(order) = crew::heard(request, &settings) else {
             return false;
         };
         self.typing = None;
         self.show(State::Thinking, request);
-        let (to, ctx, request) = (self.crew.0.clone(), self.ctx.clone(), request.to_string());
+        let (to, ctx) = (self.crew.0.clone(), self.ctx.clone());
         let (begun, stops) = (self.orders.begin(), self.orders.stops.clone());
-        let front = self.front;
+        let (next, its_turn) = self.if_not(request, turn);
+        let listed = next.of.is_some();
         std::thread::spawn(move || {
             platform::let_others_show();
             let found = crew::look_up(&order, &settings, false);
@@ -1292,10 +1489,10 @@ impl Orb {
             }
             let refused = "Click me and type that, or turn hands-free off and say it again.";
             let _ = to.send(match found {
-                Ok(None) => Crew::Not(begun, request, front),
-                Ok(Some(d)) if overheard && d.question().is_some() => Crew::Answer(begun, Err(refused.into())),
-                Ok(Some(d)) => Crew::Answer(begun, d.act(&settings, settings.mode, &wanted)),
-                Err(e) => Crew::Answer(begun, Err(e)),
+                Ok(None) => Crew::Not(begun, next, its_turn),
+                Ok(Some(d)) if overheard && d.question().is_some() => Crew::Answer(begun, Err(refused.into()), listed),
+                Ok(Some(d)) => Crew::Answer(begun, d.act(&settings, settings.mode, &wanted), listed),
+                Err(e) => Crew::Answer(begun, Err(e), listed),
             });
             ctx.request_repaint();
         });
@@ -1304,13 +1501,21 @@ impl Orb {
 
     /// Show what came from the other sessions, and never over something else.
     fn hear_crew(&mut self) {
-        while let Ok(c) = self.crew.1.try_recv() {
+        while let Ok(mut c) = self.crew.1.try_recv() {
             // An order is over once it is given, not when the work it began is done.
             if matches!(c, Crew::Answer(..)) && !self.is_ai_busy() {
                 self.phone.only_began();
             }
+            // The tasks after it can build on it.
+            if let Crew::Answer(begun, Err(why), true) = &mut c
+                && self.orders.counts(*begun)
+                && !self.next.is_empty()
+            {
+                self.next.clear();
+                *why += " What you asked after it was not started.";
+            }
             // The user counts on it, and it will not happen.
-            if matches!(&c, Crew::Answer(begun, Err(_)) if self.orders.counts(*begun)) {
+            if matches!(&c, Crew::Answer(begun, Err(_), _) if self.orders.counts(*begun)) {
                 self.phone.news("");
             }
             match c {
@@ -1324,33 +1529,35 @@ impl Orb {
                     self.crew_news.push_back(n);
                     self.next.push_back(next);
                 }
-                Crew::Not(begun, ..) | Crew::Answer(begun, _) if !self.orders.end(begun) => {
+                Crew::Not(begun, ..) | Crew::Answer(begun, ..) if !self.orders.end(begun) => {
                     // It was done before the stop, so the user has to know.
-                    if let Crew::Answer(_, Ok(a)) = c {
+                    if let Crew::Answer(_, Ok(a), _) = c {
                         self.crew_news.push_back(a);
                     }
                 }
                 // Not over what the user says now.
-                Crew::Not(_, request, front) if self.talk.on || self.talk.reading => {
-                    self.next.push_back(Next {
-                        said: request,
-                        front,
-                        knew: false,
-                        shown: std::mem::take(&mut self.shown),
-                        order: None,
-                    });
+                Crew::Not(_, next, true) if self.talk.on || self.talk.reading || self.working() => {
+                    self.next.push_front(next);
+                }
+                Crew::Not(_, next, true) => {
+                    self.begin(next);
+                }
+                // Its turn comes after the list, and only then its window counts.
+                Crew::Not(_, next, _) if self.talk.on || self.talk.reading || !self.next.is_empty() => {
+                    let shown = std::mem::take(&mut self.shown);
+                    self.next.push_back(Next { shown, ..next });
                 }
                 // About the window the user was in then.
-                Crew::Not(_, request, front) => {
+                Crew::Not(_, Next { said, front, .. }, _) => {
                     if front != self.front && front.is_some_and(|w| !desk::raise(w)) {
-                        self.fail(&format!("The window for \u{201c}{request}\u{201d} is closed."));
+                        self.fail(&format!("The window for \u{201c}{said}\u{201d} is closed."));
                         continue;
                     }
                     let now = std::mem::replace(&mut self.front, front);
-                    self.submit_here(&request);
+                    self.submit_here(&said);
                     self.front = now;
                 }
-                Crew::Answer(_, a)
+                Crew::Answer(_, a, _)
                     if self.working()
                         || self.talk.on
                         || self.talk.reading
@@ -1359,8 +1566,8 @@ impl Orb {
                 {
                     self.crew_news.push_back(a.unwrap_or_else(|e| e));
                 }
-                Crew::Answer(_, Ok(a)) => self.say(&a),
-                Crew::Answer(_, Err(e)) => {
+                Crew::Answer(_, Ok(a), _) => self.say(&a),
+                Crew::Answer(_, Err(e), _) => {
                     self.show(State::Stopped, shorten(&e));
                     self.crew_said = e;
                 }
@@ -1550,35 +1757,12 @@ impl Orb {
             // It would be taken for the answer.
             return self.show(State::Done, shorten(&self.answer) + " I wait for your answer.");
         }
-        let Some(Next {
-            said: request,
-            front: asked_in,
-            shown,
-            order,
-            ..
-        }) = self.next.pop_front()
-        else {
-            return;
-        };
-        diary::note(asked_in, What::Asked(request.clone()));
-        // Sessions need no window. When it is for none, it is about the one it was said in.
-        if let Some(overheard) = order {
-            let front = std::mem::replace(&mut self.front, asked_in);
-            self.shown = shown.clone();
-            let is_one = self.order(&request, overheard);
-            self.front = front;
-            if is_one {
-                return;
-            }
+        let Some(mut next) = self.next.pop_front() else { return };
+        if next.of.is_some_and(|(i, _)| i > 1) {
+            next.front = self.front;
         }
-        // It is about the window the user was in then, not another one of that app.
-        if asked_in.is_some_and(|w| !desk::raise(w)) {
-            return self.fail(&format!("The window for \u{201c}{request}\u{201d} is closed."));
-        }
-        let front = std::mem::replace(&mut self.front, asked_in);
-        self.shown = shown;
-        self.run(&request);
-        self.front = front;
+        diary::note(next.front, What::Asked(next.said.clone()));
+        self.begin(next);
     }
 
     /// Do what repeats, and never with an AI: nobody may be there.
@@ -1647,6 +1831,7 @@ impl Orb {
             shown,
             // Else it can be for the other sessions.
             order: None,
+            ..
         }) = self.next.front().cloned()
         else {
             return;
@@ -1691,11 +1876,22 @@ impl Orb {
         ok
     }
 
+    /// What runs keeps the permission it began with, so it ends here, also what only waits.
+    fn set_mode(&mut self, mode: &str, label: &str) {
+        self.halt();
+        (self.quick, self.peeking, self.peeked) = (None, None, None);
+        match config::change(|v| v["mode"] = mode.into()).and_then(|()| config::load()) {
+            Ok(_) => self.show(State::Done, label),
+            Err(e) => self.fail(&e),
+        }
+    }
+
     /// Start anew with settings that changed: another key, model or permission.
     fn renew(&mut self) {
         let now = config::changed();
         if now != self.settled && !self.working() {
-            (self.brain, self.quick, self.peeking) = (None, None, None);
+            (self.brain, self.quick) = (None, None);
+            (self.peeking, self.peeked) = (None, None);
             self.left = None;
             self.settled = now;
         }
@@ -1836,6 +2032,12 @@ impl Orb {
     /// Hand the request to the AI it names.
     fn start_ai(&mut self, request: Request) -> Result<(), String> {
         if !self.wake(&request.said)? {
+            if config::load()?.mode == Consent::Guide {
+                return Err("That AI works in a terminal, where I cannot keep it to showing. Name another one, or right-click me to change what I may do.".into());
+            }
+            if self.list_goes_on() {
+                return Err("That AI works in a window of its own, so I cannot tell when a task is done. Give me one task at a time, or name another AI.".into());
+            }
             return config::open_window(&request.said);
         }
         let said = request.said.clone();
@@ -1918,7 +2120,10 @@ impl Orb {
             self.unheard.clear();
         }
         // What was done meanwhile can have changed the app.
-        if let Some((_, names)) = self.peeked.take().filter(|(seen, _)| app.as_ref() == Some(seen)) {
+        if let Some((_, names)) = self.peeked.take().filter(|(seen, _)| app.as_ref() == Some(seen))
+            // The user can have chosen another mode since it was read.
+            && may_peek(config::load().map(|c| c.mode))
+        {
             learned += &format!("\n{CONTROLS}\n{names}");
         }
         let shown = std::mem::take(&mut self.shown);
@@ -2011,6 +2216,7 @@ impl Orb {
     fn answer(&mut self, yes: bool) {
         if let Some(q) = self.questions.pop_front() {
             let _ = q.reply.send(yes);
+            self.refused |= !yes && q.ours;
         }
         if let Some(next) = self.questions.front_mut() {
             next.since = Instant::now();
@@ -2143,6 +2349,10 @@ impl Orb {
                             self.show(State::Done, format!("{}\n{next}", shorten(&a)));
                         }
                     }
+                    // The tasks after it can build on what was not done.
+                    if (self.refused || self.undone) && self.list_goes_on() {
+                        self.fail(&a);
+                    }
                     (self.answer, self.crew_said) = (a, String::new());
                 }
                 Err(e) => {
@@ -2230,6 +2440,7 @@ impl Orb {
                 self.not_repeated(&request.said, "it was stopped, or not allowed");
             }
             Ok(mut a) => {
+                let ends = a == instant::NOT_DONE && self.list_goes_on();
                 self.dock();
                 self.practice.is_over();
                 if let Some(said) = self.given_up.take() {
@@ -2246,6 +2457,9 @@ impl Orb {
                 // A question of the AI's still waits for its answer.
                 if self.every.take().is_none() {
                     (self.answer, self.crew_said) = (a, String::new());
+                }
+                if ends {
+                    self.fail(instant::NOT_DONE);
                 }
             }
             Err(tried) if early => {
@@ -2292,6 +2506,12 @@ impl Orb {
 
     /// What a session says.
     fn hear(&mut self, n: News) {
+        if let Some((undone, sent)) = n.undone {
+            if n.by_orb && !n.no_ai && link::is_about(sent, self.began, link::now_ms()) {
+                self.undone = undone;
+            }
+            return;
+        }
         if !n.did.is_empty() {
             if !n.private {
                 diary::note(None, What::Did(n.text.clone(), n.did.clone(), !n.no_ai));
@@ -2322,6 +2542,7 @@ impl Orb {
             return self.questions.push_back(Question {
                 reply,
                 text: n.text,
+                ours: n.by_orb,
                 since: now,
                 sent: now,
             });
@@ -2559,6 +2780,18 @@ impl Orb {
                     .copy_text(if crew { &self.crew_said } else { &self.answer }.clone());
                 ui.close();
             }
+            ui.menu_button("Before it acts", |ui| {
+                let now = config::raw().map_or(String::new(), |v| v["mode"].as_str().unwrap_or("ask").into());
+                for (mode, label) in config::MODES {
+                    if ui.radio(now == mode, label).clicked() {
+                        if now != mode {
+                            self.set_mode(mode, label);
+                        }
+                        ui.close();
+                    }
+                }
+                ui.label("\"Don't ask\" also pays, sends and deletes.");
+            });
             if ui.button("Settings").clicked() {
                 self.open_settings(&[]);
                 ui.close();
@@ -2602,7 +2835,8 @@ impl Orb {
             .map(|v| format!("SpaceLaunch {v} is here. You have {}.", env!("CARGO_PKG_VERSION")));
         let typing = self.typing.is_some() && question.is_none();
         let title = match self.mood_state() {
-            _ if typing => "",
+            // Why the request that is still there was not taken.
+            _ if typing && self.state != State::Stopped => "",
             _ if cue.is_some() => cue.as_ref().map_or("", |c| c.0.as_str()),
             State::Idle | State::Done => "",
             State::Listening if self.state == State::Idle => "",
@@ -2617,7 +2851,7 @@ impl Orb {
         let body = question.as_ref().map_or(self.text.as_str(), |q| q.0.as_str());
         let body = match &cue {
             Some(c) => c.1,
-            None if typing => "",
+            None if typing && self.state != State::Stopped => "",
             None => offer.as_deref().unwrap_or(body),
         };
         let answers = question.is_some() || typing || cue.is_some() || newer.is_some();
@@ -2652,6 +2886,8 @@ impl Orb {
         // Typing has a field of its own to stand on.
         if tall(&title) + tall(&body) > 0.0 {
             let least = match newer {
+                // The field stands on it.
+                _ if typing => 332.0,
                 Some(_) => 300.0,
                 None if answers => 200.0,
                 None => 0.0,
@@ -2746,7 +2982,11 @@ impl Orb {
             }
         } else if let Some(text) = &mut self.typing {
             let field = Rect::from_center_size(pos2(orb.x, row), vec2(340.0, 42.0));
-            p.rect_filled(field, CornerRadius::same(21), Color32::from_black_alpha(225));
+            let fill = match self.state {
+                State::Stopped => Color32::from_gray(45),
+                _ => Color32::from_black_alpha(225),
+            };
+            p.rect_filled(field, CornerRadius::same(21), fill);
             let edit = TextEdit::singleline(text)
                 .hint_text("Type a request")
                 .font(FontId::proportional(16.0))
@@ -3086,9 +3326,23 @@ pub(crate) fn without_window(c: &mut Command) {
     std::os::unix::process::CommandExt::process_group(c, 0);
 }
 
+/// Whether an app may be read, and what was read sent, before the user asked for something there.
+fn may_peek(mode: Result<Consent, String>) -> bool {
+    mode == Ok(Consent::NoAsk)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_was_read_of_an_app_goes_along_only_when_no_app_needs_a_yes() {
+        assert!(may_peek(Ok(Consent::NoAsk)));
+        for mode in [Consent::Ask, Consent::Guide, Consent::DryRun] {
+            assert!(!may_peek(Ok(mode)));
+        }
+        assert!(!may_peek(Err("no settings".into())));
+    }
 
     #[test]
     fn an_answer_goes_before_what_waits() {
@@ -3177,6 +3431,15 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn a_whole_order_does_not_hold_back_the_next_command() {
+        for mail in [
+            "Email Bob saying:",
+            "Write a mail to Bob Smith, subject lunch",
+            "Email a@b.org.",
+            "In this app, always",
+        ] {
+            let mut e = Early::default();
+            assert!(e.holds(mail) && e.holds("Open Notepad."), "{mail}");
+        }
         for whole in [
             "Tell me when this is done.",
             "Forget what waits.",

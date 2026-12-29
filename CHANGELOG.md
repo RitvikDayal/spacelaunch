@@ -4,6 +4,29 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+## 0.15.0 (2026-12-30)
+
+Give it a whole list of tasks, or let it only show you where to click. "Replace All" in Word works again.
+
+**New**
+- "Only show me where to click": it points at the place and says what to do there, and presses, types and opens nothing. Right-click the orb, "Before it acts", to change this, or between asking, not asking and practice. AI apps that are already connected follow at their next step.
+- "Email bob@example.com, subject lunch, saying see you at noon" opens a draft in your mail app at once, without an AI. It is never sent.
+- `spacelaunch doctor` in a terminal says what is missing and how to fix it: the AI and its key, the microphone, the speech model and the permissions (on a Mac not yet the one for the microphone). It sends no picture of your screen and asks no AI anything.
+- A list of up to 20 tasks in one request, such as "1. ... 2. ..." or a pasted list with boxes to tick: they are done one after another, ticked ones are left out, and an error ends the list.
+- "In this app, always ..." or "note for this app: ...": every AI is told so whenever it works in that app, or on that site. The notes are lines in the app's text file, which you can edit.
+- "Skip the ad" presses the button at once, without an AI.
+
+**Better**
+- It asks before buttons like "Bestellen", "Ta bort", "Zamknij" or "Kabul et": many more words for sending, deleting, paying, closing and agreeing in German, Dutch, French, Italian, Spanish, Portuguese, the Nordic languages, Polish, Czech, Slovak, Turkish, Romanian, the Baltic languages, Hungarian, Vietnamese, Indonesian and Malay.
+- When three steps in a row change nothing on the screen, the AI is told so, and to try another way or say what stops it.
+- An AI that says "done" although its last step failed is sent back once to finish, or to say what is in the way. That goes for AIs with an API key and local models; Claude, ChatGPT and other subscriptions are told right after the failed step.
+- When another app comes up while an AI works, it is told so. That includes Windows asking which app should open a file, after which it could say "done" with nothing open.
+- File Explorer is found again while two windows are side by side. Before, the bar between them was taken for it.
+- "Replace All" in Word no longer stops everything until somebody closes the message that Word shows after it. Text for "Find what" in that window arrives there; before, it said "ok" and the field stayed empty.
+- It asks before an AI types something that looks like a key, such as an API key or access token, and before it joins or starts a call or a recording.
+- Errors about an AI's server name only the server, because the rest of an address can hold a key.
+- Practice mode hides a key that is typed over several steps, and Esc twice works at once when you leave practice mode while an AI is at it.
+
 ## 0.14.2 (2026-12-29)
 
 **New**

@@ -5,13 +5,14 @@ use spacelaunch::agent::{self, Model};
 use spacelaunch::config::{self, Agent};
 use spacelaunch::hand::Consent;
 use spacelaunch::mcp::Session;
-use spacelaunch::{acp, crew, instant, mcp, orb, platform, risk, settings as window};
+use spacelaunch::{acp, crew, doctor, instant, mcp, orb, platform, risk, settings as window};
 
 const USAGE: &str = "usage:
   spacelaunch \"use gemini to prepare notes on X\"        start the AI you name with your request
   spacelaunch orb                                        the orb: hold it and say what you want
   spacelaunch sessions [ORDER]                           AI sessions on this computer; an order is
                                                          such as \"start claude in web to fix the tests\"
+  spacelaunch doctor                                     what is missing, and how to fix it
   spacelaunch settings                                   AIs and their keys, voice, permissions
   spacelaunch [--text]                                   tools for an AI app (MCP over stdio);
                                                          in a terminal or by double click: the orb
@@ -62,6 +63,12 @@ fn main() {
     if std::env::args_os().nth(1).is_some_and(|a| a == "in-window") {
         return or_fail(config::in_window(std::env::args_os().skip(2)));
     }
+    if std::env::args().skip(1).eq(["doctor"]) {
+        or_fail(platform::init());
+        let (report, fine) = doctor::run();
+        println!("{report}");
+        exit(if fine { 0 } else { 1 });
+    }
     // SpaceLaunch.app was opened: macOS itself starts it, and an AI app never does that.
     let is_app = cfg!(target_os = "macos") && std::env::args().len() == 1 && parent() == Some(1);
     // An orb that does not start would leave nobody to say why.
@@ -80,14 +87,22 @@ fn main() {
     let (no_ask, dry_run) = (flag("--no-ask"), flag("--dry-run"));
     let consent = match (no_ask, dry_run) {
         (true, true) => usage(),
+        // Whoever chose that wants no exception.
+        _ if settings.mode == Consent::Guide => Consent::Guide,
         (true, false) => Consent::NoAsk,
         (false, true) => Consent::DryRun,
         (false, false) => settings.mode,
     };
     let mut session = Session::new(settings.never_apps.clone(), consent, settings.memory());
+    session.follow_settings(match (no_ask, dry_run) {
+        (true, _) => Some(Consent::NoAsk),
+        (_, true) => Some(Consent::DryRun),
+        _ => None,
+    });
     session.front = settings.front;
     session.sessions = !settings.projects.is_empty();
     session.by_orb = std::env::var_os(orb::BY_ORB).is_some();
+    spacelaunch::link::BY_ORB.store(session.by_orb, std::sync::atomic::Ordering::Relaxed);
     // Not for what is started from here.
     // SAFETY: there is no other thread yet.
     unsafe { std::env::remove_var(orb::BY_ORB) };
@@ -179,6 +194,10 @@ fn main() {
             match chosen {
                 Agent::App { .. } if no_ask || dry_run => {
                     eprintln!("spacelaunch: {name} starts SpaceLaunch itself, so set \"mode\" in the settings instead");
+                    exit(2)
+                }
+                Agent::App { .. } if consent == Consent::Guide => {
+                    eprintln!("spacelaunch: {name} can do more than show, and the settings say \"mode\": \"guide\". Change that first");
                     exit(2)
                 }
                 Agent::App { run, .. } => exit(or_fail(config::open(&run, request)).code().unwrap_or(1)),

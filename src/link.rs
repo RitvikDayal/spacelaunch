@@ -74,6 +74,10 @@ pub struct News {
     pub reply: Option<Sender<bool>>,
     /// From the part that needs no AI.
     pub no_ai: bool,
+    /// From the orb's own AI, not from another app's.
+    pub by_orb: bool,
+    /// Whether its last step was not done, and when it said so, as `now_ms`.
+    pub undone: Option<(bool, u64)>,
 }
 
 const MAX_MESSAGE: u64 = 16 * 1024;
@@ -83,6 +87,8 @@ const QUICK: Duration = Duration::from_millis(300);
 pub static MUTE: AtomicBool = AtomicBool::new(false);
 /// This process is the part that needs no AI.
 pub static NO_AI: AtomicBool = AtomicBool::new(false);
+/// The orb started this process or the AI that did, so it works on what the orb was asked.
+pub static BY_ORB: AtomicBool = AtomicBool::new(false);
 
 fn file() -> Option<PathBuf> {
     Some(config::path()?.with_file_name("orb"))
@@ -95,6 +101,7 @@ fn send(mut message: Value) -> Option<(TcpStream, String)> {
         return None;
     }
     message["no_ai"] = NO_AI.load(Relaxed).into();
+    message["by_orb"] = BY_ORB.load(Relaxed).into();
     let text = std::fs::read_to_string(file()?).ok()?;
     let mut parts = text.split_whitespace();
     let (port, key, proof) = (parts.next()?.parse::<u16>().ok()?, parts.next()?, parts.next()?);
@@ -122,6 +129,36 @@ pub fn did(app: &str, lines: &[String], private: bool) {
     let fits = lines.iter().map(String::len).sum::<usize>() < MAX_MESSAGE as usize / 4;
     let lines = if fits { json!(lines) } else { json!(["too long"]) };
     let _ = send(json!({ "state": "thinking", "text": app, "did": lines, "private": private }));
+}
+
+/// Time since the start of the computer: the same for every process, and nobody can set it back.
+pub fn now_ms() -> u64 {
+    #[cfg(windows)]
+    // SAFETY: it only reads a counter.
+    return unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
+    #[cfg(unix)]
+    {
+        let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: it fills in the struct, which is ours.
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+        t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000
+    }
+}
+
+/// Whether a status is about the task that began then, and not one before it that was
+/// held up. One from after `now` is from before the clock was set back.
+pub fn is_about(sent: u64, began: u64, now: u64) -> bool {
+    (began..=now).contains(&sent)
+}
+
+/// Whether the last step was not done, for the orb that gave the task.
+pub fn undone(is: bool) {
+    if BY_ORB.load(Relaxed) {
+        // Heard before the AI's answer, which can be right behind it.
+        if let Some((s, _)) = send(json!({ "state": "thinking", "undone": is, "sent": now_ms() })) {
+            answer(s, QUICK);
+        }
+    }
 }
 
 /// Ask on the orb, or in a system dialog when no orb is open.
@@ -202,6 +239,7 @@ fn hear(mut s: TcpStream, key: &str, proof: &str, news: impl Fn(News)) -> Option
     marks.retain(|m| m.on.iter().chain(m.from.iter().flatten()).all(|v| v.abs() < 1e5));
     marks.truncate(MOST_MARKS);
     let (reply, answer) = channel();
+    let undone = message["undone"].as_bool().zip(message["sent"].as_u64());
     news(News {
         state,
         text: message["text"].as_str().unwrap_or_default().into(),
@@ -211,8 +249,13 @@ fn hear(mut s: TcpStream, key: &str, proof: &str, news: impl Fn(News)) -> Option
         marks,
         reply: (state == State::Asking).then_some(reply),
         no_ai: message["no_ai"] == true,
+        by_orb: message["by_orb"] == true,
+        undone,
         private: message["private"] == true,
     });
+    if undone.is_some() {
+        return writeln!(s, "{proof}").ok();
+    }
     if state == State::Asking {
         let yes = answer.recv_timeout(Duration::from_secs(ASK_SECONDS)).unwrap_or(false);
         writeln!(s, "{proof} {}", if yes { "yes" } else { "no" }).ok()?;
@@ -222,6 +265,13 @@ fn hear(mut s: TcpStream, key: &str, proof: &str, news: impl Fn(News)) -> Option
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_status_that_was_held_up_is_not_about_the_next_task() {
+        assert!(super::is_about(100, 100, 100) && super::is_about(120, 100, 130));
+        assert!(!super::is_about(99, 100, 130), "from before the task");
+        assert!(!super::is_about(100, 50, 51), "the clock was set back");
+    }
+
     use super::*;
 
     fn talk(sent: &str, yes: bool) -> (Option<News>, String) {
@@ -250,6 +300,10 @@ mod tests {
         );
         assert_eq!((answer.as_str(), n.ring, n.no_ai), ("", None, false));
         assert!(talk(r#"key {"state":"acting","no_ai":true}"#, true).0.unwrap().no_ai);
+        let (ours, heard) = talk(r#"key {"state":"thinking","by_orb":true,"undone":true,"sent":5}"#, true);
+        assert!(ours.is_some_and(|n| n.by_orb && n.undone == Some((true, 5))));
+        assert_eq!(heard, "proof\n", "it waits for that");
+        assert!(!n.by_orb && n.undone.is_none());
         let (n, _) = talk(r#"key {"state":"acting","text":"here","at":[5,7],"ring":30}"#, true);
         assert_eq!(n.unwrap().ring, Some(30.0));
         let mark = Mark {

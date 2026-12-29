@@ -34,3 +34,11 @@ The tools for an AI app start in about 30 ms and take 3 MB of memory before they
 | Linux, X11 | Works through controls only, no clicks by coordinates. Needs `zenity`. The orb opens and takes requests, but needs the AI for each of them |
 | Linux, Wayland | Not tested. Build with `--features wayland` |
 | macOS 14 or newer, Apple silicon | New. Tried on macOS 27 with Safari, Zen, Finder, TextEdit, Calculator and System Settings, and few others yet. To build the app yourself: `cargo build --release && sh installer/macos.sh` |
+
+## Something does not work
+
+```
+spacelaunch doctor
+```
+
+It says what is missing and how to fix it: the settings, your AI and whether its key or server answers, the microphone, the speech model and, on a Mac, the permissions. It sends no picture of your screen and asks no AI anything. Whether Claude Code or Codex is signed in, it cannot see: start them once in a terminal.

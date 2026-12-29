@@ -2,15 +2,18 @@
 
 use std::io::{self, BufRead, Write};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 
 use spacelaunch_client_core::privacy::is_password_manager;
 
+use crate::agent::is_unfinished;
 use crate::config::{self, Agent};
 use crate::crew::{self, Order};
-use crate::hand::{Consent, Hand, Look, MAX_LINES, Shown, has_fixed_place, is_browser, stopped};
+use crate::hand::{
+    Consent, Hand, Look, MAX_LINES, ONLY_SHOWS, SAID_NO, STOPPED, Shown, has_fixed_place, is_browser, stopped,
+};
 use crate::link::{self, State};
 use crate::orb;
 use crate::platform::{self, Chosen};
@@ -122,6 +125,8 @@ pub struct Session {
     /// Apps the settings rule out.
     never: Vec<String>,
     consent: Consent,
+    /// When the settings were last looked at for `consent`, and what the command line says instead.
+    follows: Option<(Option<SystemTime>, Option<Consent>)>,
     memory: Memory,
     hand: Option<Hand>,
     /// The user pressed Esc twice, and has not said yes to an app since.
@@ -151,8 +156,14 @@ pub struct Session {
     chosen: Option<isize>,
     /// The process that the hand is for.
     process: u32,
+    /// The app after the last steps, and how many in a row left it like that.
+    still: Option<(Look, usize)>,
     /// The app where `share` ended up in another window than before, until the AI is told.
     moved: Option<String>,
+    /// The apps with a window when this request first acted, and those the AI was told of since.
+    around: Option<Vec<String>>,
+    /// The tool whose last use was not done, until one is.
+    undone: Option<&'static str>,
 }
 
 /// How often Esc is looked at. A quick tap lasts longer.
@@ -203,6 +214,62 @@ impl Session {
         self.halted || self.consent != Consent::NoAsk && !self.direct
     }
 
+    /// Take over what the user changes about asking while this runs. `own` is from the
+    /// command line and counts instead, but for "Only show me", which is always kept.
+    pub fn follow_settings(&mut self, own: Option<Consent>) {
+        self.follows = Some((None, own));
+        self.follow();
+    }
+
+    fn follow(&mut self) {
+        let Some((seen, own)) = &mut self.follows else { return };
+        let now = config::changed();
+        if now == *seen {
+            return;
+        }
+        // Settings that cannot be used change nothing yet.
+        let Ok(settings) = config::load() else { return };
+        *seen = now;
+        let new = wanted(settings.mode, *own);
+        if new != self.consent {
+            self.change_to(new);
+        }
+    }
+
+    fn change_to(&mut self, new: Consent) {
+        self.consent = new;
+        // Another window can be in front by now, so the next steps have to look first.
+        if let Some(hand) = self.hand.take() {
+            self.moved = Some(hand.app().into());
+        }
+        // A practice needed nobody to look for Esc.
+        if self.used.is_some() && !self.orb_stops() {
+            self.begin();
+        }
+    }
+
+    /// Such an orb ends its AI when the user presses Esc twice.
+    fn orb_stops(&self) -> bool {
+        self.by_orb && !cfg!(target_os = "linux")
+    }
+
+    /// Whether the user said no to something since this was last asked.
+    pub fn take_no(&mut self) -> bool {
+        self.hand.as_mut().is_some_and(|h| std::mem::take(&mut h.said_no))
+    }
+
+    pub fn only_shows(&self) -> bool {
+        self.consent == Consent::Guide
+    }
+
+    /// Not when the user only wants to be shown.
+    fn may_do(&self) -> Result<(), String> {
+        match self.consent {
+            Consent::Guide => Err(ONLY_SHOWS.into()),
+            _ => Ok(()),
+        }
+    }
+
     pub fn is_dry(&self) -> bool {
         self.consent == Consent::DryRun
     }
@@ -216,6 +283,9 @@ impl Session {
 
     /// The user asked for something new.
     pub fn go_on(&mut self) {
+        self.still = None;
+        self.around = None;
+        self.follow();
         self.escaped();
         self.drop_stopped();
         self.halted = false;
@@ -258,13 +328,22 @@ impl Session {
         Err(why)
     }
 
+    /// The orb does not go on with a list after a task that ends like that.
+    fn tell_undone(&mut self, name: &str, done: &Result<Vec<Value>, String>) {
+        let now = undone_after(self.undone, name, is_unfinished(done));
+        if now.is_some() || self.undone.is_some() {
+            link::undone(now.is_some());
+        }
+        self.undone = now;
+    }
+
     /// Use a tool, unless the user stops it before or meanwhile.
     fn unless_stopped(
         &mut self,
         tool: impl FnOnce(&mut Session) -> Result<Vec<Value>, String>,
     ) -> Result<Vec<Value>, String> {
-        if self.by_orb && !cfg!(target_os = "linux") {
-            // Such an orb ends its AI, so this one was not at it when the user pressed Esc.
+        if self.orb_stops() {
+            // This one was not at it when the user pressed Esc.
             self.drop_stopped();
         } else {
             if self.used.is_none() {
@@ -273,6 +352,7 @@ impl Session {
             self.check_stop()?;
             self.used = Some(Instant::now());
         }
+        self.follow();
         let result = tool(self);
         link::tell(State::Thinking, "", None);
         self.used = Some(Instant::now());
@@ -366,7 +446,22 @@ pub fn ruled_out(never: &[String], names: &[String]) -> Result<(), String> {
 }
 
 pub fn call(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<Vec<Value>, String> {
-    s.unless_stopped(|s| use_tool(s, images, name, args))
+    let done = s.unless_stopped(|s| use_tool(s, images, name, args));
+    s.tell_undone(name, &done);
+    done
+}
+
+/// Which tool's last use was not done, after `name` was used.
+fn undone_after(was: Option<&'static str>, name: &str, failed: bool) -> Option<&'static str> {
+    let Some(name) = ["act", "open", "attach"].into_iter().find(|n| *n == name) else {
+        return was;
+    };
+    match (name, failed) {
+        (_, true) => Some(name),
+        // Looking again does not do what failed.
+        ("attach", false) if was != Some("attach") => was,
+        _ => None,
+    }
 }
 
 /// Err when the user said no to this a moment ago.
@@ -383,8 +478,16 @@ fn not_refused(s: &mut Session, about: &str) -> Result<(), String> {
 /// Ask, and remember a no.
 fn ask(s: &mut Session, about: &str, question: &str) -> Result<(), String> {
     not_refused(s, about)?;
+    let was = s.consent;
     if link::ask(question) {
-        return Ok(());
+        s.follow();
+        return match s.consent == was {
+            true => Ok(()),
+            false => Err(
+                "the user changed meanwhile what you may do, so nothing was done; look again and go on from there"
+                    .into(),
+            ),
+        };
     }
     s.refused.push((about.into(), Instant::now()));
     Err("the user said no. Do not ask again; tell them what you needed it for".into())
@@ -493,8 +596,12 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
         0 => String::new(),
         n => format!("\nIt also gets the titles of {n} other windows of that app."),
     };
+    let (use_it, may) = match s.consent {
+        Consent::Guide | Consent::DryRun => ("see", "but presses and types nothing"),
+        _ => ("see and use", "and can click and type in it"),
+    };
     let question = format!(
-        "Let the AI see and use {app:?}{also}?{shows}{more}\n\nThe AI gets screenshots of its windows, and can click and type in it. If your AI runs online, they leave this computer.\n{}",
+        "Let the AI {use_it} {app:?}{also}?{shows}{more}\n\nThe AI gets screenshots of its windows, {may}. If your AI runs online, they leave this computer.\n{}",
         platform::STOP_HINT
     );
     if s.asks() {
@@ -511,6 +618,18 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
     ruled_out(&s.never, &names)?;
     names.iter().try_for_each(|n| not_us(n))?;
     let mut h = Hand::new(app, opened, Box::new(link::ask), s.consent)?;
+    let mut is = s.consent;
+    if let Some((mut seen, own)) = s.follows {
+        h.live = Box::new(move || {
+            let now = config::changed();
+            if now != seen
+                && let Ok(settings) = config::load()
+            {
+                (seen, is) = (now, wanted(settings.mode, own));
+            }
+            is
+        });
+    }
     h.thousandths = s.thousandths;
     h.front = s.front;
     let first = s.hand.insert(h).look();
@@ -519,6 +638,14 @@ fn share(s: &mut Session, args: &Value) -> Result<bool, String> {
     first.inspect_err(|_| s.hand = None)?;
     s.others = other_windows(&title, &one);
     Ok(true)
+}
+
+/// The mode in the settings, unless the command line has its `own`.
+fn wanted(mode: Consent, own: Option<Consent>) -> Consent {
+    match mode {
+        Consent::Guide => mode,
+        _ => own.unwrap_or(mode),
+    }
 }
 
 /// Tells the AI which window it got when the app has more.
@@ -580,6 +707,9 @@ fn start_app(s: &mut Session, name: &str, id: &str) -> Result<(), String> {
 
 fn may_open(s: &mut Session, name: &str) -> Result<(), String> {
     ruled_out(&s.never, &[name.into()])?;
+    // Finding the app can take seconds, and the user can have chosen another mode since.
+    s.follow();
+    s.may_do()?;
     if s.is_dry() {
         return Ok(());
     }
@@ -605,7 +735,7 @@ fn act(
     if new && moved {
         s.moved = None;
         // The lines were meant for the one before.
-        let told = "Nothing was done: the window you were in is closed or minimized.";
+        let told = "NOT RUN: the window you were in is closed or minimized, or the user changed what you may do.";
         let mut out = vec![text(told.to_string() + &std::mem::take(&mut s.others))];
         out.extend(shown(hand.look()?, images));
         return Ok(out);
@@ -615,6 +745,9 @@ fn act(
         (_, true) => Shown::Picture,
         _ => Shown::Controls,
     };
+    if s.around.is_none() {
+        s.around = platform::apps().ok();
+    }
     // The lines can open the private window, or close it.
     let before = platform::has_private(hand.app());
     let ran = run(hand, seen);
@@ -625,19 +758,83 @@ fn act(
         link::did(hand.app(), &did, private);
     }
     let done = match ran {
-        Err(e) if new => e,
+        Err(e) if new && [ONLY_SHOWS, SAID_NO, STOPPED].iter().any(|own| e.starts_with(own)) => e,
+        // Said with the picture, but not done all the same.
+        Err(e) if new => format!("FAILED: {e}"),
         done => done?,
+    };
+    let failed = done.lines().any(|l| l.starts_with("FAILED: "));
+    let failed = if failed {
+        "\nDo not say that it is done unless the screenshot shows it."
+    } else {
+        ""
     };
     let elsewhere = match s.chosen.is_some_and(|c| platform::is_elsewhere(hand.app(), c)) {
         true => "\nAnother window of this app is in front by now. If the request is about that one, attach again.",
         false => "",
     };
-    let mut out = vec![text(done + elsewhere + &std::mem::take(&mut s.others))];
+    let mut out = vec![text(done + failed + elsewhere + &std::mem::take(&mut s.others))];
     match hand.look() {
-        Ok(look) => out.extend(shown(look, images)),
+        Ok(look) => {
+            // Waiting and checking are meant to change nothing.
+            if did.iter().any(|d| !d.starts_with("wait") && !d.starts_with("check")) && count_still(&mut s.still, &look)
+            {
+                out.push(text(NO_EFFECT));
+            }
+            out.extend(shown(look, images));
+        }
         Err(e) => out.push(text(format!("no new screenshot: {e}"))),
     }
+    out.extend(came_up(s));
     Ok(out)
+}
+
+/// What to tell of apps that came up since the last steps: the pictures show only the one in use.
+fn came_up(s: &mut Session) -> Option<Value> {
+    let known = s.around.as_mut()?;
+    let own = s.hand.as_ref().map(Hand::app).unwrap_or_default();
+    let mut new = new_apps(known, platform::apps().ok()?, own);
+    new.retain(|a| not_us(a).is_ok() && ruled_out(&s.never, std::slice::from_ref(a)).is_ok());
+    beside(&new).map(text)
+}
+
+/// Those of `now` that are not known yet; they are from here on, and so is the one in use.
+fn new_apps(known: &mut Vec<String>, now: Vec<String>, own: &str) -> Vec<String> {
+    // One that was closed is news again, above all the question about the next file.
+    known.retain(|a| now.contains(a));
+    let (mut new, mine): (Vec<_>, Vec<_>) = now.into_iter().partition(|a| !same_app(a, own));
+    new.retain(|a| !known.contains(a));
+    known.extend(mine.into_iter().chain(new.iter().cloned()));
+    new
+}
+
+/// The program that asks which app should open a file.
+const OPEN_WITH: &str = "OpenWith";
+
+fn beside(new: &[String]) -> Option<String> {
+    if new.is_empty() {
+        return None;
+    }
+    let asks = match new.iter().any(|a| same_app(a, OPEN_WITH)) {
+        true => {
+            " OpenWith is Windows asking which app should open the file, so nothing is open yet: attach it and press \"Just once\", or ask the user which app."
+        }
+        false => "",
+    };
+    Some(format!(
+        "NOTE: {new:?} came up meanwhile, outside this app.{asks} When it belongs to the request, attach it and see before you say that it is done."
+    ))
+}
+
+/// Whether this many steps in a row have changed nothing.
+const MOST_STILL: usize = 3;
+/// Not "FAILED": copying or saving changes nothing that can be seen.
+const NO_EFFECT: &str = "NOTE: the last steps changed nothing that can be seen in this window. If they should have, do not repeat them: try another way, or tell the user what stops you.";
+
+fn count_still(still: &mut Option<(Look, usize)>, now: &Look) -> bool {
+    let same = still.as_ref().filter(|(l, _)| l.is_same(now)).map_or(0, |(_, n)| n + 1);
+    *still = Some((now.clone(), same));
+    same >= MOST_STILL
 }
 
 /// `act`, while the model still writes the lines.
@@ -647,11 +844,13 @@ pub fn act_as_written(
     app: &Value,
     lines: &mut dyn Iterator<Item = String>,
 ) -> Result<Vec<Value>, String> {
-    s.unless_stopped(|s| {
+    let done = s.unless_stopped(|s| {
         act(s, images, &json!({ "app": app }), |hand, seen| {
             hand.act_as_written(lines, seen)
         })
-    })
+    });
+    s.tell_undone("act", &done);
+    done
 }
 
 fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<Vec<Value>, String> {
@@ -707,10 +906,11 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
                         }
                         (s.chosen, s.window) = (one.window, None);
                     }
-                    done += &format!(
-                        " It is in the browser. Open apps now:\n{}",
-                        platform::apps()?.join("\n")
-                    );
+                    let now = platform::apps()?;
+                    done += &format!(" It is in the browser. Open apps now:\n{}", now.join("\n"));
+                    if let Some(known) = &mut s.around {
+                        known.extend(now);
+                    }
                 }
                 return Ok(vec![text(done)]);
             }
@@ -729,12 +929,26 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
             }
             // Its window is there, but still empty.
             std::thread::sleep(Duration::from_millis(500));
+            let now = platform::apps()?;
+            // This answer tells of them.
+            if let Some(known) = &mut s.around {
+                known.extend(now.iter().cloned());
+            }
+            let new = if now == before {
+                " No new app has shown up: it was open already, maybe under another name, or is still starting."
+            } else {
+                ""
+            };
             Ok(vec![text(format!(
-                "opened {name:?}. Open apps now:\n{}",
-                platform::apps()?.join("\n")
+                "opened {name:?}.{new} Open apps now:\n{}",
+                now.join("\n")
             ))])
         }
-        "look" => Ok(shown(s.hand.as_mut().ok_or(NOT_ATTACHED)?.look()?, images)),
+        "look" => {
+            let mut out = shown(s.hand.as_mut().ok_or(NOT_ATTACHED)?.look()?, images);
+            out.extend(came_up(s));
+            Ok(out)
+        }
         "act" => {
             let lines: Option<Vec<String>> = args["lines"]
                 .as_array()
@@ -771,6 +985,7 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
                     "{who} has no app of its own; name one that has, such as claude"
                 ));
             }
+            s.may_do()?;
             if s.consent == Consent::DryRun {
                 return Ok(vec![text(format!("DRY RUN: would start {who}"))]);
             }
@@ -814,6 +1029,10 @@ fn sessions(s: &mut Session, args: &Value) -> Result<String, String> {
     let settings = config::load()?;
     let deed = crew::look_up(&order, &settings, true)?.ok_or("no such session in the user's project folders")?;
     if let Some((about, question)) = deed.question() {
+        // Ending one is no work.
+        if !matches!(deed, crew::Deed::Stop(_)) {
+            s.may_do()?;
+        }
         // Always asked: a session can do more than use one app.
         if s.consent != Consent::DryRun {
             ask(s, &about, &question)?;
@@ -837,7 +1056,10 @@ fn answer(session: &mut Session, images: bool, method: &str, params: &Value) -> 
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "spacelaunch", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": INSTRUCTIONS,
+                "instructions": match session.may_do() {
+                    Ok(()) => INSTRUCTIONS.to_string(),
+                    Err(why) => format!("{INSTRUCTIONS} But now {why}."),
+                },
             }))
         }
         "ping" => Ok(json!({})),
@@ -893,7 +1115,64 @@ pub fn serve(input: impl BufRead, mut output: impl Write, images: bool, mut sess
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hand::STOPPED;
+
+    #[test]
+    fn a_failed_step_counts_until_one_is_done() {
+        let after = |steps: &[(&str, bool)]| {
+            let mut undone = None;
+            for (name, failed) in steps {
+                undone = undone_after(undone, name, *failed);
+            }
+            undone.is_some()
+        };
+        assert!(!after(&[("act", false)]));
+        assert!(after(&[("act", false), ("act", true)]));
+        assert!(after(&[("act", true), ("attach", false), ("notes", false)]));
+        assert!(!after(&[("act", true), ("act", false)]));
+        assert!(!after(&[("attach", true), ("attach", false)]));
+        assert!(!after(&[("learn", true)]));
+    }
+
+    #[test]
+    fn an_app_is_new_once_and_a_question_each_time() {
+        let all = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let mut known = all(&["explorer"]);
+        assert!(new_apps(&mut known, all(&["explorer", "WINWORD"]), "winword.exe").is_empty());
+        // The AI is in Explorer again; it was the one that used Word.
+        assert!(new_apps(&mut known, all(&["explorer", "WINWORD"]), "explorer").is_empty());
+        let asks = all(&["OpenWith", "explorer"]);
+        assert_eq!(new_apps(&mut known, asks.clone(), "explorer"), ["OpenWith"]);
+        assert!(new_apps(&mut known, asks.clone(), "explorer").is_empty());
+        // Closed, and one for the next file.
+        assert!(new_apps(&mut known, all(&["explorer"]), "explorer").is_empty());
+        assert_eq!(new_apps(&mut known, asks, "explorer"), ["OpenWith"]);
+    }
+
+    #[test]
+    fn tells_which_app_came_up_and_when_it_asks() {
+        assert_eq!(beside(&[]), None);
+        let word = beside(&["WINWORD".into()]).unwrap();
+        assert!(word.contains("WINWORD") && !word.contains("Just once"), "{word}");
+        assert!(beside(&["OpenWith".into()]).unwrap().contains("Just once"));
+    }
+
+    #[test]
+    fn steps_that_change_nothing_are_told_at_the_third() {
+        let look = |text: &str| Look {
+            text: text.into(),
+            plain: String::new(),
+            jpeg: vec![1],
+        };
+        let mut still = None;
+        let mut told = |l: &Look| count_still(&mut still, l);
+        // The first one is what the others are held against.
+        assert_eq!([0; 5].map(|_| told(&look("a"))), [false, false, false, true, true]);
+        assert_eq!(
+            [0; 3].map(|_| told(&look("b"))),
+            [false; 3],
+            "it moved, so it counts anew"
+        );
+    }
 
     #[test]
     fn base64_matches_the_rfc_examples() {
@@ -916,6 +1195,12 @@ mod tests {
             jpeg: vec![1],
         };
         assert_eq!((shown(look(), true).len(), shown(look(), false).len()), (2, 1));
+    }
+
+    #[test]
+    fn only_show_me_opens_nothing() {
+        let mut s = Session::new(vec![], Consent::Guide, Memory::default());
+        assert!(may_open(&mut s, "Notes").unwrap_err().contains("Only show me"));
     }
 
     #[test]
@@ -943,6 +1228,17 @@ mod tests {
         assert!(s.asks());
         detach(&mut s).unwrap();
         assert!(s.asks(), "until the user says yes");
+    }
+
+    #[test]
+    fn a_stop_counts_after_a_practice_too() {
+        let mut s = Session::new(vec![], Consent::DryRun, Memory::default());
+        call(&mut s, true, "detach", &json!({})).unwrap();
+        assert!(s.watch.is_none());
+        s.change_to(Consent::NoAsk);
+        *s.watch.as_ref().unwrap().lock().unwrap() = Some(Instant::now());
+        let e = call(&mut s, true, "open", &json!({ "app": "no such app" })).unwrap_err();
+        assert!(e.starts_with(STOPPED), "{e}");
     }
 
     #[test]

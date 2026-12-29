@@ -1,6 +1,7 @@
 # youtube
 
 Keys work on the video when no text field has the cursor. In a narrow window the search field is behind the "Search" button.
+While an ad plays, k pauses the ad and not the video: press the button "Skip" once it is there, or wait. A video plays only when its time goes on.
 
 ## search for <words>
 press "Search"

@@ -296,6 +296,8 @@ where
     }
 }
 
+const UNREADABLE: &str = "unreadable line";
+
 struct Lines<'o, F, R> {
     app: Value,
     run: F,
@@ -323,9 +325,13 @@ where
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
         let mut bad = None;
         let mut lines = std::iter::from_fn(|| {
+            if bad.is_some() {
+                return None;
+            }
             seq.next_element().unwrap_or_else(|e| {
                 bad = Some(e.to_string());
-                None
+                // No line, so it fails there and counts as not done.
+                Some(UNREADABLE.into())
             })
         })
         .fuse();
@@ -405,7 +411,7 @@ mod tests {
             r.call(0).unwrap();
             let mut ran = Vec::new();
             assert!(r.act(0, |_, lines| ran.extend(lines)).is_err(), "{end:?}");
-            assert_eq!(ran, [r#"press "A""#]);
+            assert_eq!(ran, [r#"press "A""#, UNREADABLE]);
         }
     }
 
@@ -440,6 +446,6 @@ mod tests {
             piece(Some("a"), r#"{"app":"x","lines":["wait 1",7,"press \"A\""]}"#) + END,
         ));
         r.call(0).unwrap();
-        assert!(matches!(r.act(0, |_, l| l.count()), Ok(Ok(Written::Ran(1, true)))));
+        assert!(matches!(r.act(0, |_, l| l.count()), Ok(Ok(Written::Ran(2, true)))));
     }
 }
