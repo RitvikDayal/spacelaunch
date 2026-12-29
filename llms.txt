@@ -45,6 +45,7 @@ Claude Code is tested. The others follow each app's documentation.
 ### 4. Check it
 
 - In Claude Code, `claude mcp list` should show spacelaunch as connected. This starts it as a tool server, without the orb. `claude mcp remove --scope user spacelaunch` undoes step 3.
+- From version 0.15.0, `PATH doctor` lists what is missing and how to fix it: settings, AI, microphone, speech model and, on a Mac, permissions. In PowerShell, write `& "PATH" doctor`. It opens no orb and sends no screenshot. A missing AI is normal before the user has opened the orb for the first time.
 - Do not run the program by itself in a terminal to test it: that opens the orb.
 - New tools usually appear only in a new session, so tell the user to start one.
 
