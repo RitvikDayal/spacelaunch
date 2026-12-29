@@ -1035,6 +1035,8 @@ impl Orb {
         if diary::is_asked(request) {
             self.typing = None;
             self.open_settings(&["activity"]);
+            // Else the user's own window goes back in front of it.
+            self.front = None;
             self.show(State::Done, "It is on the page Activity of the settings.");
             return true;
         }

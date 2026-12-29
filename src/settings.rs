@@ -1404,6 +1404,8 @@ impl Window {
         if self.diary.0.all.is_empty() {
             return soft(ui, "Nothing yet.");
         }
+        ui.spacing_mut().interact_size.y = 20.0;
+        ui.spacing_mut().item_spacing.y = 2.0;
         // The newest first, and what was done under what was asked for it.
         let all = &self.diary.0.all;
         let is_start = |i: &usize| *i == 0 || matches!(all[*i].1, What::Asked(_));
@@ -1412,9 +1414,13 @@ impl Window {
             let to = starts.get(n + 1).copied().unwrap_or(all.len());
             for (i, (minute, what)) in all[from..to].iter().enumerate() {
                 ui.horizontal(|ui| {
+                    ui.set_height(20.0);
                     let at = format!("{}:{:02}", minute / 60, minute % 60);
                     let at = RichText::new(if i == 0 { at } else { String::new() }).color(SOFT);
-                    ui.add_sized([56.0, 20.0], egui::Label::new(at).halign(egui::Align::LEFT));
+                    ui.allocate_ui(egui::vec2(56.0, 20.0), |ui| {
+                        ui.set_min_width(56.0);
+                        ui.label(at);
+                    });
                     match what {
                         What::Asked(said) => ui.add(egui::Label::new(said).truncate()),
                         What::Did(app, steps, by_ai) => {
