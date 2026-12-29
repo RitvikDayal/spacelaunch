@@ -72,7 +72,7 @@ static YES: LazyLock<Regex> = LazyLock::new(|| {
 static STOP: LazyLock<Regex> = LazyLock::new(|| re(r"^stop(?:[,.!]? stop)*\?*$"));
 static NO: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:no|nope|don't|do not|cancel|stop|never)\b"));
 /// The same button is called differently from app to app.
-static BUTTONS: LazyLock<[(Regex, &[&str]); 4]> = LazyLock::new(|| {
+static BUTTONS: LazyLock<[(Regex, &[&str]); 5]> = LazyLock::new(|| {
     [
         (re("^(?:go )?back$"), &["Back"]),
         (re("^go forward$"), &["Forward"]),
@@ -81,6 +81,10 @@ static BUTTONS: LazyLock<[(Regex, &[&str]); 4]> = LazyLock::new(|| {
             &["Refresh", "Reload", "Reload this page"],
         ),
         (re("^(?:open )?(?:a )?new tab$"), &["New Tab", "Open a new tab"]),
+        (
+            re("^skip (?:the |this |these )?(?:ads?|advert|commercial)$"),
+            &["Skip Ad", "Skip Ads", "Skip"],
+        ),
     ]
 });
 pub static SEARCH: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:search(?: for)?|look (?:for|up)|find)\b"));
@@ -118,6 +122,35 @@ static TEACH: LazyLock<Regex> = LazyLock::new(|| {
 static WITH_WORDS: LazyLock<Regex> = LazyLock::new(|| {
     re(r"^(?:ask|dictate|email|find|look up|message|play|post|reply|say|search|send|tell|text|type|write)\b")
 });
+
+static APP_NOTE: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^(?:note for this (?P<a>app|site|website)[:,]? (?P<note>.+)|(?:in|on) this (?P<b>app|site|website),? (?P<rule>(?:always|never) .+))$",
+    )
+});
+/// Something to do now, or no rule at all.
+static NO_NOTE: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^never ?mind\b|[.!?;] |(?:,|\band\b|\bthen\b) (?:now |then |also )*(?:make|do|create|write|open|sort|find|show|tell|give|send|add|change|start|go|delete|copy)\b",
+    )
+});
+static NOTE_BEGINS: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^(?:note for this (?:app|site|website)|(?:in|on) this (?:app|site|website)\b)"));
+
+/// What the user wants every AI to know, and whether it is about the site they are on
+/// and not the app.
+pub fn note_for_app(request: &str) -> Option<(String, bool)> {
+    let said = plain(request);
+    let c = APP_NOTE.captures(&said)?;
+    let note = c.name("note").or(c.name("rule"))?.as_str();
+    let about = c.name("a").or(c.name("b"))?.as_str();
+    (!NO_NOTE.is_match(note)).then(|| (note.into(), !about.eq_ignore_ascii_case("app")))
+}
+
+/// It is whole only once all is said.
+pub fn may_begin_note(said: &str) -> bool {
+    NOTE_BEGINS.is_match(&plain(said))
+}
 
 /// The request without "and remember how to do this", when it ends so.
 pub fn taught(said: &str) -> Option<&str> {
@@ -598,6 +631,31 @@ pub fn serve(input: impl BufRead, mut output: impl Write, session: Session) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hears_a_note_for_the_app() {
+        for (said, note) in [
+            ("In this app, always use tables.", Some(("always use tables", false))),
+            (
+                "note for this site: prices are in rupees",
+                Some(("prices are in rupees", true)),
+            ),
+            (
+                "on this website never use the search",
+                Some(("never use the search", true)),
+            ),
+            ("in this app find the total", None),
+            ("in this app never mind", None),
+            ("in this app, always use tables, and make one from this", None),
+            ("note for this page: call mom at 5", None),
+            ("always use tables", None),
+        ] {
+            let note = note.map(|(n, site)| (n.to_string(), site));
+            assert_eq!(note_for_app(said), note, "{said}");
+        }
+        assert!(may_begin_note("In this app,") && !may_begin_note("open this app"));
+        assert!(matches!(plan("skip the ad", ""), Some(Plan::Press(n)) if n[0] == "Skip Ad"));
+    }
 
     #[test]
     fn a_title_cannot_add_steps() {

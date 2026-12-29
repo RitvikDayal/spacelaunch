@@ -4,13 +4,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::hand::BROWSERS;
+use crate::hand::{BROWSERS, is_browser};
 use crate::sites;
 
 const LONGEST_RECALL: usize = 8000;
 const LONGEST_STEPS: usize = 2000;
 const LONGEST_FILE: u64 = 1024 * 1024;
 const FOUND: usize = 5;
+const SHORT: &str = "app and task must be short names";
 
 /// How to use a computer at all; also a skill other AI apps can load.
 /// `instructions` are the user's own, for every request.
@@ -177,6 +178,10 @@ fn one_line(s: &str) -> String {
 /// because every web app is "msedge".
 pub fn is_about(name: &str, app: &str, title: &str) -> bool {
     let name = slug(name);
+    // Browsers and other names hold these too.
+    if ["google", "x"].contains(&&*name) {
+        return name == slug(app) || is_browser(app) && sites::shown(title) == Some(&*name);
+    }
     !name.is_empty() && (name == slug(app) || format!("-{}-", slug(title)).contains(&format!("-{name}-")))
 }
 
@@ -235,14 +240,60 @@ impl Memory {
 
     /// Write one task into the app's file; the rest of the file stays.
     pub fn learn(&self, app: &str, task: &str, steps: &str) -> Result<PathBuf, String> {
-        let dir = self.skills.as_ref().ok_or("there is no folder for skills")?;
-        let (app, task, steps) = (one_line(app), one_line(task), steps.trim());
-        let name = slug(&app);
-        if name.is_empty() || app.chars().count() > 60 || task.is_empty() || task.chars().count() > 100 {
-            return Err("app and task must be short names".into());
+        let (task, steps) = (one_line(task), steps.trim());
+        if task.is_empty() || task.chars().count() > 100 {
+            return Err(SHORT.into());
         }
         if steps.is_empty() || steps.chars().count() > LONGEST_STEPS {
             return Err(format!("steps must be text of at most {LONGEST_STEPS} characters"));
+        }
+        self.edit(app, |old| with_section(old, &task, steps))
+    }
+
+    /// Keep one line that every AI gets with this app, before its tasks.
+    pub fn note(&self, app: &str, note: &str) -> Result<PathBuf, String> {
+        const LONGEST: usize = 200;
+        // They come with every request about the app, before its tasks.
+        const MOST: usize = 20;
+        let note = one_line(note);
+        if note.is_empty() || note.chars().count() > LONGEST {
+            return Err(format!("a note for an app has at most {LONGEST} characters"));
+        }
+        let line = format!("- {note}");
+        let mut full = false;
+        let path = self.edit(app, |old| {
+            let first = if old.starts_with("## ") {
+                Some(0)
+            } else {
+                old.find("\n## ")
+            };
+            let (before, tasks) = old.split_at(first.unwrap_or(old.len()));
+            if before.lines().any(|l| l == line) {
+                return old.into();
+            }
+            full = before.lines().filter(|l| l.starts_with("- ")).count() >= MOST;
+            if full {
+                return old.into();
+            }
+            let gap = if tasks.starts_with("## ") { "\n" } else { "" };
+            format!("{}\n\n{line}\n{gap}{tasks}", before.trim_end())
+        })?;
+        match full {
+            true => Err(format!(
+                "{app} has {MOST} notes already. Take some out of {}",
+                path.display()
+            )),
+            false => Ok(path),
+        }
+    }
+
+    /// Change the file of an app, which may not be there yet.
+    fn edit(&self, app: &str, change: impl FnOnce(&str) -> String) -> Result<PathBuf, String> {
+        let dir = self.skills.as_ref().ok_or("there is no folder for skills")?;
+        let app = one_line(app);
+        let name = slug(&app);
+        if name.is_empty() || app.chars().count() > 60 {
+            return Err(SHORT.into());
         }
         let path = dir.join(format!("{name}.md"));
         let old = match fs::read_to_string(&path) {
@@ -257,7 +308,7 @@ impl Memory {
             // Writing now would lose what is there.
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
-        let new = with_section(&old, &task, steps);
+        let new = change(&old);
         // A crash half way must not leave half a file.
         let part = dir.join(format!("{name}.md.part"));
         fs::create_dir_all(dir)
@@ -404,6 +455,40 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_note_goes_before_the_tasks_and_comes_with_the_app() {
+        let dir = std::env::temp_dir().join(format!("sl-note-{}", std::process::id()));
+        let m = Memory {
+            skills: Some(dir.clone()),
+            notes: None,
+        };
+        m.learn("Excel", "sort", "press \"Sort\"").unwrap();
+        m.note("Excel", "always use tables").unwrap();
+        let path = m.note("Excel", "## never\nmerge cells").unwrap();
+        let text = m.recall("Excel", "");
+        let at = |t: &str| text.find(t).unwrap_or_else(|| panic!("{t} in {text}"));
+        assert!(at("- always use tables") < at("- ## never merge cells") && at("- ## never") < at("\n## sort"));
+        assert!(m.note("Excel", &"x".repeat(201)).is_err());
+        let before = fs::read_to_string(&path).unwrap();
+        m.note("Excel", "always use tables").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), before, "it is there already");
+        fs::write(&path, "## mute\n\npress m\n").unwrap();
+        m.note("Excel", "one").unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .ends_with("- one\n\n## mute\n\npress m\n")
+        );
+        let kept = (0..25).filter(|i| m.note("Excel", &format!("n {i}")).is_ok()).count();
+        assert_eq!(kept, 19, "more would push out the tasks");
+        assert!(is_about("google", "chrome", "tides - Google - Google Chrome"));
+        assert!(
+            !is_about("google", "chrome", "My bank - Google Chrome") && !is_about("x", "notepad", "Plan X - Notepad")
+        );
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]

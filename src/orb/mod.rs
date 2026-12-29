@@ -36,7 +36,7 @@ use crate::agent::Model;
 use crate::config::{self, Agent, Config};
 use crate::crew;
 use crate::diary::{self, What};
-use crate::hand::Consent;
+use crate::hand::{Consent, is_browser};
 use crate::instant::{self, Overheard, PEEK, Plan};
 use crate::keys;
 use crate::limits;
@@ -44,6 +44,7 @@ use crate::link::{self, News, State};
 use crate::phone;
 use crate::platform::{self, ASK_SECONDS};
 use crate::practice::{Doing, NOT_KEPT, Practice};
+use crate::sites;
 use crate::timetable;
 use crate::until;
 use brain::{Answer, Brain, Said};
@@ -271,7 +272,8 @@ impl Early {
             || limits::is_asked(said)
             || crew::may_begin(said)
             || crate::sites::may_begin_mail(said)
-            || until::may_begin(said);
+            || until::may_begin(said)
+            || instant::may_begin_note(said);
         if holds {
             self.left.push(said.into());
         }
@@ -1063,8 +1065,8 @@ impl Orb {
     /// False when it could not be handed over. `overheard`: see `order`.
     fn submit(&mut self, request: &str, overheard: bool) -> bool {
         self.speaker.hush();
-        if self.about_me(request) {
-            return true;
+        if let Some(done) = self.about_me(request, overheard) {
+            return done;
         }
         // To a question it can be the answer.
         if !self.is_asked()
@@ -1082,7 +1084,8 @@ impl Orb {
         took
     }
 
-    fn about_me(&mut self, request: &str) -> bool {
+    /// None when it is something else; false when it could not be done.
+    fn about_me(&mut self, request: &str, overheard: bool) -> Option<bool> {
         if diary::is_asked(request) {
             self.typing = None;
             if self.open_settings(&["activity"]) {
@@ -1090,14 +1093,19 @@ impl Orb {
                 self.front = None;
                 self.show(State::Done, "It is on the page Activity of the settings.");
             }
-            return true;
+            return Some(true);
         }
         if limits::is_asked(request) {
             self.typing = None;
             self.say(&limits::answer());
-            return true;
+            return Some(true);
         }
-        false
+        if let Some((note, site)) = instant::note_for_app(request)
+            && let Some(kept) = self.keep_note(&note, site, overheard)
+        {
+            return Some(kept);
+        }
+        None
     }
 
     /// Whether this was for later or for the other sessions. `turn`: it waited, and this is it.
@@ -1148,7 +1156,7 @@ impl Orb {
         let before = std::mem::replace(&mut self.front, n.front);
         let mut ok = true;
         if n.order
-            .is_some_and(|o| self.about_me(&n.said) || self.lined_up(&n.said, o, Some(&n)))
+            .is_some_and(|o| self.about_me(&n.said, o).is_some() || self.lined_up(&n.said, o, Some(&n)))
         {
             if self.state == State::Stopped && !self.next.is_empty() {
                 let why = self.text.clone();
@@ -1167,6 +1175,32 @@ impl Orb {
         }
         self.front = before;
         ok
+    }
+
+    /// "In this app, always ...": every AI gets it with the app the user is in, or the site.
+    /// None when it is not known which app that is, so an AI has to see to it.
+    fn keep_note(&mut self, note: &str, of_site: bool, overheard: bool) -> Option<bool> {
+        let app = self.front.and_then(platform::app_of)?;
+        let title = platform::title(&app).unwrap_or_default();
+        let site = if is_browser(&app) { sites::shown(&title) } else { None };
+        let kept = match site.or((!of_site).then_some(&*app)) {
+            // It stays for good, and a video can have said it.
+            _ if overheard => Err("Click me and type that, or turn hands-free off and say it again.".into()),
+            // For the browser it would count on every page.
+            None => Err("I can keep notes only for sites I know by name, and not for this one.".into()),
+            Some(about) => config::load()
+                .and_then(|c| c.memory().note(about, note))
+                .map(|_| format!("Noted for {about}: {note}")),
+        };
+        let ok = kept.is_ok();
+        match kept {
+            Ok(said) => {
+                self.typing = None;
+                self.say(&said);
+            }
+            Err(e) => self.show(State::Stopped, e),
+        }
+        Some(ok)
     }
 
     /// For the page Activity.

@@ -4,10 +4,19 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**New**
+- "Only show me where to click": it points at the place and says what to do there, and presses, types and opens nothing. Right-click the orb, "Before it acts", to change this, or between asking, not asking and practice. AI apps that are already connected follow at their next step.
+- "Email bob@example.com, subject lunch, saying see you at noon" opens a draft in your mail app at once, without an AI. It is never sent.
+- `spacelaunch doctor` in a terminal says what is missing and how to fix it: the AI and its key, the microphone, the speech model and the permissions. It sends no picture of your screen and asks no AI anything.
+- A list of up to 20 tasks in one request, such as "1. ... 2. ..." or a pasted list with boxes to tick: they are done one after another, ticked ones are left out, and an error ends the list.
+- "In this app, always ..." or "note for this app: ...": every AI is told so whenever it works in that app, or on that site. The notes are lines in the app's text file, which you can edit.
+- "Skip the ad" presses the button at once, without an AI.
+
 **Better**
 - It asks before buttons like "Bestellen", "Ta bort", "Zamknij" or "Kabul et": many more words for sending, deleting, paying, closing and agreeing in German, Dutch, French, Italian, Spanish, Portuguese, the Nordic languages, Polish, Czech, Slovak, Turkish, Romanian, the Baltic languages, Hungarian, Vietnamese, Indonesian and Malay.
 - When three steps in a row change nothing on the screen, the AI is told so, and to try another way or say what stops it.
 - An AI that says "done" although its last step failed is sent back once to finish, or to say what is in the way. That goes for AIs with an API key and local models; Claude, ChatGPT and other subscriptions are told right after the failed step.
+- It asks before an AI types something that looks like a key, such as an API key or access token, and before it joins or starts a call or a recording.
 
 ## 0.14.1 (2026-12-29)
 

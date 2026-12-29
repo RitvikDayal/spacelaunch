@@ -387,7 +387,7 @@ fn is_unfinished(result: &Result<Vec<Value>, String>) -> bool {
             let texts = || parts.iter().filter_map(|p| p["text"].as_str());
             texts().flat_map(str::lines).any(|l| l.starts_with("FAILED: ")) && !texts().any(|t| t.contains(SAID_NO))
         }
-        Err(e) => !e.contains(SAID_NO),
+        Err(e) => !e.contains(SAID_NO) && !e.contains(ONLY_SHOWS),
     }
 }
 
