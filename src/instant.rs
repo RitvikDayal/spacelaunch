@@ -219,6 +219,10 @@ pub fn plan(request: &str, learned: &str) -> Option<Plan> {
     if taught(request).is_some() {
         return None;
     }
+    // Its words stay as they were said, too.
+    if let Some(place) = sites::mail(request) {
+        return Some(Plan::Visit(place));
+    }
     let said = plain(request);
     if UNDO.is_match(&said) {
         return Some(Plan::Undo(learned.into()));
@@ -249,7 +253,7 @@ pub fn plan(request: &str, learned: &str) -> Option<Plan> {
     if let Some(c) = AGAIN_MORE.captures(&said) {
         return Some(Plan::Again(if c.get(1).is_some() { 0.5 } else { 1.0 }));
     }
-    if let Some(place) = sites::asked(&said).or_else(|| sites::mail(&said)) {
+    if let Some(place) = sites::asked(&said) {
         return Some(Plan::Visit(place));
     }
     // What was learned about this app knows better than the general rules.

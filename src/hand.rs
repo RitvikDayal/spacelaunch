@@ -768,6 +768,8 @@ pub struct Hand {
     in_text: bool,
     /// Text typed since the last Return, so a command cannot arrive in pieces.
     typed: String,
+    /// A key or password is part of that.
+    typed_secret: bool,
     /// Nothing but waiting came after the last typing.
     just_typed: bool,
     /// That was put in a field directly, which does not need the keyboard.
@@ -823,6 +825,7 @@ impl Hand {
             seen: None,
             in_text: false,
             typed: String::new(),
+            typed_secret: false,
             just_typed: false,
             just_filled: false,
             looked: None,
@@ -1590,19 +1593,37 @@ impl Hand {
 
     /// Keep what was typed since the last Return, for the shell-text rule.
     fn note_typed(&mut self, line: &Line, cmd: &Command) {
+        self.typed_secret |= self.is_secret(line, cmd);
         match line {
             Line::TypeElement {
                 text, replace: true, ..
-            } => self.typed.clone_from(text),
+            } => {
+                self.typed.clone_from(text);
+                self.typed_secret = risk::is_secret(text);
+            }
             Line::Type { text } | Line::TypeElement { text, .. } => self.typed.push_str(text),
             Line::Press { .. } => match cmd.keys.as_deref() {
-                Some([k]) if k == "return" => self.typed.clear(),
+                Some([k]) if k == "return" => {
+                    self.typed.clear();
+                    self.typed_secret = false;
+                }
                 Some([k]) if k == "space" => self.typed.push(' '),
                 Some([k]) if k.chars().count() == 1 => self.typed.push_str(k),
                 _ => {}
             },
             _ => {}
         }
+    }
+
+    /// Whether this line types a key or password, or what makes one with the text before it.
+    /// The rest of one that was allowed is none, but another one is.
+    fn is_secret(&self, line: &Line, cmd: &Command) -> bool {
+        let text = match (line, cmd.keys.as_deref()) {
+            (Line::Type { text } | Line::TypeElement { text, .. }, _) => text,
+            (_, Some([k])) if k.chars().count() == 1 => k,
+            _ => return false,
+        };
+        risk::is_secret(text) || !self.typed_secret && risk::is_secret(&format!("{}{text}", self.typed))
     }
 
     /// What the app's fields hold, before or after a line types; None when it
@@ -1841,6 +1862,10 @@ impl Hand {
     /// (what, why) when this line needs the user's yes; Err when it may not run.
     fn needs_yes(&mut self, line: &Line, cmd: &Command) -> Result<Option<(String, String)>, String> {
         let mut what = describe(line);
+        let secret = self.is_secret(line, cmd);
+        if secret {
+            what = format!("type {HIDDEN}");
+        }
         if let (Line::Type { text } | Line::TypeElement { text, .. }, false) = (line, self.typed.is_empty()) {
             let whole = Command {
                 text: Some(format!("{}{text}", self.typed)),
@@ -1857,16 +1882,8 @@ impl Hand {
                 Action::Allow => Ok(None),
             };
         }
-        if let Line::Type { text } | Line::TypeElement { text, .. } = line
-            // What follows an allowed one is not asked about again.
-            && !risk::is_secret(&self.typed)
-            && risk::is_secret(&format!("{}{text}", self.typed))
-        {
-            // Without the text: the question can be on a shared screen.
-            return Ok(Some((
-                "type a key or password".into(),
-                "what it types looks like a secret".into(),
-            )));
+        if secret {
+            return Ok(Some((what, "what it types looks like a secret".into())));
         }
         let seen = self.seen.clone().ok_or("look first")?;
         let named =
@@ -1983,7 +2000,11 @@ impl Hand {
                     }
                 }
                 if has("return") && !self.typed.is_empty() {
-                    what += &format!(" after typing {:?}", self.typed);
+                    let typed = match self.typed_secret {
+                        true => HIDDEN.into(),
+                        false => quoted(&self.typed),
+                    };
+                    what += &format!(" after typing {typed}");
                 }
                 // In a text field Backspace only takes back typing.
                 let harmless = !self.rules.needs_risk_check(cmd, &[]) || has("backspace") && self.in_text;
@@ -2199,9 +2220,19 @@ fn shorten(what: &str) -> String {
     }
 }
 
+const HIDDEN: &str = "a key or password";
+
+/// Without a secret: a question can be on a screen that others see.
+fn quoted(text: &str) -> String {
+    match risk::is_secret(text) {
+        true => HIDDEN.into(),
+        false => format!("{text:?}"),
+    }
+}
+
 fn describe(line: &Line) -> String {
     match line {
-        Line::Type { text } | Line::TypeElement { text, .. } => format!("type {text:?}"),
+        Line::Type { text } | Line::TypeElement { text, .. } => format!("type {}", quoted(text)),
         Line::Press { keys } => format!("press {}", keys.join("+")),
         Line::Click { x, y, button, count } => format!("{button:?}-click x{count} at {x}, {y}").to_lowercase(),
         Line::Wait { .. } => "wait".into(),

@@ -13,7 +13,8 @@ static RISKY: LazyLock<Regex> = LazyLock::new(|| {
         r"place (an? |the |your )?order|order now|transfer|subscribe|unsubscribe|cancel (my |the |your )?(subscription|membership|plan|account|order)|",
         r"passwords?|passcodes?|passphrases?|credentials?|(api|secret|private|ssh|access|encryption) keys?|(access|auth|bearer) tokens?|expir(y|ation) date|sign[ -]?(in|up|out)|log[ -]?(in|out)|",
         r"card number|cvv|cvc|security code|verification code|one.time code|otp|iban|",
-        r"join (now|meeting|call|with|audio|video|room)|start (a |the )?(call|meeting|recording|webinar|video)|(call|dial|answer|record) now|",
+        r"(audio|video|voice|phone) call|meet now|start (an? |the )?((new|instant|audio|video|voice) )*(call|meeting|recording|webinar|video)|",
+        r"(call|dial|answer|record) now|^call$|^record$|",
         r"accept|agree|allow|authori[sz]e|approve|grant|confirm|close|quit|exit|shut ?down|restart|reboot|empty|clear all|run|",
         r"pin|account number|routing number|(recovery|seed) phrase|private key|social security|ssn|",
         r"terminate|revoke|(de|in)activate|disable|turn off|switch off|force stop|end (task|process|session)|",
@@ -37,7 +38,7 @@ static RISKY: LazyLock<Regex> = LazyLock::new(|| {
 static SECRET: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"\bsk-[\w-]{16}|\b[srp]k_(live|test)_\w{10}|\bgh[pousr]_\w{20}|\bgithub_pat_\w{20}|\bglpat-[\w-]{16}|",
-        r"\bAKIA[0-9A-Z]{16}|\bxox[abeoprs]-[\w-]{10}|\bAIza[\w-]{30}|\beyJ[\w-]{10,}\.[\w-]{10,}\.|PRIVATE KEY-----"
+        r"\b(AKIA|ASIA)[0-9A-Z]{16}|\b(npm|hf|gsk)_[A-Za-z0-9]{20}|\bxox[abeoprs]-[\w-]{10}|\bAIza[\w-]{30}|\beyJ[\w-]{10,}\.[\w-]{10,}\.|PRIVATE KEY-----"
     ))
     .unwrap()
 });
@@ -48,7 +49,7 @@ pub fn is_secret(text: &str) -> bool {
 
 /// In a link these are orders only at the start: further on they are part of a headline.
 static RISKY_NOT_IN_HEADLINES: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(destroy|deploy|upload|wipe|sell|reserve|reveal|ban|revert|roll ?back)\b").unwrap()
+    Regex::new(r"(?i)\b(destroy|deploy|upload|wipe|sell|reserve|reveal|ban|revert|roll ?back|join)\b").unwrap()
 });
 /// The user's own words that must ask, lowercase.
 static ALWAYS_ASK: OnceLock<Vec<String>> = OnceLock::new();
@@ -191,6 +192,12 @@ mod tests {
             "Usuń",
             "Bhejo",
             "Join now",
+            "Ask to join",
+            "Join",
+            "Voice call",
+            "Start an audio call",
+            "Start a new meeting",
+            "Record",
             "Start recording",
             "PIN",
             "Account number",
@@ -254,6 +261,7 @@ mod tests {
             "Federal Reserve raises rates",
             "How to sell on eBay",
             "Last upload date",
+            "Two more states join the union",
         ] {
             assert!(reason(&link(n)).is_none(), "{n:?}");
         }
