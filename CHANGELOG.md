@@ -4,6 +4,10 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+## 0.15.0 (2026-12-30)
+
+Give it a whole list of tasks, or let it only show you where to click. "Replace All" in Word works again.
+
 **New**
 - "Only show me where to click": it points at the place and says what to do there, and presses, types and opens nothing. Right-click the orb, "Before it acts", to change this, or between asking, not asking and practice. AI apps that are already connected follow at their next step.
 - "Email bob@example.com, subject lunch, saying see you at noon" opens a draft in your mail app at once, without an AI. It is never sent.
@@ -20,6 +24,8 @@ What changed for users, newest first. A pull request that users notice adds a li
 - File Explorer is found again while two windows are side by side. Before, the bar between them was taken for it.
 - "Replace All" in Word no longer stops everything until somebody closes the message that Word shows after it. Text for "Find what" in that window arrives there; before, it said "ok" and the field stayed empty.
 - It asks before an AI types something that looks like a key, such as an API key or access token, and before it joins or starts a call or a recording.
+- Errors about an AI's server name only the server, because the rest of an address can hold a key.
+- Practice mode hides a key that is typed over several steps, and Esc twice works at once when you leave practice mode while an AI is at it.
 
 ## 0.14.2 (2026-12-29)
 
