@@ -5,6 +5,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 ## Unreleased
 
 **Better**
+- When three steps in a row change nothing on the screen, the AI is told so and must try another way or say what stops it.
 - An AI that says "done" although its last step failed is sent back once to finish, or to say what is in the way. That goes for AIs with an API key and local models; Claude, ChatGPT and other subscriptions are told right after the failed step.
 
 ## 0.14.0 (2026-12-29)
