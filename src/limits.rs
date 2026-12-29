@@ -4,7 +4,7 @@
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::LazyLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -34,13 +34,19 @@ struct Seen {
 }
 
 static ASKS: LazyLock<Regex> = LazyLock::new(|| {
-    let words = concat!(
-        r"(?i)^(?:how much (?:of )?(?:my |the )?(?:\w+ )?(?:quota|usage|plan)(?: (?:do i have|is|have i))?(?: still)? left",
-        r"|how much (?:claude|codex|chatgpt) (?:do i have|is) left",
-        r"|(?:what(?:['\u{2019}]s| is| are)|show(?: me)?|check) (?:my |the )?(?:\w+ )?(?:quota|usage limits?)",
-        r"|which ai (?:still )?has (?:the most |any )?(?:quota|usage)(?: still)? left)(?: now)?\??$",
+    // Any other word is about something else: "my disk quota", "the sales quota".
+    let ai = r"(?:(?:claude(?: code)?|codex|chatgpt|ai|usage) )?";
+    let words = format!(
+        concat!(
+            r"(?i)^(?:how much (?:of )?(?:my |the )?{ai}(?:quota|usage|plan)",
+            r"(?: do i(?: still)? have(?: left)?|(?: is)?(?: still)? left)(?: (?:for|of|in) (?:claude(?: code)?|codex|chatgpt))?",
+            r"|how much (?:claude(?: code)?|codex|chatgpt) (?:do i(?: still)? have|is)(?: still)? left",
+            r"|(?:what(?:['\u{{2019}}]s| is| are)|show(?: me)?|check) (?:my |the )?{ai}(?:quota|usage limits?)",
+            r"|which ai (?:still )?has (?:the most |any )?(?:quota|usage)(?: still)? left)(?: now)?\??$",
+        ),
+        ai = ai
     );
-    Regex::new(words).expect("a pattern of ours")
+    Regex::new(&words).expect("a pattern of ours")
 });
 
 /// "How much quota is left?"
@@ -77,7 +83,8 @@ fn claude(line: &str) -> Option<Vec<Limit>> {
         let w = &windows[name];
         Some(Limit {
             minutes,
-            percent: w["utilization"].as_f64()? * 100.0,
+            // 0.55 is a little more than that as a number.
+            percent: (w["utilization"].as_f64()? * 1000.0).round() / 10.0,
             resets: w["resetsAt"].as_u64()?,
         })
     };
@@ -88,9 +95,14 @@ fn claude(line: &str) -> Option<Vec<Limit>> {
     (!all.is_empty()).then_some(all)
 }
 
-fn codex(line: &str) -> Option<Vec<Limit>> {
+/// What a line of a Codex session says, with its own time: the text sorts by it.
+fn codex(line: &str) -> Option<(String, Vec<Limit>)> {
     let m: Value = serde_json::from_str(line).ok()?;
     let limits = &m["payload"]["rate_limits"];
+    // Some models have a limit of their own.
+    if limits["limit_id"].as_str().is_some_and(|id| id != "codex") {
+        return None;
+    }
     let one = |name: &str| {
         let w = &limits[name];
         Some(Limit {
@@ -100,15 +112,22 @@ fn codex(line: &str) -> Option<Vec<Limit>> {
         })
     };
     let all: Vec<_> = [one("primary"), one("secondary")].into_iter().flatten().collect();
-    (!all.is_empty()).then_some(all)
+    (!all.is_empty()).then_some((m["timestamp"].as_str()?.into(), all))
 }
 
-/// What the newest Codex sessions say.
-fn codex_seen() -> Option<Seen> {
+fn sessions() -> Option<PathBuf> {
     let home = std::env::var_os("CODEX_HOME").map(PathBuf::from);
-    let home = home.or_else(|| Some(std::env::home_dir()?.join(".codex")))?;
-    // Year, month, day, and names that begin with the time: the last is the newest.
-    let mut newest = vec![home.join("sessions")];
+    Some(
+        home.or_else(|| Some(std::env::home_dir()?.join(".codex")))?
+            .join("sessions"),
+    )
+}
+
+/// What was said last in the newest Codex sessions, one folder a day.
+/// shortcut: an old session that goes on after five newer ones is missed; sort
+/// by the time of the last change when someone works like that.
+fn codex_seen(sessions: PathBuf) -> Option<Seen> {
+    let mut newest = vec![sessions];
     for _ in 0..4 {
         let inside = newest.iter().flat_map(|d| {
             let mut all: Vec<_> = std::fs::read_dir(d)
@@ -122,21 +141,40 @@ fn codex_seen() -> Option<Seen> {
         });
         newest = inside.take(FILES).collect();
     }
-    newest.iter().find_map(|path| {
+    let last = |path: &PathBuf| {
         let mut f = std::fs::File::open(path).ok()?;
-        let about = f.metadata().ok()?;
-        f.seek(SeekFrom::Start(about.len().saturating_sub(TAIL))).ok()?;
+        let from = f.metadata().ok()?.len().saturating_sub(TAIL);
+        f.seek(SeekFrom::Start(from)).ok()?;
         let mut end = Vec::new();
         f.take(TAIL).read_to_end(&mut end).ok()?;
         let text = String::from_utf8_lossy(&end);
-        let limits = text
-            .lines()
+        text.lines()
             .rev()
             .filter(|l| l.contains("\"rate_limits\""))
-            .find_map(codex)?;
-        let at = about.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
-        Some(Seen { at, limits })
+            .find_map(codex)
+    };
+    let (at, limits) = newest.iter().filter_map(last).max_by(|a, b| a.0.cmp(&b.0))?;
+    Some(Seen {
+        at: seconds(&at)?,
+        limits,
     })
+}
+
+/// "2026-12-27T08:26:03.172Z" in seconds since 1970.
+fn seconds(at: &str) -> Option<u64> {
+    let n = |r: std::ops::Range<usize>| at.get(r)?.parse::<u64>().ok();
+    let (year, month, day) = (n(0..4)?, n(5..7)?, n(8..10)?);
+    if year < 1970 || !(1..=12).contains(&month) || day == 0 {
+        return None;
+    }
+    // The year begins in March, so the odd day comes last.
+    let (y, m) = if month > 2 {
+        (year, month - 3)
+    } else {
+        (year - 1, month + 9)
+    };
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + day - 1;
+    Some((days - 719_468) * 86_400 + n(11..13)? * 3600 + n(14..16)? * 60 + n(17..19)?)
 }
 
 /// The answer to "how much quota is left?"
@@ -145,13 +183,13 @@ pub fn answer() -> String {
         .and_then(|f| std::fs::read_to_string(f).ok())
         .and_then(|t| serde_json::from_str::<Seen>(&t).ok());
     let now = now();
-    let all = [("Claude", claude), ("Codex", codex_seen())];
+    let all = [("Claude", claude), ("Codex", sessions().and_then(codex_seen))];
     let known: Vec<_> = all
         .iter()
-        .filter_map(|(name, s)| Some(told(name, s.as_ref()?, now)))
+        .filter_map(|(name, s)| told(name, s.as_ref()?, now))
         .collect();
     match known.is_empty() {
-        true => "I do not know yet. Claude Code and Codex say it when they answer, so ask one of them something first. Other AIs do not tell me.".into(),
+        true => "I do not know. Claude says it when it answers me, and Codex when it answers anywhere on this computer, so ask one of them something first. Other AIs do not tell me.".into(),
         false => known.join("\n"),
     }
 }
@@ -164,33 +202,37 @@ fn length(minutes: u64) -> String {
     }
 }
 
-fn told(name: &str, seen: &Seen, now: u64) -> String {
+/// None: all of it began again since, and how much was used after that is not known.
+fn told(name: &str, seen: &Seen, now: u64) -> Option<String> {
+    let of = |l: &Limit| match l.minutes {
+        10080 => "the week".into(),
+        m => length(m),
+    };
+    if seen.limits.iter().all(|l| l.resets <= now) {
+        return None;
+    }
     let limits: Vec<_> = seen
         .limits
         .iter()
-        .map(|l| {
-            let of = match l.minutes {
-                10080 => "the week".into(),
-                m => length(m),
-            };
-            match l.resets.checked_sub(now).filter(|s| *s > 0) {
-                // Since then the count began again.
-                None => format!("all of {of}"),
-                Some(s) => format!(
-                    "{:.0}% of {of}, full again in {}",
-                    (100.0 - l.percent).clamp(0.0, 100.0).floor(),
-                    length(s.div_ceil(60))
-                ),
-            }
+        .map(|l| match l.resets.saturating_sub(now) {
+            0 => format!(
+                "the {} began again since then, so that is not known",
+                of(l).trim_start_matches("the ")
+            ),
+            s => format!(
+                "{:.0}% of {}, full again in {}",
+                (100.0 - l.percent).clamp(0.0, 100.0).floor(),
+                of(l),
+                length(s.div_ceil(60))
+            ),
         })
         .collect();
-    let age = Duration::from_secs(now.saturating_sub(seen.at)).as_secs() / 60;
-    let as_of = if age < 2 {
-        String::new()
-    } else {
-        format!(" (as of {} ago)", length(age))
+    let age = now.saturating_sub(seen.at) / 60;
+    let as_of = match age {
+        0 | 1 => String::new(),
+        _ => format!(" (as of {} ago)", length(age)),
     };
-    format!("{name} has left: {}{as_of}.", limits.join("; "))
+    Some(format!("{name} has left: {}{as_of}.", limits.join("; ")))
 }
 
 #[cfg(test)]
@@ -203,6 +245,9 @@ mod tests {
             "How much quota is left?",
             "how much of my plan is left",
             "How much Claude do I have left?",
+            "how much Claude Code quota is left",
+            "how much quota do I have",
+            "how much quota is left for Codex",
             "which AI has quota left?",
             "What's my Claude usage limit?",
             "show me the usage limits",
@@ -212,9 +257,10 @@ mod tests {
         for no in [
             "how much is left",
             "what is my limit",
-            "how much time is left",
+            "what is my disk quota",
+            "how much data plan is left",
+            "show me the sales quota",
             "show me the usage page",
-            "which AI should I use",
             "what is the quota in cell B2",
         ] {
             assert!(!is_asked(no), "{no}");
@@ -222,28 +268,62 @@ mod tests {
     }
 
     #[test]
-    fn reads_what_both_say() {
-        let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.031,"resetsAt":7200},"seven_day":{"utilization":0.23,"resetsAt":400000}}}}"#;
-        let seen = Seen {
-            at: 0,
-            limits: claude(line).unwrap(),
-        };
-        assert_eq!(
-            told("Claude", &seen, 60),
-            "Claude has left: 96% of 5 hours, full again in 1 hour and 59 minutes; 77% of the week, full again in 4 days."
-        );
-        assert_eq!(
-            told("Claude", &seen, 7200),
-            "Claude has left: all of 5 hours; 77% of the week, full again in 4 days (as of 2 hours ago)."
-        );
+    fn says_only_what_is_known() {
+        let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.55,"resetsAt":7200},"seven_day":{"utilization":0.231,"resetsAt":400000}}}}"#;
+        let limits = claude(line).unwrap();
+        let seen = Seen { at: 0, limits };
+        let at = |now| told("Claude", &seen, now);
+        let want = "Claude has left: 45% of 5 hours, full again in 1 hour and 59 minutes; 76% of the week, full again in 4 days.";
+        assert_eq!(at(60).unwrap(), want);
+        let want = "Claude has left: the 5 hours began again since then, so that is not known; 76% of the week, full again in 4 days (as of 2 hours ago).";
+        assert_eq!(at(7200).unwrap(), want);
+        assert_eq!(at(400_000), None, "all of it can be used up again");
         assert_eq!(claude(r#"{"type":"assistant"}"#), None);
-        let line = r#"{"timestamp":"2026-12-27T08:26:03Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":12.0,"window_minutes":10080,"resets_at":90000},"secondary":null}}}"#;
-        let want = Limit {
-            minutes: 10080,
-            percent: 12.0,
-            resets: 90000,
+    }
+
+    #[test]
+    fn finds_what_codex_said_last() {
+        assert_eq!(seconds("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(seconds("2026-12-27T08:26:03.172Z"), Some(1_798_359_963));
+        assert_eq!(seconds("2028-03-01T00:00:00Z"), Some(1_835_481_600));
+        assert_eq!(seconds("soon"), None);
+
+        let home = std::env::temp_dir().join(format!("spacelaunch-limits-{}", std::process::id()));
+        let day = |d: &str| home.join("2026").join("12").join(d);
+        let line = |at: &str, id: &str, used: f64| {
+            format!(
+                r#"{{"timestamp":"2026-12-{at}Z","type":"event_msg","payload":{{"type":"token_count","rate_limits":{{"limit_id":"{id}","primary":{{"used_percent":{used:?},"window_minutes":10080,"resets_at":9}},"secondary":null}}}}}}"#
+            )
         };
-        assert_eq!(codex(line), Some(vec![want]));
-        assert_eq!(codex(r#"{"payload":{"rate_limits":null}}"#), None);
+        let without = r#"{"timestamp":"2026-12-29T10:00:00Z","payload":{"rate_limits":null}}"#;
+        std::fs::create_dir_all(day("27")).unwrap();
+        std::fs::create_dir_all(day("28")).unwrap();
+        // Begun earlier, and used last. Its end begins in the middle of a line.
+        let long = format!(
+            "{}\n{}\n{}\n{without}\n",
+            "x".repeat(TAIL as usize),
+            line("29T09:00:00", "codex", 40.0),
+            line("29T09:30:00", "other", 0.0)
+        );
+        std::fs::write(day("27").join("a.jsonl"), long).unwrap();
+        std::fs::write(day("28").join("b.jsonl"), line("28T09:00:00", "codex", 10.0)).unwrap();
+        let seen = codex_seen(home.clone()).unwrap();
+        assert_eq!(
+            (seen.limits[0].percent, Some(seen.at)),
+            (40.0, seconds("2026-12-29T09:00:00Z"))
+        );
+        std::fs::remove_file(day("27").join("a.jsonl")).unwrap();
+        assert_eq!(codex_seen(home.clone()).unwrap().limits[0].percent, 10.0);
+        std::fs::remove_file(day("28").join("b.jsonl")).unwrap();
+        assert_eq!(codex_seen(home.clone()), None);
+        for d in [
+            day("27"),
+            day("28"),
+            home.join("2026").join("12"),
+            home.join("2026"),
+            home,
+        ] {
+            std::fs::remove_dir(d).unwrap();
+        }
     }
 }

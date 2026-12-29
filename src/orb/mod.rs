@@ -2876,7 +2876,11 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn a_whole_order_does_not_hold_back_the_next_command() {
-        for whole in ["Tell me when this is done.", "Forget what waits."] {
+        for whole in [
+            "Tell me when this is done.",
+            "Forget what waits.",
+            "How much quota is left?",
+        ] {
             let mut e = Early::default();
             assert!(e.holds(whole), "{whole}");
             assert!(!e.holds("Open Notepad."), "{whole}");
