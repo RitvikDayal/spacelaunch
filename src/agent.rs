@@ -4,9 +4,11 @@
 
 use std::cell::Cell;
 use std::io::{BufRead, BufReader, Write};
+use std::sync::LazyLock;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
+use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::hand::STOPPED;
@@ -360,6 +362,16 @@ fn failure(result: &Result<Vec<Value>, String>) -> Option<String> {
     why.next().map(String::from)
 }
 
+/// Whether an answer asks something or says that it did not work, so it claims nothing.
+/// shortcut: in English only; in other languages it costs one more turn.
+fn admits(said: &str) -> bool {
+    static NO: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\?|n['\u{2019}]t\b|\b(not|cannot|unable|failed|no longer|stopped)\b")
+            .expect("a pattern of ours")
+    });
+    NO.is_match(said)
+}
+
 fn work(
     messages: &mut Vec<Value>,
     images: bool,
@@ -370,6 +382,7 @@ fn work(
     let (mut why, mut failed) = (None::<String>, 0);
     let mut acted = false;
     let mut unsaved = 0;
+    let mut sent_back = false;
     for _ in 0..MAX_STEPS {
         let before = messages.len();
         let mut reply = chat(messages)?;
@@ -431,6 +444,13 @@ fn work(
         if results.is_empty() {
             let said = message["content"].as_str().unwrap_or_default().to_string();
             messages.push(message);
+            if let Some(why) = why.take_if(|_| acted && !sent_back && !admits(&said)) {
+                sent_back = true;
+                messages.push(json!({ "role": "user", "content": format!(
+                    "Your last step failed: {why}. Look at the app and finish what I asked for. If it is done after all, or cannot be done, say which."
+                ) }));
+                continue;
+            }
             return Ok(said);
         }
         // It answered and saved what it learned in one go, so asking again would add nothing.
@@ -1088,6 +1108,46 @@ mod tests {
             |_| Err("no".into()),
         );
         assert_eq!((answer.unwrap().contains("no"), n), (true, MAX_FAILED));
+    }
+
+    /// The answers in order, after one `act` that failed.
+    fn after_a_failed_step(answers: &[&str]) -> (String, usize) {
+        let mut n = 0;
+        let answer = run(
+            &mut vec![],
+            false,
+            |_| {
+                n += 1;
+                if n > 1 {
+                    return says(json!({ "content": answers[n - 2] }));
+                }
+                let act = [("ok", "a"), ("no", "b")].map(|(id, line)| {
+                    let args = json!({ "app": "x", "lines": [line] }).to_string();
+                    json!({ "id": id, "function": { "name": "act", "arguments": args } })
+                });
+                says(json!({ "tool_calls": act }))
+            },
+            {
+                let mut results = ["ok: a", "FAILED: b: no"].into_iter();
+                move |_| Ok(vec![json!({ "type": "text", "text": results.next().unwrap() })])
+            },
+        );
+        (answer.unwrap(), n - 1)
+    }
+
+    #[test]
+    fn done_after_a_failed_step_goes_back_once() {
+        assert_eq!(
+            after_a_failed_step(&["Done.", "Now it is done."]),
+            ("Now it is done.".into(), 2)
+        );
+        for honest in [
+            "I could not save it.",
+            "I couldn\u{2019}t find it.",
+            "Where do you click?",
+        ] {
+            assert_eq!(after_a_failed_step(&[honest]), (honest.into(), 1));
+        }
     }
 
     #[test]

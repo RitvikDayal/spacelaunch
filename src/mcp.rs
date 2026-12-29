@@ -627,11 +627,17 @@ fn act(
         Err(e) if new => e,
         done => done?,
     };
+    let failed = done.lines().any(|l| l.starts_with("FAILED: "));
+    let failed = if failed {
+        "\nSo it is not done yet. Do not say that it is."
+    } else {
+        ""
+    };
     let elsewhere = match s.chosen.is_some_and(|c| platform::is_elsewhere(hand.app(), c)) {
         true => "\nAnother window of this app is in front by now. If the request is about that one, attach again.",
         false => "",
     };
-    let mut out = vec![text(done + elsewhere + &std::mem::take(&mut s.others))];
+    let mut out = vec![text(done + failed + elsewhere + &std::mem::take(&mut s.others))];
     match hand.look() {
         Ok(look) => out.extend(shown(look, images)),
         Err(e) => out.push(text(format!("no new screenshot: {e}"))),
@@ -726,10 +732,15 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
             while platform::apps()? == before && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(100));
             }
+            let new = if platform::apps()? == before {
+                " No new app has shown up yet, so check that it is in the list."
+            } else {
+                ""
+            };
             // Its window is there, but still empty.
             std::thread::sleep(Duration::from_millis(500));
             Ok(vec![text(format!(
-                "opened {name:?}. Open apps now:\n{}",
+                "opened {name:?}.{new} Open apps now:\n{}",
                 platform::apps()?.join("\n")
             ))])
         }
