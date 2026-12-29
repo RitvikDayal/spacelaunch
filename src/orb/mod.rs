@@ -460,6 +460,8 @@ struct Orb {
     refused: bool,
     /// The last step of the orb's AI was not done.
     undone: bool,
+    /// The task at hand is one of a list.
+    in_list: bool,
     /// When the task at hand began, as `link::now_ms`.
     began: u64,
     keys: Receiver<GlobalHotKeyEvent>,
@@ -726,6 +728,7 @@ impl Orb {
             crew_said: String::new(),
             refused: false,
             undone: false,
+            in_list: false,
             began: 0,
             keys,
             _manager: manager,
@@ -895,7 +898,8 @@ impl Orb {
             let other = |c: config::Config| c.named(request).ok().flatten().is_some_and(|n| n != b.name);
             b.busy && (!b.steers || config::load().is_ok_and(other))
         });
-        let busy = full || self.quick.as_ref().is_some_and(|q| q.busy);
+        // What is asked during a list comes after it, also after its last task.
+        let busy = full || self.in_list && self.working() || self.quick.as_ref().is_some_and(|q| q.busy);
         waits(busy, !self.next.is_empty(), self.is_asked())
     }
 
@@ -1244,6 +1248,7 @@ impl Orb {
     fn begin(&mut self, n: Next) -> bool {
         let before = std::mem::replace(&mut self.front, n.front);
         (self.refused, self.undone, self.began) = (false, false, link::now_ms());
+        self.in_list = n.of.is_some();
         let done = match n.order {
             Some(overheard) => match self.about_me(&n.said, overheard) {
                 None => self.lined_up(&n.said, overheard, Some(&n)),
@@ -1744,6 +1749,7 @@ impl Orb {
 
     /// The next request that waits, once the answer before it was there to read.
     fn run_next(&mut self) {
+        self.in_list &= self.working();
         let talks = self.talk.on || self.talk.reading || self.typing.is_some() || !self.questions.is_empty();
         // A "stop" while it reads is about the answer.
         let talks = talks || self.speaker.is_speaking();

@@ -140,7 +140,7 @@ static MORE_THAN_WORDS: LazyLock<Regex> = LazyLock::new(|| {
 /// A mail that is being dictated is whole only at its end.
 static MAIL_BEGINS: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"^(?:please )?(?:(?:write|start|draft|compose|open|create|new) )?(?:an? )?(?:new )?(?:e-?)?mail(?: draft)?(?: to)? (?:\S+(?:@| at )|(?:[\w.'-]+ ){0,2}[\w.'-]+,? (?:and |with )?(?:the |a )?(?:subject|saying)\b)",
+        r"^(?:please )?(?:(?:open )?mailto:|(?:(?:write|start|draft|compose|open|create|new) )?(?:an? )?(?:new )?(?:e-?)?mail(?: draft)?(?: to)? (?:\S+(?:@| at )|(?:[\w.'-]+ ){0,2}[\w.'-]+,? (?:and |with )?(?:the |a )?(?:subject|saying)\b))",
     )
 });
 static WEB: LazyLock<Regex> =
@@ -275,6 +275,18 @@ pub fn shown(title: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dictated_mail_is_held_until_its_end() {
+        for said in [
+            "email a@b.org saying Hello.",
+            "Open mailto:a@b.org saying Hello.",
+            "mailto:a@b.org",
+        ] {
+            assert!(may_begin_mail(said), "{said}");
+        }
+        assert!(!may_begin_mail("open my mail") && !may_begin_mail("open notepad"));
+    }
 
     #[test]
     fn starts_a_mail_only_from_plain_words() {

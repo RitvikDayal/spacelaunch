@@ -4,6 +4,11 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**Fixed**
+- What you ask while the last task of a list runs now waits for it, as the rest of the list does. An empty box in a numbered list is no task, and "No, don’t do it" ends the list with a curly apostrophe too.
+- "Open mailto:bob@example.com saying ..." waits until you have finished speaking before it opens the draft.
+- An AI with an API key that says "done" after a failed step is sent back also when it could not save what it learned.
+
 ## 0.15.0 (2026-12-30)
 
 Give it a whole list of tasks, or let it only show you where to click. "Replace All" in Word works again.

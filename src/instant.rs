@@ -245,6 +245,7 @@ pub fn is_plain_no(said: &str) -> bool {
         ))
     });
     static GO_ON: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:don't|do not|never) (?:stop|cancel)\b"));
+    let said = said.replace('\u{2019}', "'");
     let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
     PLAIN.is_match(&said) && !GO_ON.is_match(&said)
 }
@@ -721,6 +722,7 @@ mod tests {
             "No, thanks!",
             "No,  thanks!",
             "No, do not do it",
+            "No, don\u{2019}t do it.",
             "Nope",
             "don't do that",
             "Cancel it, please",
@@ -731,6 +733,7 @@ mod tests {
         for goes_on in [
             "No, don't stop",
             "No, don't  stop",
+            "No, don\u{2019}t stop.",
             "Don't cancel it",
             "No, tomorrow",
             "No, the other one",
