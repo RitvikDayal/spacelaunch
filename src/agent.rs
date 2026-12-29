@@ -70,7 +70,10 @@ pub fn can_chat(name: &str) -> bool {
 }
 
 /// What a server said about a failed request. Some repeat part of the key.
-pub fn why_refused(status: u16, text: &str) -> String {
+/// Some servers repeat the key in what they say.
+pub fn why_refused(status: u16, text: &str, key: Option<&str>) -> String {
+    let key = key.map(str::trim).filter(|k| !k.is_empty());
+    let text = &key.map_or(text.to_string(), |k| text.replace(k, "[your key]"));
     let about_key = text.to_lowercase().contains("api key") || text.contains("api_key");
     if matches!(status, 401 | 403) || status == 400 && about_key {
         return "The key was not accepted. Check it on the provider's page, then save it again in Settings.".into();
@@ -122,7 +125,7 @@ pub fn models(url: &str, key: Option<&str>) -> Result<Vec<String>, String> {
         let text = reply.body_mut().read_to_string().map_err(|e| e.to_string())?;
         match reply.status().is_success() {
             true => Ok(text),
-            false => Err(why_refused(reply.status().as_u16(), &text)),
+            false => Err(why_refused(reply.status().as_u16(), &text, key)),
         }
     };
     if url.starts_with("https://openrouter.ai/") {
@@ -266,7 +269,11 @@ pub fn chat<'a>(
                     images.set(false);
                     continue;
                 }
-                return Err(why_refused(status, &text));
+                return Err(why_refused(
+                    status,
+                    &text,
+                    auth.as_deref().and_then(|a| a.strip_prefix("Bearer ")),
+                ));
             }
             let v: Value =
                 serde_json::from_str(&text).map_err(|e| format!("the model server did not send JSON: {e}"))?;
@@ -939,6 +946,13 @@ mod tests {
             to[..line.len()].copy_from_slice(line.as_bytes());
             Ok(line.len())
         }
+    }
+
+    #[test]
+    fn an_error_never_shows_the_key() {
+        let said = why_refused(429, "slow down, Bearer made-up-key-1", Some(" made-up-key-1\n"));
+        assert_eq!(said, "the model server said 429: slow down, Bearer [your key]");
+        assert_eq!(why_refused(500, "oh", Some("")), "the model server said 500: oh");
     }
 
     #[test]

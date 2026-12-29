@@ -1755,7 +1755,7 @@ impl Hand {
                 line,
                 Line::PressElement { .. } | Line::TypeElement { .. } | Line::Click { .. } | Line::Double { .. }
             );
-            if self.needs_yes(line, cmd)? != Some((what, why)) || !own_control && self.surroundings(line)? != before {
+            if self.needs_yes(line, cmd)? != Some((what, why)) || !own_control && !self.is_still(line, &before)? {
                 return Err("the app changed while the user was deciding; look again".into());
             }
         }
@@ -1916,13 +1916,30 @@ impl Hand {
         )
     }
 
+    /// The keyboard comes back to the app a moment after the answer.
+    fn is_still(&mut self, line: &Line, before: &[String]) -> Result<bool, String> {
+        for _ in 0..5 {
+            if self.surroundings(line)? == before {
+                return Ok(true);
+            }
+            std::thread::sleep(SETTLE);
+        }
+        Ok(false)
+    }
+
     /// What must stay the same while the user decides about a key or a drag.
     fn surroundings(&mut self, line: &Line) -> Result<Vec<String>, String> {
         let after_typing = self.just_typed && matches!(line, Line::Press { .. });
         let typed = self.typed.clone();
         let now = self.read()?;
         let field = after_typing.then(|| now.around(&typed)).flatten();
-        Ok(field.unwrap_or_else(|| now.outline()))
+        let mut all = field.unwrap_or_else(|| now.outline());
+        // The text goes to where the keyboard is.
+        if matches!(line, Line::Type { .. }) {
+            let held = now.elements.iter().filter(|e| e.focused);
+            all.extend(held.map(|e| format!("keyboard in {} {:?}", risk::describe(e), (e.x, e.y, e.w, e.h))));
+        }
+        Ok(all)
     }
 
     /// (what, why) when this line needs the user's yes; Err when it may not run.

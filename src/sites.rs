@@ -108,7 +108,7 @@ static GOOGLE: LazyLock<Regex> = LazyLock::new(|| re("^google (.+)$"));
 /// The words end where the next step begins.
 static NEXT_STEP: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"[;\n]|\bthen\b|(?:\band|,) (?:also )?(?:play|open|click|press|select|choose|show|tell|give|read|copy|download|buy|add|send|save|sort|filter|pick|scroll|go|make|write|compare)\b",
+        r"[;\n]|\bthen\b|(?:\band|,) (?:also )?(?:play|open|click|press|select|choose|show|tell|give|read|copy|download|buy|add|send|save|sort|filter|pick|scroll|go|make|write|compare|close|quit|delete|remove|rename|print)\b",
     )
 });
 static DOT: LazyLock<Regex> = LazyLock::new(|| re(r" ?\bdot\b ?"));
@@ -305,6 +305,12 @@ mod tests {
             ("mailto:a@b.org?attach=C:/secret.txt", None),
             ("email bob@example.com about the delay", None),
             ("email bob@example.com saying hi and send it", None),
+            ("email a@b.org saying Hi, and close Notepad", None),
+            ("email a@b.org saying Hi and delete the file", None),
+            (
+                "email a@b.org saying We close at 5",
+                Some("mailto:a@b.org?body=We%20close%20at%205"),
+            ),
             ("email bob", None),
         ] {
             assert_eq!(mail(said).map(|p| p.address).as_deref(), address, "{said}");
