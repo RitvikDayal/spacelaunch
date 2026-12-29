@@ -1467,12 +1467,12 @@ impl Orb {
             let mut news = 0;
             let setup = updates::get(&version, |n| {
                 news += n;
-                if news < 1 << 20 {
-                    return true;
+                if news >= 1 << 20 {
+                    news = 0;
+                    wake.request_repaint();
                 }
-                wake.request_repaint();
                 // Nobody listens any more once the user stopped it.
-                tx.send(Update::Got(std::mem::take(&mut news))).is_ok()
+                tx.send(Update::Got(n)).is_ok()
             });
             let _ = tx.send(Update::Ready(setup));
             wake.request_repaint();

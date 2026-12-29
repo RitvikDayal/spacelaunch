@@ -169,14 +169,14 @@ pub fn done() -> Option<String> {
     }
     let mut said = None;
     for dir in std::fs::read_dir(folder()?).ok()?.flatten() {
-        if clear(&dir.path(), Duration::from_secs(600)) {
+        if clear(&dir.path(), Duration::from_secs(24 * 3600)) {
             said = Some(told(&dir.file_name().to_string_lossy()));
         }
     }
     said
 }
 
-/// Delete an installer; says whether it was started. One that still waits or runs
+/// Delete an installer; says whether it ran to its end. One that still waits or runs
 /// stays, as the user can open the orb before that.
 fn clear(dir: &Path, longest: Duration) -> bool {
     let started = dir.join(STARTED);
@@ -184,7 +184,8 @@ fn clear(dir: &Path, longest: Duration) -> bool {
         .metadata()
         .and_then(|m| m.modified())
         .map(|t| t.elapsed().unwrap_or_default());
-    if age.as_ref().is_ok_and(|a| *a < longest) && !dir.join(ENDED).exists() {
+    let ended = dir.join(ENDED).exists();
+    if age.is_ok_and(|a| a < longest) && !ended {
         return false;
     }
     for f in [SETUP, STARTED, ENDED] {
@@ -192,7 +193,7 @@ fn clear(dir: &Path, longest: Duration) -> bool {
     }
     voice::drop_parts(dir, Duration::from_secs(3600));
     let _ = std::fs::remove_dir(dir);
-    age.is_ok()
+    ended
 }
 
 fn told(version: &str) -> String {
@@ -290,7 +291,10 @@ mod tests {
         assert!(!clear(&dir, long) && !dir.exists(), "stopped by the user: no update");
         fill(&[SETUP, STARTED]);
         assert!(!clear(&dir, long) && dir.join(SETUP).exists(), "it still waits to run");
-        assert!(clear(&dir, Duration::ZERO) && !dir.exists(), "it never came to its end");
+        assert!(
+            !clear(&dir, Duration::ZERO) && !dir.exists(),
+            "the computer went off: not known"
+        );
         fill(&[SETUP, STARTED, ENDED]);
         assert!(clear(&dir, long) && !dir.exists(), "it ran");
     }

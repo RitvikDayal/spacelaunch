@@ -8,6 +8,7 @@ use std::fs::{self, File, TryLockError};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -373,6 +374,7 @@ pub fn watch(mut tell: impl FnMut(String) -> bool, mut run: impl FnMut(Entry) ->
             match timetable::take_due(&crate::platform::clock()) {
                 Ok(None) => broken = false,
                 Ok(Some(e)) => {
+                    let _busy = Starting::new();
                     let goes_on = match e.app.is_some() {
                         true => run(e),
                         false => tell(do_again(e)),
@@ -473,6 +475,24 @@ pub enum Deed {
 /// What waits for a time. The clock goes on while the computer sleeps.
 static TIMED: Mutex<Vec<(SystemTime, Order, Deed)>> = Mutex::new(Vec::new());
 
+/// Steps off the lists that are being done, until their session says that it works.
+static STARTING: AtomicUsize = AtomicUsize::new(0);
+
+struct Starting;
+
+impl Starting {
+    fn new() -> Self {
+        STARTING.fetch_add(1, Relaxed);
+        Self
+    }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        STARTING.fetch_sub(1, Relaxed);
+    }
+}
+
 /// What waits for a session, as long as this program runs.
 static LATER: Mutex<Vec<(Worker, Order, Deed)>> = Mutex::new(Vec::new());
 
@@ -488,10 +508,12 @@ fn stands(w: &Worker, workers: &[Worker]) -> Option<Stand> {
 
 /// Do the first of what waited for a time that has come. None: nothing did.
 fn do_due(now: SystemTime) -> Option<String> {
+    let _busy;
     let (_, order, deed) = {
         let mut timed = TIMED.lock().ok()?;
         let due = timed.iter().enumerate().filter(|(_, (at, ..))| *at <= now);
         let first = due.min_by_key(|(_, (at, ..))| *at)?.0;
+        _busy = Starting::new();
         timed.remove(first)
     };
     // It may have to wait for a session as well by now, or not any more.
@@ -559,7 +581,7 @@ fn next(stand: Option<Stand>, limit: Option<Option<u64>>, now: u64, listed: bool
 /// Do what waited for sessions that are over now. `workers`: all there are,
 /// or without those of Claude Code when it did not answer (`all` is false).
 fn do_later(workers: &[Worker], all: bool) -> Vec<String> {
-    let mut due = Vec::new();
+    let (mut due, mut _busy) = (Vec::new(), None);
     if let Ok(mut later) = LATER.lock() {
         for (w, order, deed) in std::mem::take(&mut *later) {
             let stand = stands(&w, workers);
@@ -569,6 +591,7 @@ fn do_later(workers: &[Worker], all: bool) -> Vec<String> {
                 n => due.push((w, order, deed, n == Next::Do)),
             }
         }
+        _busy = (!due.is_empty()).then(Starting::new);
     }
     // An answer is gone once the session is told something new.
     due.sort_by_key(|(_, _, d, _)| !matches!(d, Deed::Say(_)));
@@ -611,11 +634,12 @@ pub fn waiting() -> usize {
     LATER.lock().map_or(0, |l| l.len()) + TIMED.lock().map_or(0, |t| t.len())
 }
 
-/// Whether a session works that is a program of ours, and ends with it.
+/// Whether a session works or starts that is a program of ours, and ends with it.
 pub fn is_ours_busy() -> bool {
-    ours()
-        .iter()
-        .any(|w| matches!(w.stand, Stand::Working | Stand::NeedsYou))
+    STARTING.load(Relaxed) > 0
+        || ours()
+            .iter()
+            .any(|w| matches!(w.stand, Stand::Working | Stand::NeedsYou))
 }
 
 impl Deed {
@@ -2207,6 +2231,9 @@ mod tests {
             Order::List,
             Deed::Stop(worker("no such session", Stand::Working, Kept::Ours)),
         ));
+        let busy = Starting::new();
+        assert!(is_ours_busy(), "a step that is being done is work");
+        drop(busy);
         assert_eq!(do_due(begun), None, "too early");
         assert_eq!(TIMED.lock().unwrap().len(), 1);
         assert!(
