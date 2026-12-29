@@ -917,7 +917,7 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
                     let now = platform::apps()?;
                     done += &format!(" It is in the browser. Open apps now:\n{}", now.join("\n"));
                     if let Some(known) = &mut s.around {
-                        known.extend(now);
+                        *known = now;
                     }
                 }
                 return Ok(vec![text(done)]);
@@ -938,9 +938,9 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
             // Its window is there, but still empty.
             std::thread::sleep(Duration::from_millis(500));
             let now = platform::apps()?;
-            // This answer tells of them.
+            // This answer tells of them, and one that was closed is news again.
             if let Some(known) = &mut s.around {
-                known.extend(now.iter().cloned());
+                known.clone_from(&now);
             }
             let new = if now == before {
                 " No new app has shown up: it was open already, maybe under another name, or is still starting."

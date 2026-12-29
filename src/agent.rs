@@ -567,7 +567,9 @@ fn work(
         // It answered and saved what it learned in one go, so asking again would add nothing.
         let said = message["content"].as_str().unwrap_or_default().trim().to_string();
         let done = only_learned && !said.is_empty();
-        let again = done && goes_back(&said);
+        // Enough tries to save it.
+        let quits = only_lessons && (unsaved > 1 && !said.is_empty() || unsaved > MAX_FAILED);
+        let again = (done || quits && !said.is_empty()) && goes_back(&said);
         forget(messages);
         messages.push(message);
         let mut screen = None;
@@ -594,7 +596,7 @@ fn work(
                 { "type": "text", "text": now(messages, acted) },
                 { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{data}") } } ] }));
         }
-        if only_lessons && (unsaved > 1 && !said.is_empty() || unsaved > MAX_FAILED) {
+        if quits {
             let sorry = "I could not save the steps for next time. Please check that what you asked for is done.";
             let said = if said.is_empty() { sorry.into() } else { said };
             messages.push(json!({ "role": "assistant", "content": said }));
@@ -1440,6 +1442,33 @@ mod tests {
             },
         );
         assert_eq!((answer.unwrap(), n), ("It is open now.".into(), 3));
+    }
+
+    #[test]
+    fn done_with_a_lesson_that_cannot_be_saved_goes_back_too() {
+        let call =
+            |name: &str| json!({ "id": name, "function": { "name": name, "arguments": "{\"lines\":[\"press a\"]}" } });
+        let mut n = 0;
+        let answer = run(
+            &mut vec![],
+            false,
+            |_| {
+                n += 1;
+                says(match n {
+                    1 => json!({ "tool_calls": [call("act")] }),
+                    2 => json!({ "tool_calls": [call("learn")] }),
+                    3 => {
+                        json!({ "content": "Done! Let me know if you need anything else.", "tool_calls": [call("learn")] })
+                    }
+                    _ => json!({ "content": "It is open now." }),
+                })
+            },
+            |what| match what {
+                Use::Tool("learn", _) => Err("steps must be text".into()),
+                _ => Ok(vec![json!({ "type": "text", "text": "FAILED: press a: gone" })]),
+            },
+        );
+        assert_eq!((answer.unwrap(), n), ("It is open now.".into(), 4));
     }
 
     #[test]
