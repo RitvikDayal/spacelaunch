@@ -42,7 +42,7 @@ use crate::limits;
 use crate::link::{self, News, State};
 use crate::phone;
 use crate::platform::{self, ASK_SECONDS};
-use crate::practice::{Doing, Practice};
+use crate::practice::{Doing, NOT_KEPT, Practice};
 use crate::timetable;
 use crate::until;
 use brain::{Answer, Brain, Said};
@@ -2088,7 +2088,9 @@ impl Orb {
     /// What a session says.
     fn hear(&mut self, n: News) {
         if !n.did.is_empty() {
-            diary::note(None, What::Did(n.text.clone(), n.did.clone(), !n.no_ai));
+            if !n.private {
+                diary::note(None, What::Did(n.text.clone(), n.did.clone(), !n.no_ai));
+            }
             // What was done without the AI can be heard after it was asked.
             if !n.no_ai {
                 self.untouched = None;
@@ -2106,7 +2108,7 @@ impl Orb {
                 self.changed = text.map(|t| (n.text.clone(), t));
             }
             if let Some(d) = self.doing.as_mut().filter(|_| !n.no_ai) {
-                d.did(&n.text, n.did);
+                d.did(&n.text, if n.private { vec![NOT_KEPT.into()] } else { n.did });
             }
             return;
         }

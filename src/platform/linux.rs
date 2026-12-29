@@ -108,6 +108,11 @@ pub fn may_note(_: isize) -> bool {
 pub fn app_of(_: isize) -> Option<String> {
     None
 }
+// shortcut: private windows are not told apart here; do it with `windows_of`.
+pub fn has_private(_: &str) -> bool {
+    false
+}
+
 pub fn windows_of(_: &str) -> Vec<(isize, String)> {
     vec![]
 }

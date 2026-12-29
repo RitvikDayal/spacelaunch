@@ -150,6 +150,11 @@ pub fn proper(app: &str) -> Option<String> {
     app_of_pid(somewhere(app)?.pid)
 }
 
+// shortcut: private windows are not told apart here; do it with `windows_of`.
+pub fn has_private(_: &str) -> bool {
+    false
+}
+
 /// shortcut: Windows only so far; elsewhere only AI sessions repeat.
 pub fn windows_of(_: &str) -> Vec<(isize, String)> {
     vec![]

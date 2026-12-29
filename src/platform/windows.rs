@@ -2,6 +2,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -173,14 +174,41 @@ pub fn title(app: &str) -> Option<String> {
 
 /// The app's windows and their titles, the topmost first, also those set aside. No private ones.
 pub fn windows_of(app: &str) -> Vec<(isize, String)> {
+    let mut all = all_windows_of(app);
+    all.retain(|(h, t)| !is_browser(app) || !is_private(*h, t));
+    all
+}
+
+/// Whether this is a browser with a private window open. One program can have both
+/// kinds, and a step does not tell which it was done in.
+pub fn has_private(app: &str) -> bool {
+    // A window never changes its kind, and asking takes a while.
+    static PLAIN: Mutex<Vec<isize>> = Mutex::new(vec![]);
+    if !is_browser(app) {
+        return false;
+    }
+    let Ok(mut plain) = PLAIN.lock() else { return true };
+    let all = all_windows_of(app);
+    plain.retain(|h| all.iter().any(|(a, _)| a == h));
+    for (h, title) in all {
+        if !plain.contains(&h) {
+            if is_private(h, &title) {
+                return true;
+            }
+            plain.push(h);
+        }
+    }
+    false
+}
+
+fn all_windows_of(app: &str) -> Vec<(isize, String)> {
     let all = probe::all_windows().into_iter();
     let own = all.filter(|(h, w)| {
         // SAFETY: a plain question about a window handle.
         let is_open = w.on_screen || unsafe { IsIconic(HWND(*h as *mut _)) }.as_bool();
         is_open && has_title(*h) && app_of(*h).is_some_and(|a| a.eq_ignore_ascii_case(app))
     });
-    let titled = own.map(|(h, _)| (h, probe::title(h)));
-    titled.filter(|(h, t)| !is_browser(app) || !is_private(*h, t)).collect()
+    own.map(|(h, _)| (h, probe::title(h))).collect()
 }
 
 /// How browsers mark a private window in its title or its name.
