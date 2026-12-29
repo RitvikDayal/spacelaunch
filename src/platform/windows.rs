@@ -183,8 +183,8 @@ pub fn windows_of(app: &str) -> Vec<(isize, String)> {
 /// kinds, and a step does not tell which it was done in.
 pub fn has_private(app: &str) -> bool {
     // Asking takes a while, and a window never changes its kind. A new one can still
-    // be without the name that tells, so it is asked again until it is a bit older.
-    static PLAIN: Mutex<Vec<(isize, Instant)>> = Mutex::new(vec![]);
+    // be without the name that tells, so it has to say so twice, some seconds apart.
+    static PLAIN: Mutex<Vec<(isize, Instant, bool)>> = Mutex::new(vec![]);
     if !is_browser(app) {
         return false;
     }
@@ -196,17 +196,18 @@ pub fn has_private(app: &str) -> bool {
     }
     // One list for all browsers, so only what is closed goes.
     // SAFETY: a plain question about a window handle.
-    plain.retain(|(h, _)| unsafe { IsWindow(Some(HWND(*h as *mut _))) }.as_bool());
+    plain.retain(|(h, ..)| unsafe { IsWindow(Some(HWND(*h as *mut _))) }.as_bool());
     for (h, title) in all {
-        let since = plain.iter().find(|(p, _)| *p == h).map(|(_, since)| *since);
-        if since.is_some_and(|s| s.elapsed() > Duration::from_secs(5)) && !says_private(&title) {
+        let known = plain.iter_mut().find(|(p, ..)| *p == h);
+        if known.as_ref().is_some_and(|(_, _, sure)| *sure) && !says_private(&title) {
             continue;
         }
         if is_private(h, &title) {
             return true;
         }
-        if since.is_none() {
-            plain.push((h, Instant::now()));
+        match known {
+            Some((_, since, sure)) => *sure = since.elapsed() > Duration::from_secs(5),
+            None => plain.push((h, Instant::now(), false)),
         }
     }
     false

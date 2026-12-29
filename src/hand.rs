@@ -781,7 +781,7 @@ pub struct Hand {
     menu: bool,
     /// Every line that worked since this was last taken, by name where there is one.
     pub did: Vec<String>,
-    /// A private window was open around the last lines, so nothing is kept of them.
+    /// A private window was open around some of its lines, so none are saved for later.
     pub private: bool,
 }
 

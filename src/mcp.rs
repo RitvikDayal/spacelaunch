@@ -615,12 +615,13 @@ fn act(
         _ => Shown::Controls,
     };
     // The lines can open the private window, or close it.
-    hand.private = platform::has_private(hand.app());
+    let before = platform::has_private(hand.app());
     let ran = run(hand, seen);
-    hand.private |= platform::has_private(hand.app());
+    let private = before || platform::has_private(hand.app());
+    hand.private |= private;
     let did = std::mem::take(&mut hand.did);
     if !did.is_empty() {
-        link::did(hand.app(), &did, hand.private);
+        link::did(hand.app(), &did, private);
     }
     let done = match ran {
         Err(e) if new => e,
