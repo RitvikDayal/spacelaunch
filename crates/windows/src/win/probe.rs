@@ -460,7 +460,11 @@ mod tests {
             .filter(|w| w.class != winlist::FRAME_HOST_CLASS)
             .take(20)
         {
-            assert_eq!(owner_of(hwnd(w.hwnd)), (w.pid, w.hwnd));
+            let owner = owner_of(hwnd(w.hwnd));
+            // Other programs close windows meanwhile.
+            if pid_of(hwnd(w.hwnd)) == w.pid {
+                assert_eq!(owner, (w.pid, w.hwnd));
+            }
         }
     }
 }
