@@ -1470,6 +1470,7 @@ impl Orb {
             && asked_in.is_none_or(desk::raise)
         {
             self.next.pop_front();
+            diary::note(asked_in, What::Asked(request.clone()));
             self.shown = shown;
             self.run(&request);
         }

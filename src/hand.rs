@@ -37,7 +37,7 @@ const READY: Duration = Duration::from_secs(6);
 /// Their windows always hold a page; without one it is still loading.
 /// shortcut: apps built on a browser are not known here, so theirs can still look empty.
 /// The longer names are those of macOS.
-pub const BROWSERS: [&str; 12] = [
+pub const BROWSERS: [&str; 16] = [
     "zen",
     "msedge",
     "chrome",
@@ -50,6 +50,10 @@ pub const BROWSERS: [&str; 12] = [
     "microsoft edge",
     "brave browser",
     "arc",
+    "librewolf",
+    "waterfox",
+    "floorp",
+    "thorium",
 ];
 const MAC: bool = cfg!(target_os = "macos");
 /// Whether shortcuts work here. They need the app in front.
@@ -1562,8 +1566,10 @@ impl Hand {
     /// Whether the picture is another one there, and stays so: what only follows
     /// the pen is gone a moment later.
     fn has_changed(&mut self, before: &[u8], strokes: &[Stroke]) -> Result<bool, String> {
-        let (until, mut seen) = (Instant::now() + DRAWN, 0);
-        while Instant::now() < until && seen < 4 {
+        let (until, mut seen, mut looks) = (Instant::now() + DRAWN, 0, 0);
+        // A slow computer takes fewer pictures in that time than it needs.
+        while seen < 4 && (Instant::now() < until || looks < 6) {
+            looks += 1;
             std::thread::sleep(SETTLE);
             self.view()?;
             let is_other = differs(before, &self.wire.0.borrow().jpeg, strokes);

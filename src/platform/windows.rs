@@ -227,7 +227,13 @@ fn all_windows_of(app: &str) -> Vec<(isize, String)> {
 
 /// How browsers mark a private window in its title or its name.
 /// shortcut: in English only; add other languages when someone needs them.
-const PRIVATE: [&str; 4] = ["InPrivate", "(Incognito)", "Private Browsing", "(Private)"];
+const PRIVATE: [&str; 5] = [
+    "Tor Browser",
+    "InPrivate",
+    "(Incognito)",
+    "Private Browsing",
+    "(Private)",
+];
 
 fn says_private(name: &str) -> bool {
     PRIVATE.iter().any(|p| name.contains(p))
@@ -819,11 +825,24 @@ pub fn installed() -> Result<Vec<(String, String)>, String> {
     Ok(text.lines().filter_map(app).chain(PAGES.iter().map(page)).collect())
 }
 
+/// What makes this browser open a page in a private window.
+fn private_option(browser: &str) -> &'static str {
+    match browser.to_lowercase().trim_end_matches(".exe") {
+        "msedge" => "--inprivate",
+        "opera" => "--private",
+        "firefox" | "zen" | "librewolf" | "waterfox" | "floorp" => "-private-window",
+        _ => "--incognito",
+    }
+}
+
 /// Open an address or a folder, a page in this browser when it is one.
 pub fn visit(address: &str, app: Option<&str>) -> Result<(), String> {
     let browser = app.filter(|a| address.starts_with("https:") && is_browser(a));
     let path = browser.and_then(|a| probe::image_path(any(a).ok()?.pid));
+    // Without it the page, and what was searched for, lands in the normal window and its history.
+    let private = browser.filter(|a| all_windows_of(a).first().is_some_and(|(h, t)| is_private(*h, t)));
     Command::new(path.map_or_else(|| windows_dir().join("explorer.exe"), Into::into))
+        .args(private.map(private_option))
         .arg(address)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -855,6 +874,17 @@ mod tests {
     #[test]
     fn a_window_that_does_not_answer_counts_as_private() {
         assert!(is_private(0, "Bank"));
+    }
+
+    #[test]
+    fn a_page_from_a_private_window_stays_private() {
+        for (browser, option) in [
+            ("chrome", "--incognito"),
+            ("MSEDGE.EXE", "--inprivate"),
+            ("zen", "-private-window"),
+        ] {
+            assert_eq!(private_option(browser), option);
+        }
     }
 
     #[test]
