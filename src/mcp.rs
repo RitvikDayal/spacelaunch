@@ -16,6 +16,7 @@ use crate::orb;
 use crate::platform::{self, Chosen};
 use crate::sites::{self, Place};
 use crate::skills::{Memory, is_about};
+use crate::timetable;
 
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 pub const INSTRUCTIONS: &str = "See and use one desktop app at a time. Call `apps`, `open` the app if it is not there, then `attach` (the user is asked), \
@@ -286,7 +287,23 @@ impl Session {
         share(self, &json!({ "app": app }))?;
         self.hand.as_mut().ok_or_else(|| NOT_ATTACHED.into())
     }
+
+    /// Only the window with this title, in front. An error when it shows something else by now.
+    pub fn attach_to(&mut self, app: &str, title: &str) -> Result<&mut Hand, String> {
+        let all = platform::windows_of(app);
+        let (window, now) = timetable::same_window(&all, title, is_browser(app)).ok_or(NOT_OPEN)?;
+        share(self, &json!({ "app": app, "window": now }))?;
+        if self.chosen != Some(*window) {
+            return Err(NOT_OPEN.into());
+        }
+        if !self.is_dry() {
+            platform::show(app);
+        }
+        self.hand.as_mut().ok_or_else(|| NOT_ATTACHED.into())
+    }
 }
+
+pub const NOT_OPEN: &str = "that window is not open, or shows something else";
 
 /// "Notepad", "notepad.exe" and a full path to it are one app.
 fn same_app(a: &str, b: &str) -> bool {

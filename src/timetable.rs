@@ -57,13 +57,11 @@ fn is_none(folder: &std::path::Path) -> bool {
     folder.as_os_str().is_empty()
 }
 
-/// The window that is still the one with this title: "Inbox (3)" is "Inbox (12)".
-/// The only window of an app will do too, but a browser can show anything in it.
-pub fn same_window(all: &[(isize, String)], title: &str, is_browser: bool) -> Option<isize> {
+/// The window that is still the one with this title. In a browser "Inbox (3)" is "Inbox (12)".
+pub fn same_window<'a>(all: &'a [(isize, String)], title: &str, is_browser: bool) -> Option<&'a (isize, String)> {
     let bare = |t: &str| COUNT.replace_all(t, "").trim().to_lowercase();
-    let same = all.iter().find(|(_, t)| bare(t) == bare(title));
-    let only = all.first().filter(|_| all.len() == 1 && !is_browser);
-    same.or(only).map(|(window, _)| *window)
+    let same = all.iter().find(|(_, t)| t == title);
+    same.or_else(|| all.iter().find(|(_, t)| is_browser && bare(t) == bare(title)))
 }
 
 /// The clock on the wall, where the user is.
@@ -84,7 +82,7 @@ static EVERY: LazyLock<Regex> = LazyLock::new(|| {
         r"[,:.\u{2026}]*(?:\s+(?:then )?(\S.*))?$"
     ))
 });
-/// How many are unread. Other numbers count: "Budget 2025" is another file than "Budget 2026".
+/// How many are unread.
 static COUNT: LazyLock<Regex> = LazyLock::new(|| re(r"\s*\(\d[\d.,]*\+?\)"));
 static CLOCK: LazyLock<Regex> = LazyLock::new(|| {
     re(r"^([a-z]+|\d{1,2})(?:[:. ](\d{2}|(?:ten|fif|twen|thir|for)\S*(?: five)?))?(?:\s?([ap])\.?m\.?|\s?o\S*clock)?$")
@@ -416,20 +414,25 @@ mod tests {
 
     #[test]
     fn repeats_in_the_window_it_was_said_in() {
-        let all = |titles: &[&str]| -> Vec<_> { (1..).zip(titles.iter().map(|t| t.to_string())).collect() };
-        let two = all(&["News - Google Chrome", "Inbox (12) - Google Chrome"]);
-        assert_eq!(same_window(&two, "Inbox (3) - Google Chrome", true), Some(2));
-        assert_eq!(same_window(&two, "Inbox - Google Chrome", true), Some(2));
-        assert_eq!(same_window(&two, "Orders - Google Chrome", true), None);
-        let unread = all(&["(2) Home / X"]);
-        assert_eq!(same_window(&unread, "Home / X", true), Some(1));
-        let years = all(&["Budget 2025.xlsx", "Budget 2026.xlsx"]);
-        assert_eq!(same_window(&years, "Budget 2026.xlsx", false), Some(2));
-        let one = all(&["Song B"]);
-        assert_eq!(same_window(&one, "Song A", false), Some(1), "its only window");
-        assert_eq!(same_window(&one, "Song A", true), None, "another page");
-        assert_eq!(same_window(&all(&["a.txt", "b.txt"]), "c.txt", false), None);
-        assert_eq!(same_window(&[], "c.txt", false), None);
+        let same = |titles: &[&str], title: &str, is_browser| {
+            let all: Vec<_> = (1..).zip(titles.iter().map(|t| t.to_string())).collect();
+            same_window(&all, title, is_browser).map(|(n, _)| *n)
+        };
+        let two = ["News - Google Chrome", "Inbox (12) - Google Chrome"];
+        assert_eq!(same(&two, "Inbox (3) - Google Chrome", true), Some(2));
+        assert_eq!(same(&two, "Inbox - Google Chrome", true), Some(2));
+        assert_eq!(same(&two, "Orders - Google Chrome", true), None);
+        assert_eq!(
+            same(&["Home (1)", "Home (2)"], "Home (2)", true),
+            Some(2),
+            "just that one first"
+        );
+        assert_eq!(
+            same(&["Report (1).xlsx"], "Report (2).xlsx", false),
+            None,
+            "another file"
+        );
+        assert_eq!(same(&["Invoices.xlsx"], "Report.xlsx", false), None, "its only window");
     }
 
     #[test]

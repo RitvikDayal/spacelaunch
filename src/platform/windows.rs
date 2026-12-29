@@ -239,7 +239,11 @@ pub fn choose(app: &str, part: Option<&str>) -> Chosen {
     let named = part.and_then(|part| {
         let part = part.to_lowercase();
         own.iter()
-            .position(|(_, title, _)| title.to_lowercase().contains(&part))
+            .position(|(_, title, _)| title.trim().to_lowercase() == part)
+            .or_else(|| {
+                own.iter()
+                    .position(|(_, title, _)| title.to_lowercase().contains(&part))
+            })
     });
     // Not the foreground window: a request can have waited, and the user gone elsewhere.
     let first = |is: &dyn Fn(isize) -> bool| own.iter().position(|(h, _, on_screen)| *on_screen && is(*h));

@@ -34,7 +34,7 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use crate::agent::Model;
 use crate::config::{self, Agent, Config};
 use crate::crew;
-use crate::hand::{self, Consent};
+use crate::hand::Consent;
 use crate::instant::{self, Overheard, PEEK, Plan};
 use crate::keys;
 use crate::link::{self, News, State};
@@ -258,7 +258,8 @@ impl Early {
         let mut words = start.split_whitespace().skip_while(|w| *w == "and");
         let adds = words.next() == Some("then");
         // "Tell me when this is done" is whole: what follows is another request.
-        let begins = crew::is_open(said) || until::is_open(said);
+        let repeats = cfg!(windows) && timetable::heard(&instant::plain(said)).is_some();
+        let begins = repeats || crew::is_open(said) || until::is_open(said);
         self.later = begins || (adds || self.later) && !self.left.is_empty();
         let holds = self.later || crew::may_begin(said) || until::may_begin(said);
         if holds {
@@ -325,8 +326,6 @@ struct Next {
     /// Not looked at yet whether it is for the other sessions, and whether a
     /// video can have said it.
     order: Option<bool>,
-    /// When it repeats. Nobody may be there, so then no AI does it.
-    every: Option<timetable::Times>,
 }
 
 struct Orb {
@@ -359,6 +358,8 @@ struct Orb {
     quick: Option<Brain>,
     /// What it is doing, for the AI in case it cannot.
     given: Option<Request>,
+    /// What repeats and waits for a free moment, and the day it is for.
+    due: VecDeque<(timetable::Entry, String)>,
     /// Set while it does something that repeats.
     every: Option<timetable::Times>,
     /// The app whose controls are being read while the user speaks.
@@ -603,6 +604,7 @@ impl Orb {
             settled: config::changed(),
             quick: None,
             given: None,
+            due: VecDeque::new(),
             every: None,
             peeking: None,
             peeked: None,
@@ -1051,7 +1053,7 @@ impl Orb {
             (None, _) => Err("Say the days and the time first: \"every Friday at 5 pm, ...\".".into()),
             (_, None) => Err("Say that while you are in the app it is for, and not in a private window.".into()),
             _ if !is_known => Err(format!(
-                "Only what I can do without an AI repeats, and I have not learned \u{201c}{task}\u{201d} here. Do it once and add \u{201c}and remember how to do this\u{201d}, then say this again."
+                "Only what I can do without an AI repeats, and I have not learned \u{201c}{task}\u{201d} here. Do it once and add \u{201c}and remember how to do this\u{201d}, then say this again. If your AI is to do something with those words now, say the days last."
             )),
             (Some(when), Some((app, title))) => {
                 let said = format!("{when}: {task}, in {app}. That window has to be open then, and so do I.");
@@ -1072,28 +1074,6 @@ impl Orb {
             Err(e) => self.show(State::Stopped, e),
         }
         true
-    }
-
-    /// Line up what is due in an app, or say that the app is closed.
-    fn line_up(&mut self, e: timetable::Entry) {
-        let app = e.app.unwrap_or_default();
-        let found = timetable::same_window(&platform::windows_of(&app), &e.title, hand::is_browser(&app));
-        let Some(window) = found else {
-            let news = format!(
-                "{}: \u{201c}{}\u{201d} was not done, because \u{201c}{}\u{201d} is not open.",
-                e.when, e.task, e.title
-            );
-            self.phone.news(&news);
-            return self.crew_news.push_back(news);
-        };
-        self.next.push_back(Next {
-            said: e.task,
-            front: Some(window),
-            knew: false,
-            shown: vec![],
-            order: None,
-            every: Some(e.when),
-        });
     }
 
     /// Whether this was "tell me when this is done"; it is on its way then.
@@ -1138,7 +1118,6 @@ impl Orb {
                             knew: false,
                             shown,
                             order: Some(overheard),
-                            every: None,
                         },
                     ),
                     Some(then) => Crew::News(format!("{n} So this was not done: \u{201c}{then}\u{201d}.")),
@@ -1183,7 +1162,6 @@ impl Orb {
             knew: self.is_away() && self.next.is_empty(),
             shown: std::mem::take(&mut self.shown),
             order: None,
-            every: None,
         });
         self.show(State::Thinking, format!("After this: {request}"));
         true
@@ -1233,7 +1211,7 @@ impl Orb {
                 self.phone.news("");
             }
             match c {
-                Crew::Due(e) => self.line_up(e),
+                Crew::Due(e) => self.due.push_back((e, platform::clock().day)),
                 Crew::News(n) => {
                     self.phone.news(&n);
                     self.crew_news.push_back(n);
@@ -1257,7 +1235,6 @@ impl Orb {
                         knew: false,
                         shown: std::mem::take(&mut self.shown),
                         order: None,
-                        every: None,
                     });
                 }
                 // About the window the user was in then.
@@ -1334,7 +1311,10 @@ impl Orb {
         if talks || self.working() || self.ring.is_some() || self.state != State::Idle || !self.text.is_empty() {
             return;
         }
-        if self.is_asked() && self.next.front().is_some_and(|n| n.every.is_none()) {
+        if let Some((e, day)) = self.due.pop_front() {
+            return self.run_again(&e, &day);
+        }
+        if self.is_asked() && !self.next.is_empty() {
             // It would be taken for the answer.
             return self.show(State::Done, shorten(&self.answer) + " I wait for your answer.");
         }
@@ -1343,7 +1323,6 @@ impl Orb {
             front: asked_in,
             shown,
             order,
-            every,
             ..
         }) = self.next.pop_front()
         else {
@@ -1365,31 +1344,38 @@ impl Orb {
         }
         let front = std::mem::replace(&mut self.front, asked_in);
         self.shown = shown;
-        match every {
-            Some(when) => self.run_again(&request, when),
-            None => drop(self.run(&request)),
-        }
+        self.run(&request);
         self.front = front;
     }
 
     /// Do what repeats, and never with an AI: nobody may be there.
-    fn run_again(&mut self, task: &str, when: timetable::Times) {
+    fn run_again(&mut self, e: &timetable::Entry, day: &str) {
+        self.every = Some(e.when);
+        if platform::clock().day != day {
+            return self.not_repeated(&e.task, "I was not free that day");
+        }
+        let app = e.app.clone().unwrap_or_default();
+        let memory = config::load().map(|c| c.memory()).unwrap_or_default();
+        let mut request = Request {
+            said: e.task.clone(),
+            learned: memory.recall(&app, &e.title),
+            app: Some(app),
+        };
+        // They can be gone since.
+        if !runs_alone(&request) {
+            return self.not_repeated(&e.task, "I do not know the steps any more");
+        }
         platform::let_others_show();
         self.renew();
         self.unmark();
-        self.every = Some(when);
-        let request = self.look_at(task);
-        // They can be gone since.
-        if !runs_alone(&request) {
-            return self.not_repeated(task, "I do not know the steps any more");
-        }
-        self.show(State::Thinking, task);
+        self.show(State::Thinking, &e.task);
+        request.learned = instant::in_window(&e.title, &request.learned);
         let message = self.for_quick(&request);
         match self.wake_quick().and_then(|q| q.ask(&message)) {
             Ok(()) => self.given = Some(request),
-            Err(e) => {
+            Err(why) => {
                 self.quick = None;
-                self.not_repeated(task, &e);
+                self.not_repeated(&e.task, &why);
             }
         }
     }
@@ -1398,6 +1384,7 @@ impl Orb {
     fn not_repeated(&mut self, task: &str, why: &str) {
         let Some(when) = self.every.take() else { return };
         let news = format!("{when}: \u{201c}{task}\u{201d} was not done: {why}.");
+        self.phone.only_began();
         self.phone.news(&news);
         self.crew_news.push_back(news);
         self.show(State::Idle, "");
@@ -1421,7 +1408,6 @@ impl Orb {
             shown,
             // Else it can be for the other sessions.
             order: None,
-            every: None,
         }) = self.next.front().cloned()
         else {
             return;
@@ -1757,6 +1743,7 @@ impl Orb {
         // Dropping it ends it, and with it the sharing.
         (self.brain, self.doing, self.untouched) = (None, None, None);
         (self.given_up, self.every) = (None, None);
+        self.due.clear();
         self.cut.clear();
         self.practice.is_over();
         if self.quick.as_ref().is_some_and(|q| q.busy) {
@@ -1992,8 +1979,10 @@ impl Orb {
         let Some(request) = self.given.take() else { return };
         let early = std::mem::take(&mut self.early.running);
         match answer {
+            Ok(a) if self.every.is_some() && a == instant::NOT_DONE => {
+                self.not_repeated(&request.said, "it was stopped, or not allowed");
+            }
             Ok(mut a) => {
-                self.every = None;
                 self.dock();
                 self.practice.is_over();
                 if let Some(said) = self.given_up.take() {
@@ -2007,7 +1996,10 @@ impl Orb {
                 let state = if self.talk.on { State::Listening } else { State::Done };
                 let praise = self.guide.as_mut().and_then(Guide::did);
                 self.show(state, praise.map_or_else(|| shorten(&a), String::from));
-                (self.answer, self.crew_said) = (a, String::new());
+                // A question of the AI's still waits for its answer.
+                if self.every.take().is_none() {
+                    (self.answer, self.crew_said) = (a, String::new());
+                }
             }
             Err(tried) if early => {
                 if !tried.is_empty() {
@@ -2021,7 +2013,8 @@ impl Orb {
             Err(tried) if self.every.is_some() => {
                 let why = match instant::stopped_at(&tried) {
                     Some(line) => format!("the steps stopped at: {line}"),
-                    None => "it did not work".into(),
+                    None if tried.is_empty() => "it did not work".into(),
+                    None => tried,
                 };
                 self.not_repeated(&request.said, &why);
             }
@@ -2854,7 +2847,9 @@ mod tests {
     #[test]
     fn what_follows_the_words_for_later_does_not_run_now() {
         let mut starts = vec!["In 2 hours.", "Every day at 9."];
-        starts.extend(cfg!(windows).then_some("When this is done."));
+        if cfg!(windows) {
+            starts.extend(["When this is done.", "Every weekday at 9, refresh my report."]);
+        }
         for start in starts {
             let mut e = Early::default();
             assert!(!e.holds("Scroll down."));

@@ -198,6 +198,10 @@ pub fn heard(said: &str, settings: &Config) -> Option<Order> {
     if FORGET_EVERY.is_match(said) {
         return Some(Order::ForgetEvery);
     }
+    // What repeats in an app needs no folder either.
+    if LIST.is_match(said) && !(settings.projects.is_empty() && settings.repeat.is_empty()) {
+        return Some(Order::List);
+    }
     if settings.projects.is_empty() {
         return None;
     }
@@ -205,9 +209,6 @@ pub fn heard(said: &str, settings: &Config) -> Option<Order> {
         r.captures(said)
             .and_then(|c| Some(c.iter().skip(1).flatten().next()?.as_str().to_string()))
     };
-    if LIST.is_match(said) {
-        return Some(Order::List);
-    }
     if FORGET.is_match(said) {
         return Some(Order::Forget);
     }
@@ -763,7 +764,8 @@ impl Deed {
 /// meant something else. `by_ai`: only what is in the folders the user named.
 pub fn look_up(order: &Order, settings: &Config, by_ai: bool) -> Result<Option<Deed>, String> {
     let roots = &settings.projects;
-    if roots.is_empty() && *order != Order::ForgetEvery {
+    let needs_none = *order == Order::ForgetEvery || *order == Order::List && !by_ai;
+    if roots.is_empty() && !needs_none {
         return Err(OFF.into());
     }
     if let Order::Start {
