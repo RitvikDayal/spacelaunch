@@ -227,7 +227,7 @@ fn all_windows_of(app: &str) -> Vec<(isize, String)> {
 
 /// How browsers mark a private window in its title or its name.
 /// shortcut: in English only; add other languages when someone needs them.
-const PRIVATE: [&str; 5] = ["InPrivate", "(Guest)", "(Incognito)", "Private Browsing", "(Private)"];
+const PRIVATE: [&str; 4] = ["InPrivate", "(Incognito)", "Private Browsing", "(Private)"];
 
 /// All its windows are private. A page about it can have the name elsewhere in its title.
 const TOR: &str = "Tor Browser";
