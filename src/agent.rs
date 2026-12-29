@@ -24,6 +24,8 @@ const LEARN_IT: &str = "The user just told you how this is done. If it worked, c
 const MAX_STEPS: usize = 40;
 /// After this many tries in a row that failed, the user is asked instead.
 const MAX_FAILED: usize = 4;
+/// So often in a row it may be told that nothing changes; the first time is after three steps.
+const MAX_STILL: usize = 4;
 /// Old screens are cut to this, so a small context window lasts.
 const OLD_RESULT: usize = 300;
 
@@ -436,6 +438,12 @@ pub(crate) fn is_unfinished(result: &Result<Vec<Value>, String>) -> bool {
     }
 }
 
+/// Whether the result says that several steps in a row changed nothing.
+fn is_still(result: &Result<Vec<Value>, String>) -> bool {
+    let mut parts = result.iter().flatten();
+    parts.any(|p| p["text"].as_str() == Some(crate::mcp::NO_EFFECT))
+}
+
 /// Whether an answer asks something or says that it did not work, so it claims nothing.
 /// shortcut: in English only; in other languages it costs one more turn.
 fn admits(said: &str) -> bool {
@@ -461,14 +469,14 @@ fn work(
     let (mut why, mut failed) = (None::<String>, 0);
     let mut acted = false;
     let mut unsaved = 0;
-    let (mut unfinished, mut sent_back) = (false, false);
+    let (mut unfinished, mut sent_back, mut still) = (false, false, 0);
     for step in 1..=MAX_STEPS {
         let before = messages.len();
         let mut reply = chat(messages)?;
         if messages.len() > before {
             // The user said more, so what failed or was done twice counts anew.
             (last, why, failed) = ((Value::Null, 0), None, 0);
-            unfinished = false;
+            (unfinished, still) = (false, 0);
         }
         let mut results = Vec::new();
         let (mut only_learned, mut only_lessons) = (true, true);
@@ -511,6 +519,7 @@ fn work(
                 acted |= name == "act" && result.is_ok();
                 if name == "act" {
                     unfinished = !refused && is_unfinished(result);
+                    still = if is_still(result) { still + 1 } else { 0 };
                 } else if name == "open" && result.is_ok() {
                     unfinished = false;
                 }
@@ -577,6 +586,13 @@ fn work(
             let said = if said.is_empty() { sorry.into() } else { said };
             messages.push(json!({ "role": "assistant", "content": said }));
             return Ok(said);
+        }
+        if still >= MAX_STILL {
+            // It can have worked: a saved file or the volume is not in the picture.
+            let said =
+                "My last steps changed nothing that I can see, so I stopped. Did they work, or how do you do this?";
+            messages.push(json!({ "role": "assistant", "content": said }));
+            return Ok(said.into());
         }
         if failed >= MAX_FAILED {
             let why = why.map_or(String::new(), |w| format!(": {w}"));
@@ -1230,6 +1246,41 @@ mod tests {
             (n, messages.last().unwrap()["role"].as_str()),
             (MAX_FAILED, Some("assistant"))
         );
+    }
+
+    #[test]
+    fn steps_that_change_nothing_end_in_a_question() {
+        let run_with = |changes_at: usize| {
+            let mut n = 0;
+            let answer = run(
+                &mut vec![],
+                false,
+                |_| {
+                    n += 1;
+                    let args = json!({ "app": "x", "lines": [format!("press a{n}")] });
+                    says(match n {
+                        9 => json!({ "content": "Done." }),
+                        _ => json!({ "tool_calls": [{ "id": "1", "function": { "name": "act", "arguments": args } }] }),
+                    })
+                },
+                {
+                    let mut done = 0;
+                    move |_| {
+                        done += 1;
+                        let mut parts = vec![json!({ "type": "text", "text": "ok: press a" })];
+                        if done != changes_at {
+                            parts.push(json!({ "type": "text", "text": crate::mcp::NO_EFFECT }));
+                        }
+                        Ok(parts)
+                    }
+                },
+            );
+            (answer.unwrap(), n)
+        };
+        let (said, n) = run_with(0);
+        assert!(said.ends_with('?') && !said.contains("did not work"), "{said}");
+        assert_eq!(n, MAX_STILL);
+        assert_eq!(run_with(3).1, 3 + MAX_STILL, "it counts anew");
     }
 
     #[test]

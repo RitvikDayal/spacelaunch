@@ -5,7 +5,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 ## Unreleased
 
 **Better**
-- When six steps in a row change nothing on the screen, that counts as failed: an AI with an API key or a local model stops soon after and asks you. Claude, ChatGPT and other subscriptions are told to stop.
+- When several steps in a row change nothing that it can see, an AI with an API key or a local model stops and asks you whether they worked.
 
 ## 0.15.0 (2026-12-30)
 
