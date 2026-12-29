@@ -10,6 +10,8 @@ Or install it from PowerShell, which also checks the download:
 irm https://ritvikdayal.github.io/spacelaunch/install.ps1 | iex
 ```
 
+**Updates**: when a new version is out, the orb says so and offers "Install now", "What's new" and "Later". After "Later" it is still in the orb's right-click menu. With the Windows installer or the line above, "Install now" does everything: it downloads the new version, checks it against its published checksum, installs it and opens the orb again. It does so only when nothing runs or is lined up in the orb, and Esc twice stops the download. Afterwards, AI apps that have SpaceLaunch connected may have to be started again, and hands-free has to be turned on again unless it starts with the orb. Any other copy opens the download page. Versions before 0.14.2 do not look for updates, so install over them once yourself; your settings stay.
+
 **On a Mac** (macOS 14 or newer, Apple silicon): download `spacelaunch-macos-arm64.zip` from the [latest release](https://github.com/RitvikDayal/spacelaunch/releases/latest), unpack it, move SpaceLaunch to Applications and open it. It is not signed by Apple, so macOS stops it the first time: allow it in System Settings, under Privacy & Security. The first run then asks for two things there: **Accessibility**, to press and type for you and to hear Esc, and **Screen & System Audio Recording**, to see the app you use. The microphone is asked for when you first speak. macOS can forget these after an update; turn SpaceLaunch off and on again in both lists then. When an AI app or a terminal starts SpaceLaunch, macOS asks for that app instead.
 
 **On Linux**, or on Windows without installing, download the archive and unpack it. You can check that a download was built here, from this code:

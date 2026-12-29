@@ -24,7 +24,7 @@ use crate::orb::paint::{Liquid, Mood, Pose};
 use crate::orb::speaker::{self, Speaker};
 #[cfg(any(windows, target_os = "macos"))]
 use crate::orb::voice;
-use crate::{agent, config, keys, orb, phone, platform, timetable};
+use crate::{agent, config, keys, orb, phone, platform, timetable, updates};
 
 pub const TITLE: &str = "SpaceLaunch settings";
 const DEEP: Color32 = Color32::from_rgb(0x1c, 0x2a, 0x44);
@@ -1144,6 +1144,18 @@ impl Window {
                 && let Err(e) = orb::start_with_system(on)
             {
                 self.note = (BAD, e);
+            }
+        }
+        if updates::way().is_some() {
+            let mut on = self.settings["updates"].as_bool().unwrap_or(true);
+            let r = line(ui, WIDE_LABEL, "Updates", |ui| {
+                ui.checkbox(&mut on, "Look once a day for a new version and tell me")
+                    .on_hover_text(
+                        "It asks GitHub for the number of the newest version. Nothing is installed until you say so.",
+                    )
+            });
+            if r.changed() {
+                self.set("updates", json!(on));
             }
         }
         let hint = "words, with commas between";

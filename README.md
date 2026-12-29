@@ -94,6 +94,7 @@ Then ask: "use spacelaunch to fill in the form open in Chrome". It is an MCP ser
 
 - One Rust program: no account, no telemetry, no background service.
 - Screenshots of an app you allowed go to the AI you use. With a local model, they stay on your computer.
+- When the orb starts and once a day it asks GitHub for the number of the newest version. You can turn that off.
 - The risk check goes by names and is **not a guarantee**. Do not leave it alone with anything you cannot undo. [Safety and limits](docs/safety.md)
 
 ## Read more
