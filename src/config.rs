@@ -200,6 +200,14 @@ pub fn accept(seen: &Value) -> Result<(), String> {
     keys::set_mark(&path.to_string_lossy(), &print_of(&text))
 }
 
+/// What SpaceLaunch may do, as the settings and the orb's menu name it.
+pub const MODES: [(&str, &str); 4] = [
+    ("ask", "Ask me first"),
+    ("no-ask", "Don't ask"),
+    ("dry-run", "Practice only, change nothing"),
+    ("guide", "Only show me where to click"),
+];
+
 /// All of them, one on a line. A name cannot fake a line of its own.
 pub fn in_words(v: &Value) -> String {
     let mut out = format!("Before it acts: {}", v["mode"].as_str().unwrap_or("ask"));
@@ -387,7 +395,8 @@ pub(crate) fn parse(text: &str) -> Result<Config, String> {
             Some("ask") => Consent::Ask,
             Some("no-ask") => Consent::NoAsk,
             Some("dry-run") => Consent::DryRun,
-            _ => return Err("\"mode\" must be \"ask\", \"no-ask\" or \"dry-run\"".into()),
+            Some("guide") => Consent::Guide,
+            _ => return Err("\"mode\" must be \"ask\", \"no-ask\", \"dry-run\" or \"guide\"".into()),
         },
     };
     let on = |key: &str| match &v[key] {
@@ -589,6 +598,14 @@ impl Config {
             return Err("That needs an AI, and you chose none. Pick one in my settings, under AIs.".into());
         }
         self.agent(name)
+    }
+
+    /// The AIs that requests go to without being named: the default one and its backup.
+    pub fn used(&self) -> Vec<&str> {
+        if self.default == NO_AI {
+            return Vec::new();
+        }
+        [&*self.default].into_iter().chain(self.backup.as_deref()).collect()
     }
 
     /// The AI for a request that `failed` could not do. Not when the user named
@@ -998,6 +1015,9 @@ mod tests {
     #[test]
     fn asking_is_the_default() {
         assert_eq!(parse("{}").unwrap().mode, Consent::Ask);
+        for (mode, _) in MODES {
+            assert!(parse(&format!(r#"{{"mode":"{mode}"}}"#)).is_ok(), "{mode}");
+        }
         assert_eq!(parse(r#"{"mode":"no-ask"}"#).unwrap().mode, Consent::NoAsk);
         assert!(parse("{}").unwrap().front && !parse(r#"{"front":false}"#).unwrap().front);
     }

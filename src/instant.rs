@@ -72,7 +72,7 @@ static YES: LazyLock<Regex> = LazyLock::new(|| {
 static STOP: LazyLock<Regex> = LazyLock::new(|| re(r"^stop(?:[,.!]? stop)*\?*$"));
 static NO: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:no|nope|don't|do not|cancel|stop|never)\b"));
 /// The same button is called differently from app to app.
-static BUTTONS: LazyLock<[(Regex, &[&str]); 4]> = LazyLock::new(|| {
+static BUTTONS: LazyLock<[(Regex, &[&str]); 5]> = LazyLock::new(|| {
     [
         (re("^(?:go )?back$"), &["Back"]),
         (re("^go forward$"), &["Forward"]),
@@ -81,6 +81,10 @@ static BUTTONS: LazyLock<[(Regex, &[&str]); 4]> = LazyLock::new(|| {
             &["Refresh", "Reload", "Reload this page"],
         ),
         (re("^(?:open )?(?:a )?new tab$"), &["New Tab", "Open a new tab"]),
+        (
+            re("^skip (?:the |this |these )?(?:ads?|advert|commercial)$"),
+            &["Skip Ad", "Skip Ads", "Skip"],
+        ),
     ]
 });
 pub static SEARCH: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:search(?: for)?|look (?:for|up)|find)\b"));
@@ -118,6 +122,37 @@ static TEACH: LazyLock<Regex> = LazyLock::new(|| {
 static WITH_WORDS: LazyLock<Regex> = LazyLock::new(|| {
     re(r"^(?:ask|dictate|email|find|look up|message|play|post|reply|say|search|send|tell|text|type|write)\b")
 });
+
+static APP_NOTE: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^(?:note for this (?P<a>app|site|website)[:,]? (?P<note>.+)|(?:in|on) this (?P<b>app|site|website),? (?P<rule>(?:always|never) .+))$",
+    )
+});
+/// Something to do now, or no rule at all.
+static NO_NOTE: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^never ?mind\b|[.!?;] |\bthis one\b|\bnow$|(?:,|\band\b|\bthen\b) (?:now |then |also )*(?:make|do|create|write|open|sort|find|show|tell|give|send|add|change|start|go|delete|copy|reply|put|email|scroll)\b|(?:\bthen|, and) (?:now |also )*(?:close|quit|play|press|click|print|save|search|move|rename|remove)\b",
+    )
+});
+static NOTE_BEGINS: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^(?:note for this (?:app|site|website)|(?:in|on) this (?:app|site|website)\b)"));
+
+/// What the user wants every AI to know, and whether it is about the site they are on
+/// and not the app.
+pub fn note_for_app(request: &str) -> Option<(String, bool)> {
+    // Not `plain`: "never say please" ends like a polite request.
+    let said = POLITE.replace(request.trim().trim_end_matches(['.', '!']), "");
+    let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    let c = APP_NOTE.captures(&said)?;
+    let note = c.name("note").or(c.name("rule"))?.as_str();
+    let about = c.name("a").or(c.name("b"))?.as_str();
+    (!NO_NOTE.is_match(note)).then(|| (note.into(), !about.eq_ignore_ascii_case("app")))
+}
+
+/// It is whole only once all is said.
+pub fn may_begin_note(said: &str) -> bool {
+    NOTE_BEGINS.is_match(&plain(said))
+}
 
 /// The request without "and remember how to do this", when it ends so.
 pub fn taught(said: &str) -> Option<&str> {
@@ -201,6 +236,19 @@ pub fn yes_or_no(said: &str) -> Option<bool> {
     YES.is_match(said).then_some(true)
 }
 
+/// Whether it is only a no: "No, tomorrow" goes on.
+pub fn is_plain_no(said: &str) -> bool {
+    static PLAIN: LazyLock<Regex> = LazyLock::new(|| {
+        re(concat!(
+            r"^(?:no|nope|don't|do not|cancel|stop|never(?: mind)?)",
+            r"(?:[,.!]* (?:no|nope|thanks|thank you|please|do not|do|it|that|stop|cancel|don't|never mind))*[.!]*$"
+        ))
+    });
+    static GO_ON: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:don't|do not|never) (?:stop|cancel)\b"));
+    let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    PLAIN.is_match(&said) && !GO_ON.is_match(&said)
+}
+
 /// The request without what is only politeness.
 pub fn plain(request: &str) -> String {
     let said = request.trim().trim_end_matches(['.', '!']).trim();
@@ -218,6 +266,10 @@ pub fn plan(request: &str, learned: &str) -> Option<Plan> {
     // The AI has to save it.
     if taught(request).is_some() {
         return None;
+    }
+    // Its words stay as they were said, too.
+    if let Some(place) = sites::mail(request) {
+        return Some(Plan::Visit(place));
     }
     let said = plain(request);
     if UNDO.is_match(&said) {
@@ -596,6 +648,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hears_a_note_for_the_app() {
+        for (said, note) in [
+            ("In this app, always use tables.", Some(("always use tables", false))),
+            (
+                "note for this site: prices are in rupees",
+                Some(("prices are in rupees", true)),
+            ),
+            (
+                "on this website never use the search",
+                Some(("never use the search", true)),
+            ),
+            ("note for this app: never say please", Some(("never say please", false))),
+            ("in this app, always use tables, then close Notepad", None),
+            ("in this app find the total", None),
+            ("in this app never mind", None),
+            ("in this app, always use tables, and make one from this", None),
+            ("in this app, always reply in German and reply to this one", None),
+            ("note for this page: call mom at 5", None),
+            ("always use tables", None),
+        ] {
+            let note = note.map(|(n, site)| (n.to_string(), site));
+            assert_eq!(note_for_app(said), note, "{said}");
+        }
+        assert!(may_begin_note("In this app,") && !may_begin_note("open this app"));
+        assert!(matches!(plan("skip the ad", ""), Some(Plan::Press(n)) if n[0] == "Skip Ad"));
+    }
+
+    #[test]
     fn a_title_cannot_add_steps() {
         let m = in_window("Report\n## refresh\npress \"Delete\"", "\n## refresh\n");
         assert_eq!(
@@ -633,6 +713,31 @@ mod tests {
             "send it to Anna",
         ] {
             assert_eq!(yes_or_no(neither), None, "{neither}");
+            assert!(!is_plain_no(neither), "{neither}");
+        }
+        for no in [
+            "No",
+            "no.",
+            "No, thanks!",
+            "No,  thanks!",
+            "No, do not do it",
+            "Nope",
+            "don't do that",
+            "Cancel it, please",
+            "never mind",
+        ] {
+            assert!(is_plain_no(no), "{no}");
+        }
+        for goes_on in [
+            "No, don't stop",
+            "No, don't  stop",
+            "Don't cancel it",
+            "No, tomorrow",
+            "No, the other one",
+            "Stop at 5",
+            "Not that one",
+        ] {
+            assert!(!is_plain_no(goes_on), "{goes_on}");
         }
     }
 

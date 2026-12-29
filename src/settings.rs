@@ -1109,13 +1109,10 @@ impl Window {
 
     fn permissions(&mut self, ui: &mut Ui) {
         head(ui, "Permissions", "What SpaceLaunch may do without checking with you.");
-        let all = [
-            ("ask", "Ask me first"),
-            ("no-ask", "Don't ask"),
-            ("dry-run", "Practice only, change nothing"),
-        ];
         let now = self.settings["mode"].as_str().unwrap_or("ask").to_string();
-        if let Some(m) = line(ui, WIDE_LABEL, "Before it acts", |ui| choose(ui, "mode", &now, &all)) {
+        if let Some(m) = line(ui, WIDE_LABEL, "Before it acts", |ui| {
+            choose(ui, "mode", &now, &config::MODES)
+        }) {
             self.set("mode", json!(m));
         }
         if now == "no-ask" {

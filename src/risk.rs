@@ -13,6 +13,8 @@ static RISKY: LazyLock<Regex> = LazyLock::new(|| {
         r"place (an? |the |your )?order|order now|transfer|subscribe|unsubscribe|cancel (my |the |your )?(subscription|membership|plan|account|order)|",
         r"passwords?|passcodes?|passphrases?|credentials?|(api|secret|private|ssh|access|encryption) keys?|(access|auth|bearer) tokens?|expir(y|ation) date|sign[ -]?(in|up|out)|log[ -]?(in|out)|",
         r"card number|cvv|cvc|security code|verification code|one.time code|otp|iban|",
+        r"(audio|video|voice|phone) call|meet now|start (an? |the )?((new|instant|audio|video|voice|screen) )*(call|meeting|recording|webinar|video|huddle)|new meeting|",
+        r"(call|dial|answer|record) now|^(call|dial|answer|record)( \S+)?$|",
         r"accept|agree|allow|authori[sz]e|approve|grant|confirm|close|quit|exit|shut ?down|restart|reboot|empty|clear all|run|",
         r"pin|account number|routing number|(recovery|seed) phrase|private key|social security|ssn|",
         r"terminate|revoke|(de|in)activate|disable|turn off|switch off|force stop|end (task|process|session)|",
@@ -28,13 +30,62 @@ static RISKY: LazyLock<Regex> = LazyLock::new(|| {
         r"enviar|eliminar|borrar|pagar|comprar|aceptar|confirmar|excluir|apagar|remover|aceitar|",
         r"supprimer|envoyer|effacer|payer|acheter|accepter|confirmer|",
         r"hapus|kirim|bayar|beli|wyslij|usun|kup|sil|gonder|satin al|",
-        r"bhejo|bhej do|hatao|mitao|kharido|bhugtan)\b"
+        r"bhejo|bhej do|hatao|mitao|kharido|bhugtan|",
+        r"bestellen|akzeptieren|zustimmen|beenden|leeren|accepteren|akkoord|bevestigen|bestelling plaatsen|afrekenen|sluiten|afsluiten|versturen|(gegevens|alles) wissen|",
+        r"accetta|chiudi|svuota|pubblica|esci|vaciar|deletar|",
+        r"skicka|ta bort|betala|godkend|godkjenn|acceptera|radera|slet|slett|luk|lukk|bekreft|betal|fjern|poista|sulje|vahvista|maksa|^osta|",
+        r"zamknij|akceptuj|zaloguj|",
+        r"smazat|vymazat|odeslat|odstranit|poslat|koupit|zaplatit|potvrdit|",
+        r"onayla|kabul et|kapat|temizle|trimite|accepta|confirma|",
+        r"pirkt|trinti|pirkti|patvirtinti|elfogad(om)?|thanh toan|setuju|hantar|tutup|keluar|^padam$)\b"
     ))
     .unwrap()
 });
+/// Keys as the services write them.
+static SECRET: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"\b(sk|xai)-[\w-]{16}|\b[srp]k_(live|test)_\w{10}|\bgh[pousr]_\w{20}|\bgithub_pat_\w{20}|\bglpat-[\w-]{16}|",
+        r"\b(AKIA|ASIA)[0-9A-Z]{16}|\b(npm|hf|gsk)_[A-Za-z0-9]{20}|\bxox[abeoprs]-[\w-]{10}|\bAIza[\w-]{30}|\beyJ[\w-]{10,}\.[\w-]{10,}\.|PRIVATE KEY-----"
+    ))
+    .unwrap()
+});
+
+pub fn is_secret(text: &str) -> bool {
+    SECRET.is_match(text)
+}
+
+/// Whether it names a password or key and gives it: "password: x", "my API key is x1".
+pub fn tells_secret(text: &str) -> bool {
+    static TELLS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?i)\b(passwords?|passcode|passphrase|pin|secret|token|(api|secret|private|access|ssh)[ _-]?key)",
+            r"\s*([:=]\s*\S|is\s+[^\s\d]*\d)|",
+            r"\b(my|our)\s+(\S+\s+){0,2}(passwords?|passcode|passphrase|pin|secret|token|key)\s+is\s+\S"
+        ))
+        .unwrap()
+    });
+    is_secret(text) || TELLS.is_match(text)
+}
+
+/// Whether it ends in what can be the first part of such a key.
+pub fn may_begin_secret(text: &str) -> bool {
+    static BEGINS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"\b((sk|xai|glpat|xox[abeoprs])-|[srp]k_(live|test)_|gh[pousr]_|github_pat_|(npm|hf|gsk)_|",
+            r"(AKIA|ASIA)[0-9A-Z]{2}|AIza|eyJ)[\w.-]*$"
+        ))
+        .unwrap()
+    });
+    BEGINS.is_match(text)
+}
+
 /// In a link these are orders only at the start: further on they are part of a headline.
 static RISKY_NOT_IN_HEADLINES: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(destroy|deploy|upload|wipe|sell|reserve|reveal|ban|revert|roll ?back)\b").unwrap()
+    Regex::new(concat!(
+        r"(?i)\b(destroy|deploy|upload|wipe|sell|reserve|reveal|ban|revert|roll ?back|join|",
+        r"quitter|sair|cerrar|fechar|publier|publicar|valider|vider|fermer)\b"
+    ))
+    .unwrap()
 });
 /// The user's own words that must ask, lowercase.
 static ALWAYS_ASK: OnceLock<Vec<String>> = OnceLock::new();
@@ -176,6 +227,37 @@ mod tests {
             "Bayar",
             "Usuń",
             "Bhejo",
+            "Bestellen",
+            "Ta bort",
+            "Poista",
+            "Zamknij",
+            "Zaplatit",
+            "Kabul et",
+            "Trimite",
+            "Pirkti",
+            "Godkend",
+            "Godkjenn",
+            "Sluiten",
+            "Bekreft",
+            "Esci",
+            "Tutup",
+            "Elfogadom",
+            "Quitter",
+            "Publicar",
+            "Gegevens wissen",
+            "Join now",
+            "Ask to join",
+            "Join",
+            "Voice call",
+            "Start an audio call",
+            "Start a new meeting",
+            "Record",
+            "New meeting",
+            "Call Bob",
+            "Answer",
+            "Record screen",
+            "Start huddle",
+            "Start recording",
             "PIN",
             "Account number",
             "Recovery phrase",
@@ -227,6 +309,13 @@ mod tests {
             "Uploads",
             "Block quote",
             "Drop shadow",
+            // Ordinary words of other languages do not.
+            "Wissen",
+            "Plaatsen",
+            "Play Padam Padam",
+            "Zoek",
+            "Anterior",
+            "Nowy",
         ] {
             assert!(reason(&button(n)).is_none(), "{n:?}");
         }
@@ -238,10 +327,29 @@ mod tests {
             "Federal Reserve raises rates",
             "How to sell on eBay",
             "Last upload date",
+            "Il va quitter le PSG",
+            "La mairie va fermer trois ecoles",
+            "La empresa va a cerrar tres fabricas",
+            "Two more states join the union",
         ] {
             assert!(reason(&link(n)).is_none(), "{n:?}");
         }
         assert!(reason(&link("Deploy now")).is_some());
+    }
+
+    #[test]
+    fn keys_are_known_by_their_look() {
+        let long = "a1B2".repeat(10);
+        for key in ["sk-proj-", "ghp_", "AIza", "xoxb-", "sk_live_"] {
+            assert!(is_secret(&format!("it is {key}{long} ok")), "{key}");
+        }
+        for text in [
+            "sk-8 skates",
+            "ask-me-anything-about-the-plan",
+            "a task-force-for-the-city",
+        ] {
+            assert!(!is_secret(text), "{text}");
+        }
     }
 
     #[test]

@@ -4,12 +4,14 @@
 
 use std::cell::Cell;
 use std::io::{BufRead, BufReader, Write};
+use std::sync::LazyLock;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
+use regex::Regex;
 use serde_json::{Value, json};
 
-use crate::hand::STOPPED;
+use crate::hand::{LEFT_OUT, ONLY_SHOWS, SAID_NO, STOPPED};
 use crate::mcp::{INSTRUCTIONS, Session, act_as_written, call, tools};
 use crate::reply::{Reply, Written};
 use crate::responses;
@@ -36,9 +38,19 @@ pub struct Model {
     pub thousandths: bool,
 }
 
+/// The server alone: the rest of an address can hold a key.
+pub fn server_of(url: &str) -> String {
+    let uri: Option<ureq::http::Uri> = url.parse().ok();
+    let host = uri.as_ref().and_then(|u| u.host());
+    let port = uri.as_ref().and_then(|u| u.port_u16());
+    host.map_or("its address".into(), |h| {
+        format!("{h}{}", port.map_or(String::new(), |p| format!(":{p}")))
+    })
+}
+
 /// Screens go to this address, so plain http is only for this computer.
 pub fn check_url(url: &str) -> Result<bool, String> {
-    let uri: ureq::http::Uri = url.parse().map_err(|_| format!("{url:?} is not a web address"))?;
+    let uri: ureq::http::Uri = url.parse().map_err(|_| "that is not a web address")?;
     let host = uri.host().unwrap_or_default();
     let local = matches!(host, "127.0.0.1" | "localhost" | "[::1]");
     match uri.scheme_str() {
@@ -68,7 +80,10 @@ pub fn can_chat(name: &str) -> bool {
 }
 
 /// What a server said about a failed request. Some repeat part of the key.
-pub fn why_refused(status: u16, text: &str) -> String {
+/// Some servers repeat the key in what they say.
+pub fn why_refused(status: u16, text: &str, key: Option<&str>) -> String {
+    let key = key.map(str::trim).filter(|k| !k.is_empty());
+    let text = &key.map_or(text.to_string(), |k| text.replace(k, "[your key]"));
     let about_key = text.to_lowercase().contains("api key") || text.contains("api_key");
     if matches!(status, 401 | 403) || status == 400 && about_key {
         return "The key was not accepted. Check it on the provider's page, then save it again in Settings.".into();
@@ -120,7 +135,7 @@ pub fn models(url: &str, key: Option<&str>) -> Result<Vec<String>, String> {
         let text = reply.body_mut().read_to_string().map_err(|e| e.to_string())?;
         match reply.status().is_success() {
             true => Ok(text),
-            false => Err(why_refused(reply.status().as_u16(), &text)),
+            false => Err(why_refused(reply.status().as_u16(), &text, key)),
         }
     };
     if url.starts_with("https://openrouter.ai/") {
@@ -232,7 +247,7 @@ pub fn chat<'a>(
                 } else {
                     ""
                 };
-                format!("cannot reach the model at {url}: {e}{hint}")
+                format!("cannot reach the model at {}: {e}{hint}", server_of(&url))
             })?;
             let streams = reply
                 .headers()
@@ -264,7 +279,11 @@ pub fn chat<'a>(
                     images.set(false);
                     continue;
                 }
-                return Err(why_refused(status, &text));
+                return Err(why_refused(
+                    status,
+                    &text,
+                    auth.as_deref().and_then(|a| a.strip_prefix("Bearer ")),
+                ));
             }
             let v: Value =
                 serde_json::from_str(&text).map_err(|e| format!("the model server did not send JSON: {e}"))?;
@@ -299,10 +318,16 @@ pub enum Use<'a> {
 }
 
 fn use_it(session: &mut Session, images: bool, what: Use) -> Result<Vec<Value>, String> {
-    match what {
+    let mut done = match what {
         Use::Tool(name, args) => call(session, images, name, args),
         Use::Lines(app, lines) => act_as_written(session, images, app, lines),
+    };
+    if session.take_no()
+        && let Ok(parts) = &mut done
+    {
+        parts.push(json!({ "type": NO }));
     }
+    done
 }
 
 /// Let the model work until it answers without using a tool.
@@ -328,11 +353,21 @@ pub fn run(
     })
 }
 
+/// The instructions, with what the user allows now.
+fn told(instructions: &str, session: &Session) -> String {
+    match session.only_shows() {
+        true => format!("{instructions}\n\nNow {ONLY_SHOWS}."),
+        false => instructions.into(),
+    }
+}
+
 /// What goes with a screenshot. It is a message of its own, which some models
 /// take for a new request, so it says what they are still doing.
 fn now(messages: &[Value], acted: bool) -> String {
     let start = requests(messages).pop().unwrap_or(messages.len());
-    let texts = messages[start..].iter().filter(|m| m["role"] == "user");
+    let texts = messages[start..]
+        .iter()
+        .filter(|m| m["role"] == "user" && m["content"] != SENT_BACK);
     let asked: Vec<_> = texts
         .filter_map(|m| m["content"].as_str())
         .map(|a| said_in(a).map_or(a, |(_, said, _)| said))
@@ -342,6 +377,11 @@ fn now(messages: &[Value], acted: bool) -> String {
         "The app now. The request was: {}. {}",
         asked.join(", then "),
         match acted {
+            _ if messages
+                .first()
+                .and_then(|m| m["content"].as_str())
+                .is_some_and(|s| s.contains(ONLY_SHOWS)) =>
+                "If you have pointed at the next step, answer now with what to do there. If not, show it with `point`.",
             true =>
                 "If it is not done yet, send the next lines with `act`, other ones if the last failed. If it is done, say so.",
             false => "Nothing has been done yet, only looked at. If it needs doing, send the lines with `act`.",
@@ -360,6 +400,57 @@ fn failure(result: &Result<Vec<Value>, String>) -> Option<String> {
     why.next().map(String::from)
 }
 
+/// In the user's place, so without the reason: that can hold words from the app.
+const SENT_BACK: &str = "Your last step failed; see its result above. Look at the app and finish what I asked for, unless it is done after all or cannot be done. I have not seen your answer, so give me all of it again.";
+
+/// Goes with a result when the user said no to a part of it, and never to the model.
+const NO: &str = "no";
+
+/// Whether the user did not allow it.
+fn take_no(result: &mut Result<Vec<Value>, String>) -> bool {
+    match result {
+        Ok(parts) => {
+            let all = parts.len();
+            parts.retain(|p| p["type"] != NO);
+            parts.len() < all
+        }
+        // An error with an app's own words begins with ours.
+        Err(e) => e.starts_with(SAID_NO),
+    }
+}
+
+/// Whether the lines of an `act` were not all done, or would not be. After a "No" too.
+pub(crate) fn is_unfinished(result: &Result<Vec<Value>, String>) -> bool {
+    let left = |l: &str| {
+        l == LEFT_OUT
+            || ["FAILED: ", "would fail: ", "NOT RUN: "]
+                .iter()
+                .any(|s| l.starts_with(s))
+    };
+    match result {
+        Ok(parts) => {
+            let mut lines = parts.iter().filter_map(|p| p["text"].as_str()).flat_map(str::lines);
+            lines.any(left)
+        }
+        Err(e) => !e.contains(ONLY_SHOWS),
+    }
+}
+
+/// Whether an answer asks something or says that it did not work, so it claims nothing.
+/// shortcut: in English only; in other languages it costs one more turn.
+fn admits(said: &str) -> bool {
+    static NO: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)[?\u{ff1f}]|n['\u{2019}]t\b|\b(no|not|cannot|unable|failed|missing|cancell?ed|stopped)\b")
+            .expect("a pattern of ours")
+    });
+    // How answers end that claim success.
+    static POLITE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)((is there|do you need|can i (do|help with)) )?\banything else\b[^.!?]*[.!?]?|\blet me know\b[^.!?]*[.!?]?|\bno (problem|worrie|error|issue)s?\b")
+            .expect("a pattern of ours")
+    });
+    NO.is_match(&POLITE.replace_all(said, ""))
+}
+
 fn work(
     messages: &mut Vec<Value>,
     images: bool,
@@ -370,12 +461,14 @@ fn work(
     let (mut why, mut failed) = (None::<String>, 0);
     let mut acted = false;
     let mut unsaved = 0;
-    for _ in 0..MAX_STEPS {
+    let (mut unfinished, mut sent_back) = (false, false);
+    for step in 1..=MAX_STEPS {
         let before = messages.len();
         let mut reply = chat(messages)?;
         if messages.len() > before {
             // The user said more, so what failed or was done twice counts anew.
             (last, why, failed) = ((Value::Null, 0), None, 0);
+            unfinished = false;
         }
         let mut results = Vec::new();
         let (mut only_learned, mut only_lessons) = (true, true);
@@ -407,6 +500,7 @@ fn work(
                 Ok(Written::Whole(args)) => tool(Use::Tool(&name, &args)),
                 Err(e) => Err(e),
             });
+            let refused = results.last_mut().is_some_and(take_no);
             if let Some(result) = results.last() {
                 // Neither the calls after it nor another turn.
                 if let Err(e) = result
@@ -415,6 +509,11 @@ fn work(
                     return Err(STOPPED.into());
                 }
                 acted |= name == "act" && result.is_ok();
+                if name == "act" {
+                    unfinished = !refused && is_unfinished(result);
+                } else if name == "open" && result.is_ok() {
+                    unfinished = false;
+                }
                 only_lessons &= name == "learn";
                 only_learned &= name == "learn" && result.is_ok();
                 let repeated = last.1 > 2;
@@ -428,14 +527,25 @@ fn work(
             }
         }
         let message = reply.message()?;
+        let goes_back = |said: &str| unfinished && !sent_back && step < MAX_STEPS && !admits(said);
         if results.is_empty() {
             let said = message["content"].as_str().unwrap_or_default().to_string();
-            messages.push(message);
+            let again = goes_back(&said);
+            // Some services refuse an empty one that others follow.
+            if !again || !said.is_empty() {
+                messages.push(message);
+            }
+            if again {
+                sent_back = true;
+                messages.push(json!({ "role": "user", "content": SENT_BACK }));
+                continue;
+            }
             return Ok(said);
         }
         // It answered and saved what it learned in one go, so asking again would add nothing.
         let said = message["content"].as_str().unwrap_or_default().trim().to_string();
         let done = only_learned && !said.is_empty();
+        let again = done && goes_back(&said);
         forget(messages);
         messages.push(message);
         let mut screen = None;
@@ -446,6 +556,11 @@ fn work(
             if let Some(p) = parts.iter().find(|p| p["type"] == "image") {
                 screen = p["data"].as_str().map(String::from);
             }
+        }
+        if again {
+            sent_back = true;
+            messages.push(json!({ "role": "user", "content": SENT_BACK }));
+            continue;
         }
         if done {
             // So the next request does not look like more of this one.
@@ -477,7 +592,7 @@ pub fn start(task: &str, images: bool, model: &Model, mut session: Session) -> R
     session.thousandths = model.thousandths;
     session.begin();
     let mut messages = vec![
-        json!({ "role": "system", "content": INSTRUCTIONS }),
+        json!({ "role": "system", "content": told(INSTRUCTIONS, &session) }),
         json!({ "role": "user", "content": task }),
     ];
     let images = Cell::new(images);
@@ -492,7 +607,7 @@ pub fn start(task: &str, images: bool, model: &Model, mut session: Session) -> R
 /// Where each request starts. Screenshots are user messages too, but not text, and
 /// what the user added meanwhile comes after a result, a screenshot or a request.
 fn requests(messages: &[Value]) -> Vec<usize> {
-    let asked = |m: &Value| m["role"] == "user" && m["content"].is_string();
+    let asked = |m: &Value| m["role"] == "user" && m["content"].is_string() && m["content"] != SENT_BACK;
     let is_new = |i: usize| {
         i == 0
             || ["system", "assistant"]
@@ -567,7 +682,7 @@ pub fn talk(
     session.thousandths = model.thousandths;
     let images = Cell::new(images);
     let mut chat = chat(model, &images, session.sessions)?;
-    let mut messages = vec![json!({ "role": "system", "content": computer_use(instructions) })];
+    let mut messages = vec![json!({ "role": "system", "content": told(&computer_use(instructions), &session) })];
     let mut asked = false;
     let (tx, said) = channel();
     std::thread::spawn(move || {
@@ -596,6 +711,8 @@ pub fn talk(
             }
         };
         session.go_on();
+        // The user can have changed what it may do.
+        messages[0]["content"] = told(&computer_use(instructions), &session).into();
         let (mut acted, mut learned) = (false, false);
         let answer = run(&mut messages, images.get(), &mut ask, |what| {
             let acts = matches!(what, Use::Lines(..) | Use::Tool("act", _));
@@ -636,6 +753,26 @@ mod tests {
 
     fn says(message: Value) -> Result<Reply, String> {
         Ok(Reply::whole(message, &Value::Null))
+    }
+
+    #[test]
+    fn a_polite_ending_admits_nothing() {
+        for said in [
+            "Done! Let me know if you need anything else.",
+            "Done. Anything else?",
+            "Done, no problem.",
+            "Done. No errors.",
+            "It is saved. Do you need anything else?",
+        ] {
+            assert!(!admits(said), "{said}");
+        }
+        for said in [
+            "I could not save it. Let me know how to go on.",
+            "Which file?",
+            "It didn't work. Anything else?",
+        ] {
+            assert!(admits(said), "{said}");
+        }
     }
 
     #[test]
@@ -823,6 +960,13 @@ mod tests {
             to[..line.len()].copy_from_slice(line.as_bytes());
             Ok(line.len())
         }
+    }
+
+    #[test]
+    fn an_error_never_shows_the_key() {
+        let said = why_refused(429, "slow down, Bearer made-up-key-1", Some(" made-up-key-1\n"));
+        assert_eq!(said, "the model server said 429: slow down, Bearer [your key]");
+        assert_eq!(why_refused(500, "oh", Some("")), "the model server said 500: oh");
     }
 
     #[test]
@@ -1050,6 +1194,19 @@ mod tests {
     }
 
     #[test]
+    fn an_address_is_shown_without_what_can_be_a_key() {
+        for (url, server) in [
+            ("https://gateway.example/key/SECRET/v1?k=SECRET", "gateway.example"),
+            ("https://me:SECRET@gateway.example:8443/v1", "gateway.example:8443"),
+            ("http://localhost:11434/v1", "localhost:11434"),
+            ("SECRET with spaces", "its address"),
+        ] {
+            assert_eq!(server_of(url), server);
+        }
+        assert!(!check_url("SECRET with spaces").unwrap_err().contains("SECRET"));
+    }
+
+    #[test]
     fn after_a_few_failures_it_asks_the_user() {
         let mut n = 0;
         let mut messages = vec![];
@@ -1088,6 +1245,124 @@ mod tests {
             |_| Err("no".into()),
         );
         assert_eq!((answer.unwrap().contains("no"), n), (true, MAX_FAILED));
+    }
+
+    /// The answers in order, after one `act` with this result.
+    fn after(result: &'static str, answers: &[&str]) -> (String, usize) {
+        let mut n = 0;
+        let mut messages = vec![json!({ "role": "user", "content": "write to Bob" })];
+        let answer = run(
+            &mut messages,
+            false,
+            |_| {
+                n += 1;
+                if n > 1 {
+                    return says(json!({ "content": answers[n - 2] }));
+                }
+                let act = [("ok", "a"), ("no", "b")].map(|(id, line)| {
+                    let args = json!({ "app": "x", "lines": [line] }).to_string();
+                    json!({ "id": id, "function": { "name": "act", "arguments": args } })
+                });
+                says(json!({ "tool_calls": act }))
+            },
+            {
+                let mut results = ["ok: a", result].into_iter();
+                move |_| {
+                    let text = results.next().unwrap();
+                    let mut parts = vec![json!({ "type": "text", "text": text })];
+                    if text.ends_with("ask them what they want") {
+                        parts.push(json!({ "type": NO }));
+                    }
+                    Ok(parts)
+                }
+            },
+        );
+        assert_eq!(requests(&messages).len(), 1, "being sent back is no request");
+        assert!(!now(&messages, true).contains("Your last step"));
+        (answer.unwrap(), n - 1)
+    }
+
+    #[test]
+    fn done_after_a_failed_step_goes_back_once() {
+        assert_eq!(
+            after("FAILED: b: gone", &["Done.", "Now it is done."]),
+            ("Now it is done.".into(), 2)
+        );
+        for honest in [
+            "I could not save it.",
+            "I couldn\u{2019}t find it.",
+            "There is no Save button here.",
+            "Where do you click?",
+        ] {
+            assert_eq!(after("FAILED: b: gone", &[honest]), (honest.into(), 1));
+        }
+        // The user's no is final, and what cannot be confirmed may well be done.
+        let no = "FAILED: b: the user said no. Do not retry it another way; ask them what they want";
+        for fine in [no, "UNCONFIRMED: b: sent"] {
+            assert_eq!(after(fine, &["It stays a draft."]), ("It stays a draft.".into(), 1));
+        }
+        // A button can be called like that.
+        let button = "FAILED: b: no Alert: the user said no. Do not proceed";
+        assert_eq!(after(button, &["Done.", "It is done."]), ("It is done.".into(), 2));
+    }
+
+    #[test]
+    fn a_task_that_left_lines_out_ends_a_list() {
+        let says = |t: &str| Ok(vec![json!({ "type": "text", "text": t })]);
+        assert!(!is_unfinished(&says("ok: a\nUNCONFIRMED: b: sent\n")));
+        for out in [
+            "FAILED: a: gone",
+            "ok: a\nNOT RUN: b: too long",
+            "UNCONFIRMED: a: sent\nLater lines were not run.\n",
+        ] {
+            assert!(is_unfinished(&says(out)), "{out}");
+        }
+        assert!(is_unfinished(&Err("no app".into())));
+        assert!(is_unfinished(&says("would fail: press \"B\": it is gone\n")));
+    }
+
+    #[test]
+    fn a_no_to_something_else_does_not_hide_a_failed_step() {
+        let call =
+            |name: &str| json!({ "id": name, "function": { "name": name, "arguments": "{\"lines\":[\"press a\"]}" } });
+        let mut n = 0;
+        let answer = run(
+            &mut vec![],
+            false,
+            |_| {
+                n += 1;
+                says(match n {
+                    1 => json!({ "tool_calls": [call("act"), call("learn")] }),
+                    2 => json!({ "content": "Done." }),
+                    _ => json!({ "content": "It is open now." }),
+                })
+            },
+            |what| match what {
+                Use::Tool("learn", _) => Err(format!("{SAID_NO}. Go on without")),
+                _ => Ok(vec![json!({ "type": "text", "text": "FAILED: press a: gone" })]),
+            },
+        );
+        assert_eq!((answer.unwrap(), n), ("It is open now.".into(), 3));
+    }
+
+    #[test]
+    fn done_after_a_first_error_goes_back_too() {
+        let mut n = 0;
+        let answer = run(
+            &mut vec![],
+            false,
+            |_| {
+                n += 1;
+                let act = json!({ "id": "1", "function": { "name": "act", "arguments": "{\"lines\":[\"press a\"]}" } });
+                says(match n {
+                    1 => json!({ "tool_calls": [act] }),
+                    2 => json!({ "content": "Done." }),
+                    _ => json!({ "content": "It is open now." }),
+                })
+            },
+            |_| Err("no app is attached".into()),
+        );
+        assert_eq!((answer.unwrap(), n), ("It is open now.".into(), 3));
     }
 
     #[test]

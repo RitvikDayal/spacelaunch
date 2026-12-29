@@ -364,6 +364,22 @@ fn a_control_that_changes_while_the_user_decides_is_not_pressed() {
 }
 
 #[test]
+fn a_key_does_not_go_to_a_field_that_got_the_keyboard_while_the_user_decided() {
+    let key = format!("type \"ghp_{}\"", "a1B2".repeat(10));
+    for moves in [false, true] {
+        let mut r = rig_with(true, move |w| {
+            (w.children[0].focused, w.children[1].focused) = (!moves, moves);
+        });
+        r.fake.tree.borrow_mut()[0].children[0].focused = true;
+        act(&mut r, &["click 150 110"]).unwrap();
+        let before = r.fake.posted.borrow().len();
+        let out = act(&mut r, &[&key]).unwrap_or_else(|e| e);
+        assert_eq!(out.contains("changed while"), moves, "{out}");
+        assert_eq!(r.fake.posted.borrow().len() == before, moves, "{out}");
+    }
+}
+
+#[test]
 fn what_a_step_changed_is_not_taken_for_what_the_next_one_typed() {
     let mut r = rig(true);
     r.fills.set(Some("lost"));
@@ -576,6 +592,48 @@ fn no_ask_still_asks_about_the_users_own_words() {
 }
 
 #[test]
+fn only_show_me_sends_nothing() {
+    let mut r = rig_mode(true, |_| (), Consent::Guide);
+    r.hand.look().unwrap();
+    for line in ["press #1", "scroll 400 400 0 300", "draw 400 400 500 450"] {
+        let refused = act(&mut r, &[line]).unwrap_err();
+        assert!(refused.contains("Only show me"), "{refused}");
+    }
+    assert!(r.drawn.borrow().is_empty() && r.asked.borrow().is_empty());
+}
+
+#[test]
+fn a_mode_chosen_meanwhile_counts_from_the_next_line() {
+    for (new, says) in [(Consent::Guide, "Only show me"), (Consent::Ask, "changed just now")] {
+        let mut r = rig_mode(true, |_| (), Consent::NoAsk);
+        let posted = r.fake.posted.clone();
+        r.hand.live = Box::new(move || {
+            if posted.borrow().is_empty() {
+                Consent::NoAsk
+            } else {
+                new
+            }
+        });
+        let out = act(&mut r, &["click 110 210", "click 110 310"]).unwrap();
+        assert!(out.starts_with("ok: ") && out.contains(says), "{out}");
+        assert_eq!(out.matches("ok: ").count(), 1, "{out}");
+    }
+    // Chosen while the question was open: the yes was for the mode before.
+    let mut r = rig_mode(true, |_| (), Consent::Ask);
+    let asked = r.asked.clone();
+    r.hand.live = Box::new(move || {
+        if asked.borrow().is_empty() {
+            Consent::Ask
+        } else {
+            Consent::Guide
+        }
+    });
+    let out = act(&mut r, &["click 110 310"]).unwrap();
+    assert!(out.contains("Only show me") && r.asked.borrow().len() == 1, "{out}");
+    assert!(r.fake.posted.borrow().is_empty());
+}
+
+#[test]
 fn a_dry_run_sends_nothing() {
     let mut r = rig_mode(true, |_| (), Consent::DryRun);
     let send = n(&mut r, "Send");
@@ -594,6 +652,104 @@ fn a_dry_run_sends_nothing() {
     assert_eq!(out.matches("would ask first").count(), 2, "{out}");
     assert!(out.contains("would fail"), "{out}");
     assert!(r.asked.borrow().is_empty() && r.fake.acted.borrow().is_empty() && r.fake.posted.borrow().is_empty());
+}
+
+#[test]
+fn a_key_is_typed_only_after_a_yes_that_does_not_show_it() {
+    let key = format!("ghp_{}", "a1B2".repeat(10));
+    let (one, two) = key.split_at(12);
+    // On its own, in two parts, and after something else was typed.
+    for parts in [vec![key.as_str()], vec![one, two], vec!["OpenAI", key.as_str()]] {
+        for yes in [false, true] {
+            let mut r = rig(yes);
+            r.fake.tree.borrow_mut()[0].children[0].focused = true;
+            act(&mut r, &["click 150 110"]).unwrap();
+            let mut said = String::new();
+            for part in &parts {
+                said = act(&mut r, &[&format!("type \"{part}\"")]).unwrap_or_else(|e| e);
+            }
+            assert_eq!(said.contains("the user said no"), !yes, "{said}");
+            let _ = act(&mut r, &["press enter"]);
+            let asked = r.asked.borrow().join("\n");
+            assert!(asked.contains("looks like a secret") && !asked.contains(two), "{asked}");
+        }
+    }
+}
+
+#[test]
+fn a_second_key_in_parts_is_asked_about_too_and_a_rehearsal_shows_none() {
+    let key = format!("ghp_{}", "a1B2".repeat(10));
+    let (one, two) = key.split_at(12);
+    let mut r = rig(true);
+    r.fake.tree.borrow_mut()[0].children[0].focused = true;
+    act(&mut r, &["click 150 110"]).unwrap();
+    for part in [&key, " ", one, two] {
+        act(&mut r, &[&format!("type \"{part}\"")]).unwrap();
+    }
+    let asked = r.asked.borrow().join("\n");
+    assert_eq!(asked.matches("looks like a secret").count(), 2, "{asked}");
+    // Right after a word, too.
+    let mut r = rig(true);
+    r.fake.tree.borrow_mut()[0].children[0].focused = true;
+    act(&mut r, &["click 150 110"]).unwrap();
+    for part in ["OpenAI", one, two] {
+        act(&mut r, &[&format!("type \"{part}\"")]).unwrap();
+    }
+    assert_eq!(r.asked.borrow().join("\n").matches("looks like a secret").count(), 1);
+    // The rest can come with a later call.
+    let mut r = rig_mode(true, |_| (), Consent::DryRun);
+    let out = act(&mut r, &["click 150 110", &format!("type \"{one}\"")]).unwrap();
+    assert!(!out.contains(one), "{out}");
+    for part in two.as_bytes().chunks(9).map(|c| std::str::from_utf8(c).unwrap()) {
+        let out = act(&mut r, &[&format!("type \"{part}\"")]).unwrap();
+        assert!(!out.contains(part), "{out}");
+    }
+    // Also for a field that is not there yet.
+    let mut r = rig_mode(true, |_| (), Consent::DryRun);
+    act(&mut r, &["click 150 110", &format!("type \"{one}\"")]).unwrap();
+    let out = act(&mut r, &["type \"Nowhere\" \"b2A1b2A1\""]).unwrap();
+    assert!(out.contains("look for it first") && !out.contains("b2A1"), "{out}");
+    // Its beginning can be in two calls itself.
+    let mut r = rig_mode(true, |_| (), Consent::DryRun);
+    act(&mut r, &["click 150 110", "type \"gh\""]).unwrap();
+    let out = act(&mut r, &[&format!("type \"{}\"", &one[2..])]).unwrap();
+    assert!(!out.contains(&one[2..]), "{out}");
+    let mut r = rig_mode(true, |_| (), Consent::DryRun);
+    act(&mut r, &["click 150 110", "type \"hello\""]).unwrap();
+    assert!(act(&mut r, &["type \"world\""]).unwrap().contains("world"));
+
+    // The first part of the last one is long enough to be a key by itself.
+    let (long, rest) = key.split_at(30);
+    for parts in [vec![&*key], vec![one, two], vec![long, rest]] {
+        // A key that was typed before would hide what comes after it.
+        let mut r = rig_mode(true, |_| (), Consent::DryRun);
+        let lines: Vec<_> = parts.iter().map(|p| format!("type \"{p}\"")).collect();
+        let mut lines: Vec<_> = lines.iter().map(String::as_str).collect();
+        lines.insert(0, "click 150 110");
+        let out = act(&mut r, &lines).unwrap();
+        assert!(
+            out.contains("a key or password") && !out.contains(rest) && !out.contains(one),
+            "{out}"
+        );
+        assert!(r.fake.posted.borrow().is_empty());
+    }
+}
+
+#[test]
+fn a_yes_for_a_key_names_the_field_and_counts_only_while_it_stays() {
+    let key = format!("ghp_{}", "a1B2".repeat(10));
+    let swap = |t: &mut AxNode| t.children[0].title = Some("Chat".into());
+    for (change, moved) in [(None, false), (Some(swap), true)] {
+        let mut r = rig_mode(true, move |t| change.into_iter().for_each(|c| c(t)), Consent::Ask);
+        let field = n(&mut r, "Search");
+        let said = act(&mut r, &[&format!("type {field} \"{key}\"")]).unwrap_or_else(|e| e);
+        let asked = r.asked.borrow().join("\n");
+        assert!(
+            asked.contains("a key or password into") && asked.contains("Search") && !asked.contains(&key),
+            "{asked}"
+        );
+        assert_eq!(said.contains("look again"), moved, "{said}");
+    }
 }
 
 #[test]
@@ -1329,4 +1485,12 @@ fn without_a_picture_an_app_that_ended_is_still_noticed() {
     r.fake.alive.borrow_mut().clear();
     let out = act(&mut r, &[r#"press "Bold""#]).unwrap();
     assert!(out.contains("FAILED") && r.fake.acted.borrow().is_empty(), "{out}");
+}
+
+#[test]
+fn a_line_that_could_not_be_read_counts_as_not_done() {
+    let mut r = rig(true);
+    let mut lines = ["wait 1", "unreadable line"].into_iter().map(String::from);
+    let out = r.hand.act_as_written(&mut lines, Shown::Picture).unwrap();
+    assert!(out.contains("ok: wait 1\nFAILED: "), "{out}");
 }

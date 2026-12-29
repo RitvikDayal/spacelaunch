@@ -108,14 +108,39 @@ static GOOGLE: LazyLock<Regex> = LazyLock::new(|| re("^google (.+)$"));
 /// The words end where the next step begins.
 static NEXT_STEP: LazyLock<Regex> = LazyLock::new(|| {
     re(
-        r"[;\n]|\bthen\b|(?:\band|,) (?:also )?(?:play|open|click|press|select|choose|show|tell|give|read|copy|download|buy|add|send|save|sort|filter|pick|scroll|go|make|write|compare)\b",
+        r"[;\n]|\bthen\b|(?:\band|,) (?:also )?(?:play|open|click|press|select|choose|show|tell|give|read|copy|download|buy|add|send|save|sort|filter|pick|scroll|go|make|write|compare|close|quit|delete|remove|rename|print)\b",
     )
 });
+/// "How to open and close a window": both are words to look for.
+static HOW_TO: LazyLock<Regex> = LazyLock::new(|| re(r"\bhow to \w+ and (?:close|quit|delete|remove|rename|print)\b"));
 static DOT: LazyLock<Regex> = LazyLock::new(|| re(r" ?\bdot\b ?"));
 /// Common endings only: "report.pdf" is a file.
 static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
     re(
         r"^(?:https?://)?((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|org|net|edu|gov|io|ai|dev|app|co|in|uk|de|eu|fr|me|tv)(?:/[\w./~-]*)?)$",
+    )
+});
+/// "Email bob at example dot com, subject lunch, saying see you at noon". What it should
+/// be about is for an AI to write.
+static MAIL: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"^(?:please )?(?:(?:(?:write|start|draft|compose|open|create|new) )?(?:an? )?(?:new )?(?:e-?)?mail(?: draft)?(?: to)? |(?:open )?mailto:)",
+        r"(?P<who>[a-z0-9_][a-z0-9._+-]*)(?:@| at )(?P<host>(?:[a-z0-9-]+(?:\.| dot ))+[a-z]{2,})",
+        r"(?:,? (?:and |with )?(?:the )?subject(?: line)?:? (?P<subject>.+?))?(?:(?P<mark>,? (?:and )?saying:?) (?P<body>.+)|[.!]?)$"
+    ))
+});
+/// More than words for the mail: something to do, or how to write it.
+static MORE_THAN_WORDS: LazyLock<Regex> = LazyLock::new(|| {
+    re(concat!(
+        r"^(?:please )?(?:ask|remind|mention|tell|include|attach|translate|invite|explain|thank (?:him|her|them))\b|",
+        r"\bb?cc\b|(?:,|\band\b|\bwith\b) (?:also |then |the |a )*(?:attach|ask|body|text|use|include|remind|mention|tell|sign|translate|thank|keep|be|call)\b|\b(?:this|column|page|summary of)\b|",
+        r"\bin (?:an? .{2,20} (?:tone|way|style|voice)|(?-i:[A-Z])\w+|english|french|german|spanish|italian|portuguese|dutch|hindi|chinese|japanese)(?:,? (?:please|thanks|thank you))?$"
+    ))
+});
+/// A mail that is being dictated is whole only at its end.
+static MAIL_BEGINS: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^(?:please )?(?:(?:write|start|draft|compose|open|create|new) )?(?:an? )?(?:new )?(?:e-?)?mail(?: draft)?(?: to)? (?:\S+(?:@| at )|(?:[\w.'-]+ ){0,2}[\w.'-]+,? (?:and |with )?(?:the |a )?(?:subject|saying)\b)",
     )
 });
 static WEB: LazyLock<Regex> =
@@ -185,7 +210,7 @@ pub fn search(name: &str, words: &str) -> Option<Place> {
 
 /// "search YouTube for lo-fi", in the ways people say it.
 pub fn asked(said: &str) -> Option<Place> {
-    if NEXT_STEP.is_match(said) {
+    if NEXT_STEP.is_match(&HOW_TO.replace(said, "")) {
         return None;
     }
     if let Some(c) = GOOGLE.captures(said) {
@@ -197,6 +222,43 @@ pub fn asked(said: &str) -> Option<Place> {
         .iter()
         .filter_map(|r| r.captures(said))
         .find_map(|c| search(&c["site"], &c["words"]))
+}
+
+/// A draft in the user's own mail app, which sends nothing. Only for the user's words: an AI
+/// could put into it what it has read.
+pub fn mail(said: &str) -> Option<Place> {
+    let said = said.trim();
+    if NEXT_STEP.is_match(said) {
+        return None;
+    }
+    let c = MAIL.captures(said)?;
+    // "Subject things worth saying goodbye to" can be all subject.
+    if c.name("subject").is_some() && c.name("mark").is_some_and(|m| m.as_str() == " saying") {
+        return None;
+    }
+    let words = [c.name("subject"), c.name("body")];
+    if words
+        .iter()
+        .flatten()
+        .any(|w| MORE_THAN_WORDS.is_match(w.as_str().trim_end_matches(['.', '!', '?'])))
+    {
+        return None;
+    }
+    let to = format!("{}@{}", &c["who"], DOT.replace_all(&c["host"], ".")).to_lowercase();
+    let part = |name: &str| c.name(name).map(|w| encoded(w.as_str()));
+    let parts: Vec<_> = ["subject", "body"]
+        .into_iter()
+        .filter_map(|n| Some(format!("{n}={}", part(n)?)))
+        .collect();
+    let more = if parts.is_empty() { "" } else { "?" };
+    Some(place(
+        &format!("a mail to {to}"),
+        format!("mailto:{to}{more}{}", parts.join("&")),
+    ))
+}
+
+pub fn may_begin_mail(said: &str) -> bool {
+    MAIL_BEGINS.is_match(said.trim())
 }
 
 /// The site a browser shows, by the title of its window: "Tides - YouTube — Zen Browser".
@@ -213,6 +275,61 @@ pub fn shown(title: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn starts_a_mail_only_from_plain_words() {
+        for (said, address) in [
+            ("email bob@example.com", Some("mailto:bob@example.com")),
+            (
+                "write an email to Bob.Lee at example dot co dot uk",
+                Some("mailto:bob.lee@example.co.uk"),
+            ),
+            (
+                "new mail to a@b.org, subject lunch & more, saying See you at 5?",
+                Some("mailto:a@b.org?subject=lunch%20%26%20more&body=See%20you%20at%205%3F"),
+            ),
+            (
+                "Email a@b.org with the subject line Lunch, saying See you there!",
+                Some("mailto:a@b.org?subject=Lunch&body=See%20you%20there%21"),
+            ),
+            ("email a@b.org, subject lunch, and ask him when he is free", None),
+            ("email a@b.org subject lunch with body see you", None),
+            ("email a@b.org saying hi, cc c@d.org", None),
+            ("email a@b.org saying hello in french", None),
+            ("email a@b.org saying ask if he is free tomorrow", None),
+            (
+                "email a@b.org saying Are you free tomorrow?",
+                Some("mailto:a@b.org?body=Are%20you%20free%20tomorrow%3F"),
+            ),
+            ("email a@b.org saying hello in french.", None),
+            ("email a@b.org saying hi in Swedish", None),
+            ("email a@b.org saying hello in french please", None),
+            ("email a@b.org saying hello in french, please.", None),
+            ("email a@b.org subject Things worth saying goodbye to", None),
+            (
+                "email a@b.org subject lunch and saying See you at 5",
+                Some("mailto:a@b.org?subject=lunch&body=See%20you%20at%205"),
+            ),
+            ("email a@b.org saying I will be late, keep it short", None),
+            ("email a@b.org subject the summary of this page", None),
+            ("mailbox at example.com", None),
+            ("emails@example.com", None),
+            ("mailto:a@b.org", Some("mailto:a@b.org")),
+            ("mailto:a@b.org?attach=C:/secret.txt", None),
+            ("email bob@example.com about the delay", None),
+            ("email bob@example.com saying hi and send it", None),
+            ("email a@b.org saying Hi, and close Notepad", None),
+            ("email a@b.org saying Hi and delete the file", None),
+            (
+                "email a@b.org saying We close at 5",
+                Some("mailto:a@b.org?body=We%20close%20at%205"),
+            ),
+            ("email bob", None),
+        ] {
+            assert_eq!(mail(said).map(|p| p.address).as_deref(), address, "{said}");
+            assert!(known(said).is_none(), "an AI cannot: {said}");
+        }
+    }
 
     #[test]
     fn opens_sites_folders_and_addresses() {
@@ -280,6 +397,15 @@ mod tests {
             ),
             ("google maps", None),
             ("search YouTube for lo-fi and play the first one", None),
+            (
+                "search youtube for how to open and close a window",
+                Some("https://www.youtube.com/results?search_query=how%20to%20open%20and%20close%20a%20window"),
+            ),
+            ("search youtube for cats and close Notepad", None),
+            (
+                "search youtube for how to open and close a window and close Notepad",
+                None,
+            ),
             ("search for tides", None),
             ("search my notes for tides", None),
             ("search ChatGPT for tides", None),
