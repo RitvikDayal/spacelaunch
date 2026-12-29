@@ -354,7 +354,13 @@ pub fn watch(mut tell: impl FnMut(String) -> bool, mut run: impl FnMut(Entry) ->
     let (mut theirs, mut own) = (Watch::default(), Watch::default());
     let mut last: Option<(Vec<Mark>, Instant)> = None;
     let mut broken = false;
+    let mut day = String::new();
     loop {
+        // What was done yesterday is deleted, also when nobody looks.
+        let now = crate::platform::clock().day;
+        if std::mem::replace(&mut day, now) != day {
+            crate::diary::read();
+        }
         // Off costs nothing, and turning it on needs no restart.
         let on = config::load().map(|c| !c.projects.is_empty());
         if on == Ok(false)

@@ -289,6 +289,16 @@ pub fn add(new: Entry) -> Result<(), String> {
     })
 }
 
+/// This one repeats no more.
+pub fn remove(e: &Entry) -> Result<(), String> {
+    let _one = config::lock(&done_file()?)?;
+    config::change(|v| {
+        if let Some(all) = v[KEY].as_array_mut() {
+            all.retain(|v| !serde_json::from_value::<Entry>(v.clone()).is_ok_and(|one| one == *e));
+        }
+    })
+}
+
 /// How many there were.
 pub fn clear() -> Result<usize, String> {
     let _one = config::lock(&done_file()?)?;

@@ -2,6 +2,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -31,10 +32,10 @@ use windows::Win32::UI::Input::Pointer::{
 use windows::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, FindWindowW, GA_ROOT, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetCursorPos,
     GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId,
-    HWND_NOTOPMOST, HWND_TOPMOST, IDOK, IsIconic, MB_DEFBUTTON2, MB_ICONQUESTION, MB_OKCANCEL, MB_SETFOREGROUND,
-    MB_TOPMOST, MessageBoxW, PEN_MASK_PRESSURE, PT_PEN, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
-    SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_EX_TOPMOST, WindowFromPoint,
+    HWND_NOTOPMOST, HWND_TOPMOST, IDOK, IsIconic, IsWindow, MB_DEFBUTTON2, MB_ICONQUESTION, MB_OKCANCEL,
+    MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW, PEN_MASK_PRESSURE, PT_PEN, PostMessageW, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_EX_TOPMOST, WindowFromPoint,
 };
 use windows::core::{HSTRING, w};
 
@@ -91,6 +92,11 @@ pub fn app_of(window: isize) -> Option<String> {
     let (_, w) = windows.iter().find(|(h, _)| *h == window)?;
     let path = probe::image_path(w.owner.pid)?;
     (!is_password_manager(&path, "")).then(|| short_name(&path))
+}
+
+/// Whether to keep what the user asks there. Not in a password manager or a private window.
+pub fn may_note(window: isize) -> bool {
+    app_of(window).is_some_and(|app| !is_browser(&app) || !is_private(window, &probe::title(window)))
 }
 
 /// Their text is not among their controls.
@@ -168,24 +174,69 @@ pub fn title(app: &str) -> Option<String> {
 
 /// The app's windows and their titles, the topmost first, also those set aside. No private ones.
 pub fn windows_of(app: &str) -> Vec<(isize, String)> {
+    let mut all = all_windows_of(app);
+    all.retain(|(h, t)| !is_browser(app) || !is_private(*h, t));
+    all
+}
+
+/// Whether this is a browser with a private window open. One program can have both
+/// kinds, and a step does not tell which it was done in.
+pub fn has_private(app: &str) -> bool {
+    // Asking takes a while, and a window never changes its kind. A new one can still
+    // be without the name that tells, so it has to say so twice, some seconds apart.
+    static PLAIN: Mutex<Vec<(isize, Instant, bool)>> = Mutex::new(vec![]);
+    if !is_browser(app) {
+        return false;
+    }
+    let Ok(mut plain) = PLAIN.lock() else { return true };
+    let all = all_windows_of(app);
+    // Closed, or not found: nothing is known then.
+    if all.is_empty() {
+        return true;
+    }
+    // One list for all browsers, so only what is closed goes.
+    // SAFETY: a plain question about a window handle.
+    plain.retain(|(h, ..)| unsafe { IsWindow(Some(HWND(*h as *mut _))) }.as_bool());
+    for (h, title) in all {
+        let known = plain.iter_mut().find(|(p, ..)| *p == h);
+        if known.as_ref().is_some_and(|(_, _, sure)| *sure) && !says_private(&title) {
+            continue;
+        }
+        if is_private(h, &title) {
+            return true;
+        }
+        match known {
+            Some((_, since, sure)) => *sure = since.elapsed() > Duration::from_secs(5),
+            None => plain.push((h, Instant::now(), false)),
+        }
+    }
+    false
+}
+
+fn all_windows_of(app: &str) -> Vec<(isize, String)> {
+    let app = app.to_lowercase();
+    let app = app.trim_end_matches(".exe");
     let all = probe::all_windows().into_iter();
     let own = all.filter(|(h, w)| {
         // SAFETY: a plain question about a window handle.
         let is_open = w.on_screen || unsafe { IsIconic(HWND(*h as *mut _)) }.as_bool();
         is_open && has_title(*h) && app_of(*h).is_some_and(|a| a.eq_ignore_ascii_case(app))
     });
-    let titled = own.map(|(h, _)| (h, probe::title(h)));
-    titled.filter(|(h, t)| !is_browser(app) || !is_private(*h, t)).collect()
+    own.map(|(h, _)| (h, probe::title(h))).collect()
 }
 
 /// How browsers mark a private window in its title or its name.
 /// shortcut: in English only; add other languages when someone needs them.
 const PRIVATE: [&str; 4] = ["InPrivate", "(Incognito)", "Private Browsing", "(Private)"];
 
+fn says_private(name: &str) -> bool {
+    PRIVATE.iter().any(|p| name.contains(p))
+}
+
 fn is_private(window: isize, title: &str) -> bool {
-    let marked = |t: &str| PRIVATE.iter().any(|p| t.contains(p));
     // Chrome says it only to those who ask what is in the window. No answer counts as private.
-    marked(title) || win::ax::names(probe::hwnd(window)).is_none_or(|n| n.is_empty() || n.iter().any(|n| marked(n)))
+    says_private(title)
+        || win::ax::names(probe::hwnd(window)).is_none_or(|n| n.is_empty() || n.iter().any(|n| says_private(n)))
 }
 
 /// Windows Explorer's folders and the desktop.

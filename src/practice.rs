@@ -94,6 +94,9 @@ impl Doing {
     }
 }
 
+/// Stands for steps in a private window. It is no line, so nothing is learned from it.
+pub const NOT_KEPT: &str = "not kept";
+
 /// The task and its steps in general words: what was typed becomes a blank.
 /// None when doing the same again would not do what the user asks for.
 /// `taught`: the user asked to remember it, so the blank may be in the middle.
@@ -511,6 +514,10 @@ mod tests {
         let (_, lines) = pattern("play Dark Waters", &steps(&did), false).unwrap();
         assert!(lines.ends_with("press \"<words>\""), "{lines}");
         assert_eq!(pattern("scat the cat", &steps(&["type \"T\" \"scat\""]), false), None);
+        assert_eq!(
+            pattern("mute the call", &steps(&[NOT_KEPT, "press \"Mute\""]), true),
+            None
+        );
     }
 
     #[test]

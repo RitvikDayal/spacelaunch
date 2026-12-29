@@ -40,10 +40,20 @@ pub fn visit(_: &str, _: Option<&str>) -> Result<(), String> {
     Err(WHY.into())
 }
 
+// shortcut: the window in front is not known here; look at it when `app_of` can.
+pub fn may_note(_: isize) -> bool {
+    true
+}
+
 /// shortcut: Windows only; without it the AI asks which app is meant.
 pub fn app_of(_: isize) -> Option<String> {
     None
 }
+// shortcut: private windows are not told apart here; do it with `windows_of`.
+pub fn has_private(_: &str) -> bool {
+    false
+}
+
 pub fn windows_of(_: &str) -> Vec<(isize, String)> {
     vec![]
 }

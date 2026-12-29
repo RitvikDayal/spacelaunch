@@ -76,6 +76,12 @@ fn app_of_pid(pid: u32) -> Option<String> {
     (!is_secret(&path)).then(|| sys::app_name(&path))
 }
 
+/// Whether to keep what the user asks there. Not in a password manager.
+/// shortcut: private browser windows are not told apart; do it when `windows_of` does.
+pub fn may_note(window: isize) -> bool {
+    app_of(window).is_some()
+}
+
 /// The app a window belongs to, by the name `apps` gives it.
 pub fn app_of(window: isize) -> Option<String> {
     app_of_pid(sys::window(window as u32)?.pid)
@@ -142,6 +148,11 @@ pub fn is_unreadable() -> bool {
 /// What Finder calls the app that goes by this name.
 pub fn proper(app: &str) -> Option<String> {
     app_of_pid(somewhere(app)?.pid)
+}
+
+// shortcut: private windows are not told apart here; do it with `windows_of`.
+pub fn has_private(_: &str) -> bool {
+    false
 }
 
 /// shortcut: Windows only so far; elsewhere only AI sessions repeat.
