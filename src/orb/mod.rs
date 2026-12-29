@@ -2144,7 +2144,13 @@ impl Orb {
     /// Hand over a part of a request that is still being spoken. False: it has to wait.
     fn part(&mut self, request: Request) -> bool {
         let speaks = self.talk.on || self.talk.reading;
-        if !speaks || !self.next.is_empty() || !self.early.left.is_empty() || !self.wake(&request.said).unwrap_or(false)
+        // Two at once would mix, such as a learned task and the AI.
+        let acts = self.quick.as_ref().is_some_and(|q| q.busy);
+        if !speaks
+            || acts
+            || !self.next.is_empty()
+            || !self.early.left.is_empty()
+            || !self.wake(&request.said).unwrap_or(false)
         {
             return false;
         }
