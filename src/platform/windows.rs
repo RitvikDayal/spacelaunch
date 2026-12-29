@@ -227,16 +227,13 @@ fn all_windows_of(app: &str) -> Vec<(isize, String)> {
 
 /// How browsers mark a private window in its title or its name.
 /// shortcut: in English only; add other languages when someone needs them.
-const PRIVATE: [&str; 5] = [
-    "Tor Browser",
-    "InPrivate",
-    "(Incognito)",
-    "Private Browsing",
-    "(Private)",
-];
+const PRIVATE: [&str; 5] = ["InPrivate", "(Guest)", "(Incognito)", "Private Browsing", "(Private)"];
+
+/// All its windows are private. A page about it can have the name elsewhere in its title.
+const TOR: &str = "Tor Browser";
 
 fn says_private(name: &str) -> bool {
-    PRIVATE.iter().any(|p| name.contains(p))
+    PRIVATE.iter().any(|p| name.contains(p)) || name.ends_with(TOR)
 }
 
 fn is_private(window: isize, title: &str) -> bool {
@@ -334,6 +331,18 @@ pub fn is_elsewhere(app: &str, chosen: isize) -> bool {
 }
 
 /// A small video that stays on top is not what the user means.
+/// Not a dialog, and not a video that stays on top.
+fn is_main(h: isize) -> bool {
+    !floats(h) && !probe::is_owned(probe::hwnd(h))
+}
+
+/// The topmost ordinary window.
+fn front() -> Option<isize> {
+    let mut all = probe::all_windows().into_iter();
+    all.find(|(h, w)| w.on_screen && has_title(*h) && is_main(*h))
+        .map(|(h, _)| h)
+}
+
 fn floats(h: isize) -> bool {
     // SAFETY: a plain question about a window handle.
     unsafe { GetWindowLongPtrW(probe::hwnd(h), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
@@ -356,11 +365,6 @@ pub fn apps() -> Result<Vec<String>, String> {
         }
     }
     Ok(out)
-}
-
-/// The same, also when the window in use is closed and only others are there.
-fn any(app: &str) -> Result<TargetBinding, String> {
-    winlist::find_target(&probe::all_windows(), app, &probe::image_path)
 }
 
 fn target(app: &str) -> Result<spacelaunch_client_core::privacy::TargetBinding, String> {
@@ -836,13 +840,31 @@ fn private_option(browser: &str) -> &'static str {
 }
 
 /// Open an address or a folder, a page in this browser when it is one.
-pub fn visit(address: &str, app: Option<&str>) -> Result<(), String> {
-    let browser = app.filter(|a| address.starts_with("https:") && is_browser(a));
-    let path = browser.and_then(|a| probe::image_path(any(a).ok()?.pid));
+/// `window`: the one in use.
+pub fn visit(address: &str, app: Option<&str>, window: Option<isize>) -> Result<(), String> {
+    let is_page = address.starts_with("https:");
+    let is_it = |h: isize, a: &str| app_of(h).is_some_and(|o| o.eq_ignore_ascii_case(a.trim_end_matches(".exe")));
+    let from = match app {
+        _ if !is_page => None,
+        Some(a) if !is_browser(a) => None,
+        Some(a) => window
+            .filter(|h| is_it(*h, a))
+            .or_else(|| all_windows_of(a).into_iter().map(|(h, _)| h).find(|h| is_main(*h))),
+        // Nothing is in use yet: only a private window the user is in counts.
+        None => front().filter(|h| app_of(*h).is_some_and(|a| is_browser(&a)) && is_private(*h, &probe::title(*h))),
+    };
+    let private = from.is_some_and(|h| is_private(h, &probe::title(h)));
+    let path = from.and_then(|h| probe::image_path(probe::pid_of(probe::hwnd(h))));
+    if path.is_some() && from.is_some_and(|h| probe::title(h).ends_with(TOR)) {
+        return Err("Tor Browser does not let other programs open a page. Press ctrl+t and type the address".into());
+    }
     // Without it the page, and what was searched for, lands in the normal window and its history.
-    let private = browser.filter(|a| all_windows_of(a).first().is_some_and(|(h, t)| is_private(*h, t)));
+    let private = path
+        .as_deref()
+        .filter(|_| private)
+        .map(|p| private_option(&short_name(p)));
     Command::new(path.map_or_else(|| windows_dir().join("explorer.exe"), Into::into))
-        .args(private.map(private_option))
+        .args(private)
         .arg(address)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -874,6 +896,12 @@ mod tests {
     #[test]
     fn a_window_that_does_not_answer_counts_as_private() {
         assert!(is_private(0, "Bank"));
+    }
+
+    #[test]
+    fn a_page_about_tor_is_not_private() {
+        assert!(says_private("Tides \u{2014} Tor Browser"));
+        assert!(!says_private("Download Tor Browser - Google Chrome"));
     }
 
     #[test]

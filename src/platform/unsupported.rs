@@ -36,7 +36,7 @@ pub fn installed() -> Result<Vec<(String, String)>, String> {
 pub fn launch(_: &str) -> Result<(), String> {
     installed().map(|_| ())
 }
-pub fn visit(_: &str, _: Option<&str>) -> Result<(), String> {
+pub fn visit(_: &str, _: Option<&str>, _: Option<isize>) -> Result<(), String> {
     Err(WHY.into())
 }
 

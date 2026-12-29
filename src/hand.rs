@@ -1567,8 +1567,7 @@ impl Hand {
     /// the pen is gone a moment later.
     fn has_changed(&mut self, before: &[u8], strokes: &[Stroke]) -> Result<bool, String> {
         let (until, mut seen, mut looks) = (Instant::now() + DRAWN, 0, 0);
-        // A slow computer takes fewer pictures in that time than it needs.
-        while seen < 4 && (Instant::now() < until || looks < 6) {
+        while looks_on(seen, looks, Instant::now() < until) {
             looks += 1;
             std::thread::sleep(SETTLE);
             self.view()?;
@@ -2108,6 +2107,12 @@ fn landed(text: &str, before: &[String], now: &[String]) -> bool {
     !chars.is_empty() && (has_more(&start, before, now) || has_more(&end, before, now) || now.iter().any(new_end))
 }
 
+/// Four changed pictures in a row are enough. A slow computer takes fewer in the
+/// time than it needs, so it gets six, unless four in a row are out of reach.
+fn looks_on(seen: usize, looks: usize, in_time: bool) -> bool {
+    seen < 4 && (in_time || seen + 6 >= looks + 4)
+}
+
 pub fn is_browser(app: &str) -> bool {
     BROWSERS.contains(&app.to_lowercase().trim_end_matches(".exe"))
 }
@@ -2252,6 +2257,12 @@ fn explain(code: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_computer_gets_the_pictures_it_needs() {
+        assert!(looks_on(1, 1, false) && looks_on(3, 5, false) && looks_on(0, 2, false));
+        assert!(!looks_on(4, 4, true) && !looks_on(0, 3, false) && !looks_on(3, 6, false));
+    }
 
     #[cfg(any(windows, target_os = "macos"))]
     #[test]

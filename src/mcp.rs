@@ -567,7 +567,8 @@ pub fn visit(s: &mut Session, place: &Place, app: Option<&str>) -> Result<String
     if s.is_dry() {
         return Ok(format!("DRY RUN: would open {:?}", place.name));
     }
-    platform::visit(&place.address, app)?;
+    let window = s.hand.as_ref().and(s.chosen);
+    platform::visit(&place.address, app, window)?;
     Ok(format!("Opening {}.", place.name))
 }
 

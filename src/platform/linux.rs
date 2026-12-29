@@ -90,7 +90,7 @@ pub fn launch(_: &str) -> Result<(), String> {
 }
 
 /// Open an address in the user's browser.
-pub fn visit(address: &str, _: Option<&str>) -> Result<(), String> {
+pub fn visit(address: &str, _: Option<&str>, _: Option<isize>) -> Result<(), String> {
     let done = std::process::Command::new("xdg-open").arg(address).status();
     match done {
         Ok(s) if s.success() => Ok(()),
