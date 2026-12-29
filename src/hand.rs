@@ -81,6 +81,7 @@ const DRAWN: Duration = Duration::from_secs(2);
 /// How many lines that worked are kept.
 const WORKED: usize = 50;
 
+pub(crate) const LEFT_OUT: &str = "Later lines were not run.";
 pub const SAID_NO: &str = "the user said no";
 pub const STOPPED: &str = "stopped: the user pressed Esc twice";
 
@@ -1094,6 +1095,7 @@ impl Hand {
             if let Some(t) = typed.take()
                 && !self.confirm(t, &mut out)
             {
+                out += &format!("{LEFT_OUT}\n");
                 break;
             }
             let (r, step) = match next {
@@ -1215,6 +1217,9 @@ impl Hand {
                     if arrived == Arrived::Once {
                         typed = Some(t);
                     } else if !self.note_arrived(t, arrived == Arrived::Yes, &mut out) {
+                        if steps.peek().is_some() {
+                            out += &format!("{LEFT_OUT}\n");
+                        }
                         break;
                     }
                 }
@@ -1259,7 +1264,7 @@ impl Hand {
             self.did.push(t.by_name);
         } else {
             *out += &format!(
-                "UNCONFIRMED: {r}: sent, but the app does not show that text. Check the screenshot.\n{}Later lines were not run.\n",
+                "UNCONFIRMED: {r}: sent, but the app does not show that text. Check the screenshot.\n{}",
                 self.seen.as_ref().map_or(String::new(), |v| v.choosing(&t.line))
             );
         }
@@ -1864,6 +1869,8 @@ impl Hand {
         if self.just_filled && matches!(line, Line::Press { .. }) {
             self.has_keyboard()?;
         }
+        // The user can have chosen another mode during the waits.
+        self.still_may()?;
         let seen = self.seen.as_ref().ok_or("look first")?;
         link::tell(State::Acting, &shorten(&seen.saying(line)), seen.on_screen(line));
         self.count += 1;

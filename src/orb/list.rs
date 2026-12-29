@@ -12,7 +12,7 @@ static INTRO: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^\s*(?:(?:can|could|would) you )?(?:please )?(?:(?:do|finish|work through) (?:this|these|the|my)(?: (?:to-?do|task))?(?: following)?(?: lists?| tasks?| things)?(?: for me)?[:.]? )?")
         .expect("a pattern of ours")
 });
-static BOX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|\s)[-*] \[([ xX])\]\s").expect("a pattern of ours"));
+static BOX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|\s)[-*] \[([ xX])\]").expect("a pattern of ours"));
 
 static MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" (\d{1,6})[.)]").expect("a pattern of ours"));
 
@@ -20,7 +20,11 @@ static MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" (\d{1,6})[.)]").ex
 pub fn tasks(request: &str) -> Option<Vec<String>> {
     let said = &request[INTRO.find(request).map_or(0, |m| m.end())..].trim_start();
     let clean = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
-    let boxes: Vec<_> = BOX.captures_iter(said).collect();
+    let ends = |at: usize| said[at..].chars().next().is_none_or(char::is_whitespace);
+    let boxes: Vec<_> = BOX
+        .captures_iter(said)
+        .filter(|b| b.get(0).is_some_and(|m| ends(m.end())))
+        .collect();
     if let Some(first) = boxes.first()
         && first.get(0)?.start() == 0
     {
@@ -49,6 +53,11 @@ pub fn tasks(request: &str) -> Option<Vec<String>> {
     let (mut all, mut at) = (Vec::new(), 0);
     for n in 2.. {
         let Some(mut i) = (at..marks.len()).find(|i| marks[*i].1 == n) else {
+            // One was left out, so two tasks would become one.
+            let is_task = |(m, k): &(regex::Match, usize)| *k == n + 1 || said[m.end()..].starts_with(" [");
+            if marks[at..].iter().any(is_task) {
+                return None;
+            }
             break;
         };
         let mut end = marks[i].0.start();
@@ -117,6 +126,9 @@ mod tests {
             ("make a list in Word: 1. milk 2. eggs", None),
             ("open version 1. 2. of the file", None),
             ("1. a 2.  3. c", None),
+            ("1. [x] open Notepad 2. [x] write hello 4. [ ] save it", None),
+            ("1. mute 2. open it 4. close it", None),
+            ("- [ ] - [x] archive report - [ ] open notes", Some(vec!["open notes"])),
             ("scroll down", None),
         ] {
             let all = all.map(|a| a.into_iter().map(String::from).collect::<Vec<_>>());

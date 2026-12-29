@@ -260,7 +260,7 @@ impl Memory {
             return Err(format!("a note for an app has at most {LONGEST} characters"));
         }
         let line = format!("- {note}");
-        let mut full = false;
+        let (mut full, mut late) = (false, false);
         let path = self.edit(app, |old| {
             let first = if old.starts_with("## ") {
                 Some(0)
@@ -272,12 +272,19 @@ impl Memory {
                 return old.into();
             }
             full = before.lines().filter(|l| l.starts_with("- ")).count() >= MOST;
-            if full {
+            late = before.chars().count() + line.chars().count() + 200 > LONGEST_RECALL;
+            if full || late {
                 return old.into();
             }
             let gap = if tasks.starts_with("## ") { "\n" } else { "" };
             format!("{}\n\n{line}\n{gap}{tasks}", before.trim_end())
         })?;
+        if late {
+            return Err(format!(
+                "nobody would read it: the text at the start of {} is too long",
+                path.display()
+            ));
+        }
         match full {
             true => Err(format!(
                 "{app} has {MOST} notes already. Take some out of {}",
@@ -483,6 +490,8 @@ mod tests {
         );
         let kept = (0..25).filter(|i| m.note("Excel", &format!("n {i}")).is_ok()).count();
         assert_eq!(kept, 19, "more would push out the tasks");
+        fs::write(&path, format!("{}\n\n## mute\n\npress m\n", "a ".repeat(4000))).unwrap();
+        assert!(m.note("Excel", "one").is_err(), "it would come after what is read");
         assert!(is_about("google", "chrome", "tides - Google - Google Chrome"));
         assert!(
             !is_about("google", "chrome", "My bank - Google Chrome") && !is_about("x", "notepad", "Plan X - Notepad")

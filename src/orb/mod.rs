@@ -268,14 +268,14 @@ impl Early {
         // "Tell me when this is done" is whole: what follows is another request.
         let repeats = cfg!(windows) && timetable::heard(&instant::plain(said)).is_some();
         let mails = crate::sites::may_begin_mail(said);
-        let begins = repeats || mails || crew::is_open(said) || until::is_open(said);
+        let notes = instant::may_begin_note(said);
+        let begins = repeats || mails || notes || crew::is_open(said) || until::is_open(said);
         self.later = begins || (adds || self.later) && !self.left.is_empty();
         let holds = self.later
             || diary::is_asked(said)
             || limits::is_asked(said)
             || crew::may_begin(said)
-            || until::may_begin(said)
-            || instant::may_begin_note(said);
+            || until::may_begin(said);
         if holds {
             self.left.push(said.into());
         }
@@ -1209,7 +1209,8 @@ impl Orb {
             self.show(State::Stopped, refused);
             return false;
         }
-        let waits = self.must_wait(&tasks[0]);
+        // A no or a failure of what the AI still does would count for the list.
+        let waits = self.working() || self.must_wait(&tasks[0]);
         let front = self.front;
         let mut list = tasks.into_iter().enumerate().map(|(i, said)| Next {
             order: Some(overheard),
@@ -3400,6 +3401,7 @@ mod tests {
             "Email Bob saying:",
             "Write a mail to Bob Smith, subject lunch",
             "Email a@b.org.",
+            "In this app, always",
         ] {
             let mut e = Early::default();
             assert!(e.holds(mail) && e.holds("Open Notepad."), "{mail}");

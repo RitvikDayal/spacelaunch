@@ -11,7 +11,7 @@ use std::time::Duration;
 use regex::Regex;
 use serde_json::{Value, json};
 
-use crate::hand::{ONLY_SHOWS, SAID_NO, STOPPED};
+use crate::hand::{LEFT_OUT, ONLY_SHOWS, SAID_NO, STOPPED};
 use crate::mcp::{INSTRUCTIONS, Session, act_as_written, call, tools};
 use crate::reply::{Reply, Written};
 use crate::responses;
@@ -410,7 +410,7 @@ fn take_no(result: &mut Result<Vec<Value>, String>) -> bool {
 }
 
 /// Whether the lines of an `act` were not all done, and not because the user said no.
-pub(crate) fn is_unfinished(result: &Result<Vec<Value>, String>) -> bool {
+fn is_unfinished(result: &Result<Vec<Value>, String>) -> bool {
     match result {
         Ok(parts) => {
             let mut lines = parts.iter().filter_map(|p| p["text"].as_str()).flat_map(str::lines);
@@ -418,6 +418,13 @@ pub(crate) fn is_unfinished(result: &Result<Vec<Value>, String>) -> bool {
         }
         Err(e) => !e.contains(ONLY_SHOWS),
     }
+}
+
+/// Whether an `act` left lines out, for a list of tasks: the next one can build on them.
+pub(crate) fn left_some_out(result: &Result<Vec<Value>, String>) -> bool {
+    let texts = result.iter().flatten().filter_map(|p| p["text"].as_str());
+    let left = |l: &str| l.starts_with("NOT RUN: ") || l == LEFT_OUT;
+    is_unfinished(result) || texts.flat_map(str::lines).any(left)
 }
 
 /// Whether an answer asks something or says that it did not work, so it claims nothing.
@@ -513,7 +520,7 @@ fn work(
             }
         }
         let message = reply.message()?;
-        let goes_back = |said: &str| unfinished && acted && !sent_back && step < MAX_STEPS && !admits(said);
+        let goes_back = |said: &str| unfinished && !sent_back && step < MAX_STEPS && !admits(said);
         if results.is_empty() {
             let said = message["content"].as_str().unwrap_or_default().to_string();
             let again = goes_back(&said);
@@ -1277,6 +1284,40 @@ mod tests {
         // A button can be called like that.
         let button = "FAILED: b: no Alert: the user said no. Do not proceed";
         assert_eq!(after(button, &["Done.", "It is done."]), ("It is done.".into(), 2));
+    }
+
+    #[test]
+    fn a_task_that_left_lines_out_ends_a_list() {
+        let says = |t: &str| Ok(vec![json!({ "type": "text", "text": t })]);
+        assert!(!left_some_out(&says("ok: a\nUNCONFIRMED: b: sent\n")));
+        for out in [
+            "FAILED: a: gone",
+            "ok: a\nNOT RUN: b: too long",
+            "UNCONFIRMED: a: sent\nLater lines were not run.\n",
+        ] {
+            assert!(left_some_out(&says(out)), "{out}");
+        }
+        assert!(left_some_out(&Err("no app".into())));
+    }
+
+    #[test]
+    fn done_after_a_first_error_goes_back_too() {
+        let mut n = 0;
+        let answer = run(
+            &mut vec![],
+            false,
+            |_| {
+                n += 1;
+                let act = json!({ "id": "1", "function": { "name": "act", "arguments": "{\"lines\":[\"press a\"]}" } });
+                says(match n {
+                    1 => json!({ "tool_calls": [act] }),
+                    2 => json!({ "content": "Done." }),
+                    _ => json!({ "content": "It is open now." }),
+                })
+            },
+            |_| Err("no app is attached".into()),
+        );
+        assert_eq!((answer.unwrap(), n), ("It is open now.".into(), 3));
     }
 
     #[test]

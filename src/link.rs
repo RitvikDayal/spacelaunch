@@ -134,7 +134,10 @@ pub fn did(app: &str, lines: &[String], private: bool) {
 /// Whether the last step was not done, for the orb that gave the task.
 pub fn undone(is: bool) {
     if BY_ORB.load(Relaxed) {
-        let _ = send(json!({ "state": "thinking", "undone": is }));
+        // Heard before the AI's answer, which can be right behind it.
+        if let Some((s, _)) = send(json!({ "state": "thinking", "undone": is })) {
+            answer(s, QUICK);
+        }
     }
 }
 
@@ -216,6 +219,7 @@ fn hear(mut s: TcpStream, key: &str, proof: &str, news: impl Fn(News)) -> Option
     marks.retain(|m| m.on.iter().chain(m.from.iter().flatten()).all(|v| v.abs() < 1e5));
     marks.truncate(MOST_MARKS);
     let (reply, answer) = channel();
+    let undone = message["undone"].as_bool();
     news(News {
         state,
         text: message["text"].as_str().unwrap_or_default().into(),
@@ -226,9 +230,12 @@ fn hear(mut s: TcpStream, key: &str, proof: &str, news: impl Fn(News)) -> Option
         reply: (state == State::Asking).then_some(reply),
         no_ai: message["no_ai"] == true,
         by_orb: message["by_orb"] == true,
-        undone: message["undone"].as_bool(),
+        undone,
         private: message["private"] == true,
     });
+    if undone.is_some() {
+        return writeln!(s, "{proof}").ok();
+    }
     if state == State::Asking {
         let yes = answer.recv_timeout(Duration::from_secs(ASK_SECONDS)).unwrap_or(false);
         writeln!(s, "{proof} {}", if yes { "yes" } else { "no" }).ok()?;
@@ -266,8 +273,9 @@ mod tests {
         );
         assert_eq!((answer.as_str(), n.ring, n.no_ai), ("", None, false));
         assert!(talk(r#"key {"state":"acting","no_ai":true}"#, true).0.unwrap().no_ai);
-        let ours = talk(r#"key {"state":"thinking","by_orb":true,"undone":true}"#, true).0;
+        let (ours, heard) = talk(r#"key {"state":"thinking","by_orb":true,"undone":true}"#, true);
         assert!(ours.is_some_and(|n| n.by_orb && n.undone == Some(true)));
+        assert_eq!(heard, "proof\n", "it waits for that");
         assert!(!n.by_orb && n.undone.is_none());
         let (n, _) = talk(r#"key {"state":"acting","text":"here","at":[5,7],"ring":30}"#, true);
         assert_eq!(n.unwrap().ring, Some(30.0));

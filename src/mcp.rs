@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use spacelaunch_client_core::privacy::is_password_manager;
 
-use crate::agent::is_unfinished;
+use crate::agent::left_some_out;
 use crate::config::{self, Agent};
 use crate::crew::{self, Order};
 use crate::hand::{Consent, Hand, Look, MAX_LINES, ONLY_SHOWS, Shown, has_fixed_place, is_browser, stopped};
@@ -315,7 +315,7 @@ impl Session {
 
     /// The orb does not go on with a list after a task that ends like that.
     fn tell_undone(&mut self, name: &str, done: &Result<Vec<Value>, String>) {
-        let now = undone_after(self.undone, name, is_unfinished(done));
+        let now = undone_after(self.undone, name, left_some_out(done));
         if now.is_some() || self.undone.is_some() {
             link::undone(now.is_some());
         }
@@ -1011,7 +1011,10 @@ fn sessions(s: &mut Session, args: &Value) -> Result<String, String> {
     let settings = config::load()?;
     let deed = crew::look_up(&order, &settings, true)?.ok_or("no such session in the user's project folders")?;
     if let Some((about, question)) = deed.question() {
-        s.may_do()?;
+        // Ending one is no work.
+        if !matches!(deed, crew::Deed::Stop(_)) {
+            s.may_do()?;
+        }
         // Always asked: a session can do more than use one app.
         if s.consent != Consent::DryRun {
             ask(s, &about, &question)?;

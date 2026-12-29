@@ -2,6 +2,7 @@
 //! no request and nothing a service charges for.
 
 use crate::config::{self, Agent, Config, NO_AI};
+use crate::hand::Consent;
 use crate::orb::voice;
 use crate::{agent, link, platform};
 
@@ -37,6 +38,19 @@ fn ai(settings: &Config, name: &str) -> Finding {
         Err(e) => return wrong(format!("AI {name}"), e),
     };
     match agent {
+        // With "Only show me" there is no terminal window to fall back to.
+        ref app @ Agent::App { ref acp, .. }
+            if settings.mode == Consent::Guide && matches!(config::assistant(name, app, ""), Ok(None)) =>
+        {
+            let what = match acp.first() {
+                Some(needs) => format!("AI {name}: \"Only show me\" also needs the program {needs}"),
+                None => format!("AI {name}: it cannot be used with \"Only show me\""),
+            };
+            wrong(
+                what,
+                "Install what is missing, or choose another AI or another mode in the settings.",
+            )
+        }
         Agent::App { run, .. } => {
             let program = run.first().map_or("", String::as_str);
             match config::find_program(program) {
