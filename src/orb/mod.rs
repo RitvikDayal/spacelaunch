@@ -1467,10 +1467,12 @@ impl Orb {
             let mut news = 0;
             let setup = updates::get(&version, |n| {
                 news += n;
-                if news >= 1 << 20 {
-                    let _ = tx.send(Update::Got(std::mem::take(&mut news)));
-                    wake.request_repaint();
+                if news < 1 << 20 {
+                    return true;
                 }
+                wake.request_repaint();
+                // Nobody listens any more once the user stopped it.
+                tx.send(Update::Got(std::mem::take(&mut news))).is_ok()
             });
             let _ = tx.send(Update::Ready(setup));
             wake.request_repaint();
@@ -2082,7 +2084,6 @@ impl Orb {
             self.hear(n);
         }
         self.hear_crew();
-        self.hear_updates();
         while let Ok((id, said)) = self.answers.1.try_recv() {
             let (answer, taken) = match said {
                 Said::Last(answer, taken) => (answer, taken),
@@ -2168,6 +2169,8 @@ impl Orb {
         }
         self.settle();
         self.watch_escape();
+        // After Esc, which can still stop an update.
+        self.hear_updates();
         self.pointed
             .follow(self.talk.on || self.hands_free.is_some(), pointed::may);
         self.front = desk::front().or(self.front);

@@ -84,7 +84,7 @@ fn sum_in(list: &str) -> Option<&str> {
 }
 
 /// Download the installer of this version and check it. `more`: so many bytes came.
-pub fn get(version: &str, more: impl FnMut(u64)) -> Result<PathBuf, String> {
+pub fn get(version: &str, more: impl FnMut(u64) -> bool) -> Result<PathBuf, String> {
     let from = format!("{RELEASES}/download/v{version}/");
     let list = ureq::get(format!("{from}SHA256SUMS"))
         .config()
@@ -100,8 +100,9 @@ pub fn get(version: &str, more: impl FnMut(u64)) -> Result<PathBuf, String> {
     Ok(dir.join(SETUP))
 }
 
-/// In the folder of an installer that was started.
+/// In the folder of an installer: it is about to run, and it ran.
 const STARTED: &str = "started";
+const ENDED: &str = "ended";
 
 /// Install it once this program has ended, and open the orb again, the old one if that failed.
 #[cfg(windows)]
@@ -149,14 +150,15 @@ pub fn install(_: &Path) -> Result<(), String> {
 
 #[cfg_attr(not(windows), allow(dead_code))]
 fn after_us(setup: &Path, orb: &Path) -> Option<String> {
-    let (setup, orb) = (setup.to_str()?, orb.to_str()?);
+    let ended = setup.with_file_name(ENDED);
+    let (setup, orb, ended) = (setup.to_str()?, orb.to_str()?, ended.to_str()?);
     // Inside quotes only these still mean something.
     if [setup, orb].iter().any(|p| p.contains(['"', '%'])) {
         return None;
     }
     // The orb first gets the time to close itself.
     Some(format!(
-        "/d /v:off /s /c \"ping -n 4 127.0.0.1 >nul & start \"\" /wait \"{setup}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART & start \"\" \"{orb}\"\""
+        "/d /v:off /s /c \"ping -n 4 127.0.0.1 >nul & start \"\" /wait \"{setup}\" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART & echo.>\"{ended}\" & start \"\" \"{orb}\"\""
     ))
 }
 
@@ -167,16 +169,30 @@ pub fn done() -> Option<String> {
     }
     let mut said = None;
     for dir in std::fs::read_dir(folder()?).ok()?.flatten() {
-        // One that was never started, as the user stopped it, is no failed update.
-        let _ = std::fs::remove_file(dir.path().join(SETUP));
-        let there = std::fs::remove_file(dir.path().join(STARTED)).is_ok();
-        voice::drop_parts(&dir.path(), Duration::from_secs(3600));
-        let _ = std::fs::remove_dir(dir.path());
-        if there {
+        if clear(&dir.path(), Duration::from_secs(600)) {
             said = Some(told(&dir.file_name().to_string_lossy()));
         }
     }
     said
+}
+
+/// Delete an installer; says whether it was started. One that still waits or runs
+/// stays, as the user can open the orb before that.
+fn clear(dir: &Path, longest: Duration) -> bool {
+    let started = dir.join(STARTED);
+    let age = started
+        .metadata()
+        .and_then(|m| m.modified())
+        .map(|t| t.elapsed().unwrap_or_default());
+    if age.as_ref().is_ok_and(|a| *a < longest) && !dir.join(ENDED).exists() {
+        return false;
+    }
+    for f in [SETUP, STARTED, ENDED] {
+        let _ = std::fs::remove_file(dir.join(f));
+    }
+    voice::drop_parts(dir, Duration::from_secs(3600));
+    let _ = std::fs::remove_dir(dir);
+    age.is_ok()
 }
 
 fn told(version: &str) -> String {
@@ -253,10 +269,30 @@ mod tests {
             waited > Duration::from_secs(2),
             "{waited:?}: the orb is still open then"
         );
-        for f in [setup, orb, log] {
+        assert!(dir.join(ENDED).exists());
+        for f in [setup, orb, log, dir.join(ENDED)] {
             std::fs::remove_file(f).unwrap();
         }
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn clears_only_what_is_over() {
+        let dir = std::env::temp_dir().join(format!("spacelaunch-clear-{}", std::process::id()));
+        let fill = |files: &[&str]| {
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in files {
+                std::fs::write(dir.join(f), "").unwrap();
+            }
+        };
+        let long = Duration::from_secs(600);
+        fill(&[SETUP]);
+        assert!(!clear(&dir, long) && !dir.exists(), "stopped by the user: no update");
+        fill(&[SETUP, STARTED]);
+        assert!(!clear(&dir, long) && dir.join(SETUP).exists(), "it still waits to run");
+        assert!(clear(&dir, Duration::ZERO) && !dir.exists(), "it never came to its end");
+        fill(&[SETUP, STARTED, ENDED]);
+        assert!(clear(&dir, long) && !dir.exists(), "it ran");
     }
 
     #[test]

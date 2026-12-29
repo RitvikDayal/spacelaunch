@@ -613,9 +613,9 @@ pub fn waiting() -> usize {
 
 /// Whether a session works that is a program of ours, and ends with it.
 pub fn is_ours_busy() -> bool {
-    all()
+    ours()
         .iter()
-        .any(|w| w.kept == Kept::Ours && matches!(w.stand, Stand::Working | Stand::NeedsYou))
+        .any(|w| matches!(w.stand, Stand::Working | Stand::NeedsYou))
 }
 
 impl Deed {

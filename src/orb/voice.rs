@@ -624,6 +624,7 @@ fn fetch_model(speech: &Speech, say: &impl Fn(Heard)) -> Result<(), String> {
             if got * 100 / total != before {
                 say(Heard::Loading(got * 100 / total));
             }
+            true
         })
         .map_err(|e| format!("Could not get the speech model: {e}"))?;
     }
@@ -653,13 +654,14 @@ pub fn drop_parts(dir: &Path, age: Duration) {
     }
 }
 
+/// `more` hears how much came, and says whether to go on.
 pub fn fetch(
     dir: &Path,
     from: &str,
     name: &str,
     size: u64,
     hash: &str,
-    mut more: impl FnMut(u64),
+    mut more: impl FnMut(u64) -> bool,
 ) -> Result<(), String> {
     let mut from = ureq::get(format!("{from}{name}"))
         .config()
@@ -686,7 +688,9 @@ pub fn fetch(
         }
         sum.update(&buf[..n]);
         to.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-        more(n as u64);
+        if !more(n as u64) {
+            return Err("stopped".into());
+        }
     }
     drop(to);
     let sum: String = sum.finalize().iter().map(|b| format!("{b:02x}")).collect();

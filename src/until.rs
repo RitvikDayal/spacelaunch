@@ -436,7 +436,6 @@ fn find(
             _ => !is_browser || key(&w.title) == title,
         };
         let end = watch(look, is_over, id, first.owner);
-        leave(id);
         match end {
             Some(End::Over) => news(done, true),
             Some(End::Closed) => news(format!("The window of {app} was closed, so I stopped waiting."), false),
@@ -447,6 +446,8 @@ fn find(
             ),
             None => {}
         }
+        // Only now, or an update could think that nothing follows.
+        leave(id);
     });
     Ok(Some(said))
 }
