@@ -43,6 +43,7 @@ use crate::instant::{self, Overheard, PEEK, Plan};
 use crate::keys;
 use crate::limits;
 use crate::link::{self, News, State};
+use crate::live::{KINDS, Kind};
 use crate::phone;
 use crate::platform::{self, ASK_SECONDS};
 use crate::practice::{Doing, NOT_KEPT, Practice};
@@ -395,6 +396,8 @@ struct Orb {
     voice: Voice,
     speaker: speaker::Speaker,
     converse: converse::Converse,
+    /// It is on, or ending.
+    live: Option<live::Running>,
     /// What to tell the AI about an answer that the user cut off.
     cut: String,
     talk: Talk,
@@ -762,6 +765,7 @@ impl Orb {
             look_of: (config::changed(), Instant::now()),
             near: false,
             hands_free: None,
+            live: None,
             opened: 0,
         })
     }
@@ -906,7 +910,8 @@ impl Orb {
     }
 
     fn working(&self) -> bool {
-        self.orders.open > 0 || self.is_ai_busy()
+        // Live can use an app at any moment.
+        self.orders.open > 0 || self.is_ai_busy() || self.live.is_some()
     }
 
     fn is_ai_busy(&self) -> bool {
@@ -922,6 +927,10 @@ impl Orb {
         self.speaker.hush();
         if self.in_pages() {
             return;
+        }
+        // A question can be answered by voice then too.
+        if self.live.is_some() && self.questions.is_empty() {
+            return self.end_live();
         }
         if let Some(n) = self.guide.as_ref().and_then(Guide::loading) {
             return self.show(
@@ -966,6 +975,37 @@ impl Orb {
         }
         if !self.working() {
             self.peek();
+        }
+    }
+
+    fn go_live(&mut self, k: &Kind) {
+        if self.has_work() || self.guide.is_some() {
+            return self.show(State::Stopped, "I am still busy with something. Start Live after that.");
+        }
+        self.speaker.hush();
+        if self.hands_free.is_some() {
+            self.flip_hands_free();
+        }
+        if self.talk.stop() {
+            self.voice.cancel();
+        }
+        self.typing = None;
+        self.unmark();
+        let ctx = self.ctx.clone();
+        match live::Running::start(k, move || ctx.request_repaint()) {
+            Ok(l) => {
+                self.live = Some(l);
+                self.show(State::Thinking, "");
+            }
+            Err(e) => self.show(State::Stopped, format!("Live is off. {e}")),
+        }
+    }
+
+    fn end_live(&mut self) {
+        if let Some(l) = &mut self.live {
+            l.end();
+            // The same press must not start something else.
+            self.press.is_used();
         }
     }
 
@@ -1090,7 +1130,13 @@ impl Orb {
             && self.questions.is_empty()
             && !self.newer.as_ref().is_some_and(|(_, tells)| *tells)
             && self.since.elapsed().as_secs() >= 2;
-        if self.look.shrinks && resting && !self.near && self.press.since.is_none() && self.held_at.is_none() {
+        if self.look.shrinks
+            && resting
+            && self.live.is_none()
+            && !self.near
+            && self.press.since.is_none()
+            && self.held_at.is_none()
+        {
             return ROUND.1;
         }
         ROUND.0 * self.look.size
@@ -2175,6 +2221,7 @@ impl Orb {
     /// End the work, but go on listening when hands-free.
     fn halt(&mut self) {
         self.orders.stop();
+        self.end_live();
         self.download = None;
         self.phone = phone::Watch::default();
         // Dropping it ends it, and with it the sharing.
@@ -2224,6 +2271,13 @@ impl Orb {
                 }
                 HotKeyState::Released => self.let_go(),
             }
+        }
+        if let Some(why) = self.live.as_mut().and_then(live::Running::over) {
+            self.live = None;
+            // Nobody waits for the answer to what it asked.
+            self.questions.retain(|q| !q.ours);
+            self.unmark();
+            self.show(State::Stopped, format!("Live is off. {why}"));
         }
         // The library learns of a release from a timer that never fires while the
         // orb redraws, which would leave the microphone open.
@@ -2591,6 +2645,7 @@ impl Orb {
             }
             State::Thinking
                 if self.working()
+                    && self.live.is_none()
                     && quiet > LONG_WAIT
                     && self.text != STILL_WORKING
                     && !self.brain.as_ref().is_some_and(Brain::is_away) =>
@@ -2651,6 +2706,7 @@ impl Orb {
         }
         match self.state {
             _ if !self.questions.is_empty() => State::Asking,
+            State::Idle | State::Thinking if self.live.is_some() => State::Listening,
             // The microphone is open, so it must look like it.
             State::Idle if self.hands_free.is_some() => State::Listening,
             s => s,
@@ -2660,6 +2716,9 @@ impl Orb {
     fn toggle_typing(&mut self, ctx: &Context) {
         if self.in_pages() {
             return;
+        }
+        if self.live.is_some() {
+            return self.end_live();
         }
         self.typing = self.typing.is_none().then(String::new);
         self.peeked = None;
@@ -2741,20 +2800,23 @@ impl Orb {
                 self.grab(ui.ctx());
             }
             (Some(t), true) if self.press.listens(t.elapsed()) && !self.talk.on => {
+                let was_live = self.live.is_some();
                 self.hold();
-                self.press.flipped_to = self.press.used.then_some(self.hands_free);
+                self.press.flipped_to = (self.press.used && !was_live).then_some(self.hands_free);
             }
             (Some(t), false) => {
                 self.press.since = None;
                 if self.talk.on {
                     self.let_go();
                     self.give_back();
-                } else if t.elapsed() <= HOLD && self.questions.is_empty() {
+                } else if t.elapsed() <= HOLD && (self.questions.is_empty() || self.live.is_some()) {
                     self.toggle_typing(ui.ctx());
                 }
             }
             // A quick click can start and end between two frames.
-            (None, false) if r.clicked() && self.questions.is_empty() => self.toggle_typing(ui.ctx()),
+            (None, false) if r.clicked() && (self.questions.is_empty() || self.live.is_some()) => {
+                self.toggle_typing(ui.ctx())
+            }
             _ => {}
         }
         r.context_menu(|ui| {
@@ -2769,6 +2831,22 @@ impl Orb {
                 ui.ctx()
                     .copy_text(if crew { &self.crew_said } else { &self.answer }.clone());
                 ui.close();
+            }
+            if self.live.is_some() {
+                if ui.button("End Live").clicked() {
+                    self.end_live();
+                    ui.close();
+                }
+            } else {
+                ui.menu_button("Live", |ui| {
+                    for k in &KINDS {
+                        if ui.button(k.label).clicked() {
+                            self.go_live(k);
+                            ui.close();
+                        }
+                    }
+                    ui.label("It sees your whole screen and hears you\nuntil you end it. It asks before it starts.");
+                });
             }
             ui.menu_button("Before it acts", |ui| {
                 let now = config::raw().map_or(String::new(), |v| v["mode"].as_str().unwrap_or("ask").into());
@@ -2824,7 +2902,12 @@ impl Orb {
             .as_ref()
             .map(|v| format!("SpaceLaunch {v} is here. You have {}.", env!("CARGO_PKG_VERSION")));
         let typing = self.typing.is_some() && question.is_none();
+        let live = self.live.as_ref().map(|l| match l.is_on {
+            true => format!("Live: {} sees your screen and hears you", l.company),
+            false => "Live is starting".into(),
+        });
         let title = match self.mood_state() {
+            _ if live.is_some() && question.is_none() => live.as_deref().unwrap_or_default(),
             // Why the request that is still there was not taken.
             _ if typing && self.state != State::Stopped => "",
             _ if cue.is_some() => cue.as_ref().map_or("", |c| c.0.as_str()),
@@ -2842,6 +2925,9 @@ impl Orb {
         let body = match &cue {
             Some(c) => c.1,
             None if typing && self.state != State::Stopped => "",
+            None if self.live.is_some() && body.is_empty() => {
+                "Click me, press Esc twice or say \u{201c}stop live\u{201d} to end it."
+            }
             None => offer.as_deref().unwrap_or(body),
         };
         let answers = question.is_some() || typing || cue.is_some() || newer.is_some();
@@ -3251,6 +3337,9 @@ impl eframe::App for Orb {
             }
             if let Some(n) = self.guide.as_ref().and_then(Guide::loading) {
                 paint::progress(&p, &self.mood, pose, n as f32 / 100.0);
+            }
+            if self.live.is_some() {
+                paint::live(&p, pose);
             }
             if self.hands_free.is_some() && self.mood_state() != State::Listening {
                 paint::open_mic(&p, pose);

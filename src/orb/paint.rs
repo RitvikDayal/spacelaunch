@@ -299,6 +299,14 @@ pub fn open_mic(p: &Painter, s: Pose) {
     p.circle(at, 6.0, blue, Stroke::new(2.0_f32, Color32::from_rgb(0x04, 0x4a, 0x78)));
 }
 
+/// Live is on: a red ring all the way round, and the light of a camera.
+pub fn live(p: &Painter, s: Pose) {
+    let red = Color32::from_rgb(0xff, 0x3b, 0x30);
+    p.circle_stroke(s.orb, s.orb_r + 7.0, Stroke::new(3.0_f32, red));
+    let at = s.orb + vec2(s.orb_r, -s.orb_r) * 0.78;
+    p.circle(at, 8.0, red, Stroke::new(2.0_f32, Color32::WHITE));
+}
+
 fn molecule(p: &Painter, m: &Mood, at: Pos2, near: f32, turn: f32, atoms: &[(f32, f32, f32)], alpha: f32) {
     let depth = 0.72 + 0.14 * (near + 1.0);
     let place = |(d, a, _): (f32, f32, f32)| at + Vec2::angled(a + turn) * d * depth;
