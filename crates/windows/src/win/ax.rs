@@ -608,6 +608,34 @@ pub fn names(window: HWND) -> Option<Vec<String>> {
     }
 }
 
+/// SpaceLaunch: where the password fields of a window are. An error when it does not answer.
+pub fn passwords(window: HWND) -> Result<Vec<[f64; 4]>, String> {
+    // SAFETY: plain calls on COM objects made here; a closed window is an error.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let uia: IUIAutomation2 =
+            CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).map_err(err("CUIAutomation8"))?;
+        uia.SetConnectionTimeout(1000).map_err(err("timeout"))?;
+        uia.SetTransactionTimeout(1000).map_err(err("timeout"))?;
+        let cache = uia.CreateCacheRequest().map_err(err("cache request"))?;
+        let is_secret = uia.CreatePropertyCondition(UIA_IsPasswordPropertyId, &VARIANT::from(true));
+        cache
+            .AddProperty(UIA_BoundingRectanglePropertyId)
+            .map_err(err("cache property"))?;
+        let found = uia
+            .ElementFromHandle(window)
+            .and_then(|w| w.FindAllBuildCache(TreeScope_Subtree, &is_secret?, &cache))
+            .map_err(err("password fields"))?;
+        (0..found.Length().map_err(err("password fields"))?)
+            .map(|i| {
+                let r = found.GetElement(i).and_then(|e| e.CachedBoundingRectangle());
+                let r = r.map_err(err("password fields"))?;
+                Ok([r.left, r.top, r.right - r.left, r.bottom - r.top].map(f64::from))
+            })
+            .collect()
+    }
+}
+
 /// The element at a screen point and the ones around it, for a click or a
 /// scroll by position where posted messages do nothing ([`crate::surface`]).
 /// The buttons, texts and progress bars of one window: control type, name, and

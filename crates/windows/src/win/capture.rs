@@ -553,6 +553,20 @@ impl WinCapture {
         Ok((img, m.rect))
     }
 
+    /// SpaceLaunch: a whole screen as a JPEG, no side longer than `edge`. What `hidden` gives
+    /// after the picture was taken is black in it; when it fails, there is no picture.
+    pub fn screen(
+        &mut self,
+        display: u32,
+        edge: u32,
+        hidden: impl FnOnce() -> Result<Vec<[f64; 4]>, String>,
+    ) -> Result<Vec<u8>, String> {
+        let (mut img, [left, top, right, bottom]) = self.monitor_image(display)?;
+        let region = [left, top, right - left, bottom - top].map(f64::from);
+        black_out(&mut img.data, img.width, img.height, 4, region, &hidden()?);
+        self.jpeg.encode(&frame::fit(img, edge))
+    }
+
     /// None: the window closed since it was listed, or it shows nothing.
     fn window_image(&self, hwnd: isize, rect: [f64; 4]) -> Result<Option<Bgra>, String> {
         let rests = || RESTS_UNTIL.lock().is_ok_and(|t| t.is_some_and(|t| Instant::now() < t));
