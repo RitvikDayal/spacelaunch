@@ -166,14 +166,16 @@ pub fn title(app: &str) -> Option<String> {
     Some(probe::title(*h)).filter(|t| !t.trim().is_empty())
 }
 
-/// The app's topmost window, also when it is minimized.
-pub fn window_of(app: &str) -> Option<isize> {
-    let windows = probe::windows();
-    let open = target(app).ok().and_then(|owner| {
-        let mut own = windows.iter().filter(|(_, w)| w.on_screen && w.owner == owner);
-        own.find(|(h, _)| has_title(*h)).map(|(h, _)| *h)
+/// The app's windows and their titles, the topmost first. No private ones.
+pub fn windows_of(app: &str) -> Vec<(isize, String)> {
+    let all = probe::windows().into_iter();
+    let own = all.filter(|(h, w)| {
+        // SAFETY: a plain question about a window handle.
+        let is_open = w.on_screen || unsafe { IsIconic(HWND(*h as *mut _)) }.as_bool();
+        is_open && has_title(*h) && app_of(*h).is_some_and(|a| a.eq_ignore_ascii_case(app))
     });
-    open.or_else(|| minimized(app).map(|h| h.0 as isize))
+    let titled = own.map(|(h, _)| (h, probe::title(h)));
+    titled.filter(|(h, t)| !is_browser(app) || !is_private(*h, t)).collect()
 }
 
 /// How browsers mark a private window in its title or its name.

@@ -735,6 +735,7 @@ impl Deed {
                     who: who.clone(),
                     folder,
                     app: None,
+                    title: String::new(),
                     task,
                     terminal,
                 })?;

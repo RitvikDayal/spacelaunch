@@ -145,8 +145,8 @@ pub fn proper(app: &str) -> Option<String> {
 }
 
 /// shortcut: Windows only so far; elsewhere only AI sessions repeat.
-pub fn window_of(_: &str) -> Option<isize> {
-    None
+pub fn windows_of(_: &str) -> Vec<(isize, String)> {
+    vec![]
 }
 
 /// The title of the app's topmost window. For the user's eyes only: it can hold private text.

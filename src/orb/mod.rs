@@ -34,7 +34,7 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use crate::agent::Model;
 use crate::config::{self, Agent, Config};
 use crate::crew;
-use crate::hand::Consent;
+use crate::hand::{self, Consent};
 use crate::instant::{self, Overheard, PEEK, Plan};
 use crate::keys;
 use crate::link::{self, News, State};
@@ -1044,20 +1044,23 @@ impl Orb {
             return false;
         }
         self.typing = None;
-        let added = match (when, looked.app) {
+        let own = looked.app.as_deref().map(platform::windows_of).unwrap_or_default();
+        let title = own.into_iter().find(|(w, _)| Some(*w) == self.front).map(|(_, t)| t);
+        let added = match (when, looked.app.zip(title)) {
             _ if overheard => Err("Click me and type that, or turn hands-free off and say it again.".into()),
             (None, _) => Err("Say the days and the time first: \"every Friday at 5 pm, ...\".".into()),
-            (_, None) => Err("Say that while you are in the app it is for.".into()),
+            (_, None) => Err("Say that while you are in the app it is for, and not in a private window.".into()),
             _ if !is_known => Err(format!(
                 "Only what I can do without an AI repeats, and I have not learned \u{201c}{task}\u{201d} here. Do it once and add \u{201c}and remember how to do this\u{201d}, then say this again."
             )),
-            (Some(when), Some(app)) => {
-                let said = format!("{when}: {task}, in {app}. The app has to be open then, and so do I.");
+            (Some(when), Some((app, title))) => {
+                let said = format!("{when}: {task}, in {app}. That window has to be open then, and so do I.");
                 let new = timetable::Entry {
                     when,
                     who: String::new(),
                     folder: Default::default(),
                     app: Some(app),
+                    title,
                     task: task.into(),
                     terminal: false,
                 };
@@ -1073,11 +1076,12 @@ impl Orb {
 
     /// Line up what is due in an app, or say that the app is closed.
     fn line_up(&mut self, e: timetable::Entry) {
-        let Some(window) = e.app.as_deref().and_then(platform::window_of) else {
-            let app = e.app.unwrap_or_default();
+        let app = e.app.unwrap_or_default();
+        let found = timetable::same_window(&platform::windows_of(&app), &e.title, hand::is_browser(&app));
+        let Some(window) = found else {
             let news = format!(
-                "{}: {app} is not open, so this was not done: \u{201c}{}\u{201d}.",
-                e.when, e.task
+                "{}: \u{201c}{}\u{201d} was not done, because \u{201c}{}\u{201d} is not open.",
+                e.when, e.task, e.title
             );
             self.phone.news(&news);
             return self.crew_news.push_back(news);

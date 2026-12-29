@@ -45,6 +45,9 @@ pub struct Entry {
     /// Or the app to do it in, by the steps learned for it and without an AI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
+    /// The title of its window then.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
     pub task: String,
     #[serde(default)]
     pub terminal: bool,
@@ -52,6 +55,15 @@ pub struct Entry {
 
 fn is_none(folder: &std::path::Path) -> bool {
     folder.as_os_str().is_empty()
+}
+
+/// The window that is still the one with this title: "Inbox (3)" is "Inbox (12)".
+/// The only window of an app will do too, but a browser can show anything in it.
+pub fn same_window(all: &[(isize, String)], title: &str, is_browser: bool) -> Option<isize> {
+    let bare = |t: &str| NUMBERS.replace_all(t, "").to_lowercase();
+    let same = all.iter().find(|(_, t)| bare(t) == bare(title));
+    let only = all.first().filter(|_| all.len() == 1 && !is_browser);
+    same.or(only).map(|(window, _)| *window)
 }
 
 /// The clock on the wall, where the user is.
@@ -72,6 +84,7 @@ static EVERY: LazyLock<Regex> = LazyLock::new(|| {
         r"[,:.\u{2026}]*(?:\s+(?:then )?(\S.*))?$"
     ))
 });
+static NUMBERS: LazyLock<Regex> = LazyLock::new(|| re(r"\s*\(?\d+(?:[.,:]\d+)*\+?\)?\s*"));
 static CLOCK: LazyLock<Regex> = LazyLock::new(|| {
     re(r"^([a-z]+|\d{1,2})(?:[:. ](\d{2}|(?:ten|fif|twen|thir|for)\S*(?: five)?))?(?:\s?([ap])\.?m\.?|\s?o\S*clock)?$")
 });
@@ -222,7 +235,7 @@ impl Entry {
     fn name(&self) -> String {
         let when = self.when.to_string();
         if let Some(app) = &self.app {
-            return format!("{:?}", (when, app, &self.task));
+            return format!("{:?}", (when, app, &self.title, &self.task));
         }
         format!("{:?}", (when, &self.who, &self.folder, &self.task, self.terminal))
     }
@@ -401,6 +414,20 @@ mod tests {
     }
 
     #[test]
+    fn repeats_in_the_window_it_was_said_in() {
+        let all = |titles: &[&str]| -> Vec<_> { (1..).zip(titles.iter().map(|t| t.to_string())).collect() };
+        let two = all(&["News - Google Chrome", "Inbox (12) - Google Chrome"]);
+        assert_eq!(same_window(&two, "Inbox (3) - Google Chrome", true), Some(2));
+        assert_eq!(same_window(&two, "Inbox - Google Chrome", true), Some(2));
+        assert_eq!(same_window(&two, "Orders - Google Chrome", true), None);
+        let one = all(&["Song B"]);
+        assert_eq!(same_window(&one, "Song A", false), Some(1), "its only window");
+        assert_eq!(same_window(&one, "Song A", true), None, "another page");
+        assert_eq!(same_window(&all(&["a.txt", "b.txt"]), "c.txt", false), None);
+        assert_eq!(same_window(&[], "c.txt", false), None);
+    }
+
+    #[test]
     fn each_day_once_and_late_rather_than_never() {
         let at = |day: &str, weekday, hour: u16| Now {
             day: day.into(),
@@ -413,6 +440,7 @@ mod tests {
             who: "claude".into(),
             folder: "web".into(),
             app: None,
+            title: String::new(),
             task: "t".into(),
             terminal: false,
         }];
