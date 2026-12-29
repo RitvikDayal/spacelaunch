@@ -602,6 +602,8 @@ fn work(
         }
         if still >= MAX_STILL {
             // They can have worked: a saved file or the volume is not in the picture.
+            // What was sent but not seen to arrive did not fail.
+            let why = why.filter(|_| unfinished);
             let why = why.map_or(String::new(), |w| format!(", and the last one did not work: {w}"));
             // Not a question that a plain "no" answers: that ends a list of tasks.
             let said = format!(
@@ -1318,6 +1320,8 @@ mod tests {
         })
         .0;
         assert!(said.contains("did not work: press b: gone"), "{said}");
+        let said = run_with(|_| ("ok: a\nUNCONFIRMED: type x: sent", true)).0;
+        assert!(!said.contains("did not work"), "{said}");
         let said = run_with(|i| {
             if i == MAX_STILL {
                 ("FAILED: the user said no", true)
