@@ -49,4 +49,4 @@ On a Mac, in Terminal:
 /Applications/SpaceLaunch.app/Contents/MacOS/spacelaunch doctor
 ```
 
-Anywhere else, run `spacelaunch doctor` with the path of the program. It says what is missing and how to fix it: the settings, your AI and whether its key or server answers, the microphone, the speech model and, on a Mac, the permissions. It sends no picture of your screen and asks no AI anything. Whether Claude Code or Codex is signed in, it cannot see: start them once in a terminal.
+If it is somewhere else, for example because you built it yourself (on a Mac that is `target/macos/SpaceLaunch.app/Contents/MacOS/spacelaunch`), use that path. It says what is missing and how to fix it: the settings, your AI and whether its key or server answers, the microphone, the speech model and, on a Mac, the permissions. It sends no picture of your screen and asks no AI anything. Whether Claude Code or Codex is signed in, it cannot see: start them once in a terminal.
