@@ -11,7 +11,7 @@ use std::time::Duration;
 use regex::Regex;
 use serde_json::{Value, json};
 
-use crate::hand::STOPPED;
+use crate::hand::{SAID_NO, STOPPED};
 use crate::mcp::{INSTRUCTIONS, Session, act_as_written, call, tools};
 use crate::reply::{Reply, Written};
 use crate::responses;
@@ -334,7 +334,9 @@ pub fn run(
 /// take for a new request, so it says what they are still doing.
 fn now(messages: &[Value], acted: bool) -> String {
     let start = requests(messages).pop().unwrap_or(messages.len());
-    let texts = messages[start..].iter().filter(|m| m["role"] == "user");
+    let texts = messages[start..]
+        .iter()
+        .filter(|m| m["role"] == "user" && m["content"] != SENT_BACK);
     let asked: Vec<_> = texts
         .filter_map(|m| m["content"].as_str())
         .map(|a| said_in(a).map_or(a, |(_, said, _)| said))
@@ -362,11 +364,23 @@ fn failure(result: &Result<Vec<Value>, String>) -> Option<String> {
     why.next().map(String::from)
 }
 
+/// In the user's place, so without the reason: that can hold words from the app.
+const SENT_BACK: &str = "Your last step failed; see its result above. Look at the app and finish what I asked for, unless it is done after all or cannot be done. I have not seen your answer, so give me all of it again.";
+
+/// Whether the lines of an `act` were not all done, and not because the user said no.
+fn is_unfinished(result: &Result<Vec<Value>, String>) -> bool {
+    let has = |t: &str| t.lines().any(|l| l.starts_with("FAILED: ")) && !t.contains(SAID_NO);
+    match result {
+        Ok(parts) => parts.iter().filter_map(|p| p["text"].as_str()).any(has),
+        Err(e) => !e.contains(SAID_NO),
+    }
+}
+
 /// Whether an answer asks something or says that it did not work, so it claims nothing.
 /// shortcut: in English only; in other languages it costs one more turn.
 fn admits(said: &str) -> bool {
     static NO: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\?|n['\u{2019}]t\b|\b(not|cannot|unable|failed|no longer|stopped)\b")
+        Regex::new(r"(?i)[?\u{ff1f}]|n['\u{2019}]t\b|\b(no|not|cannot|unable|failed|need|missing|cancell?ed|stopped)\b")
             .expect("a pattern of ours")
     });
     NO.is_match(said)
@@ -382,13 +396,14 @@ fn work(
     let (mut why, mut failed) = (None::<String>, 0);
     let mut acted = false;
     let mut unsaved = 0;
-    let mut sent_back = false;
-    for _ in 0..MAX_STEPS {
+    let (mut unfinished, mut sent_back) = (false, false);
+    for step in 1..=MAX_STEPS {
         let before = messages.len();
         let mut reply = chat(messages)?;
         if messages.len() > before {
             // The user said more, so what failed or was done twice counts anew.
             (last, why, failed) = ((Value::Null, 0), None, 0);
+            unfinished = false;
         }
         let mut results = Vec::new();
         let (mut only_learned, mut only_lessons) = (true, true);
@@ -428,6 +443,9 @@ fn work(
                     return Err(STOPPED.into());
                 }
                 acted |= name == "act" && result.is_ok();
+                if name == "act" {
+                    unfinished = is_unfinished(result);
+                }
                 only_lessons &= name == "learn";
                 only_learned &= name == "learn" && result.is_ok();
                 let repeated = last.1 > 2;
@@ -441,14 +459,17 @@ fn work(
             }
         }
         let message = reply.message()?;
+        let goes_back = |said: &str| unfinished && acted && !sent_back && step < MAX_STEPS && !admits(said);
         if results.is_empty() {
             let said = message["content"].as_str().unwrap_or_default().to_string();
-            messages.push(message);
-            if let Some(why) = why.take_if(|_| acted && !sent_back && !admits(&said)) {
+            let again = goes_back(&said);
+            // Some services refuse an empty one that others follow.
+            if !again || !said.is_empty() {
+                messages.push(message);
+            }
+            if again {
                 sent_back = true;
-                messages.push(json!({ "role": "user", "content": format!(
-                    "Your last step failed: {why}. Look at the app and finish what I asked for. If it is done after all, or cannot be done, say which."
-                ) }));
+                messages.push(json!({ "role": "user", "content": SENT_BACK }));
                 continue;
             }
             return Ok(said);
@@ -456,6 +477,7 @@ fn work(
         // It answered and saved what it learned in one go, so asking again would add nothing.
         let said = message["content"].as_str().unwrap_or_default().trim().to_string();
         let done = only_learned && !said.is_empty();
+        let again = done && goes_back(&said);
         forget(messages);
         messages.push(message);
         let mut screen = None;
@@ -466,6 +488,11 @@ fn work(
             if let Some(p) = parts.iter().find(|p| p["type"] == "image") {
                 screen = p["data"].as_str().map(String::from);
             }
+        }
+        if again {
+            sent_back = true;
+            messages.push(json!({ "role": "user", "content": SENT_BACK }));
+            continue;
         }
         if done {
             // So the next request does not look like more of this one.
@@ -512,7 +539,7 @@ pub fn start(task: &str, images: bool, model: &Model, mut session: Session) -> R
 /// Where each request starts. Screenshots are user messages too, but not text, and
 /// what the user added meanwhile comes after a result, a screenshot or a request.
 fn requests(messages: &[Value]) -> Vec<usize> {
-    let asked = |m: &Value| m["role"] == "user" && m["content"].is_string();
+    let asked = |m: &Value| m["role"] == "user" && m["content"].is_string() && m["content"] != SENT_BACK;
     let is_new = |i: usize| {
         i == 0
             || ["system", "assistant"]
@@ -1110,11 +1137,12 @@ mod tests {
         assert_eq!((answer.unwrap().contains("no"), n), (true, MAX_FAILED));
     }
 
-    /// The answers in order, after one `act` that failed.
-    fn after_a_failed_step(answers: &[&str]) -> (String, usize) {
+    /// The answers in order, after one `act` with this result.
+    fn after(result: &'static str, answers: &[&str]) -> (String, usize) {
         let mut n = 0;
+        let mut messages = vec![json!({ "role": "user", "content": "write to Bob" })];
         let answer = run(
-            &mut vec![],
+            &mut messages,
             false,
             |_| {
                 n += 1;
@@ -1128,25 +1156,32 @@ mod tests {
                 says(json!({ "tool_calls": act }))
             },
             {
-                let mut results = ["ok: a", "FAILED: b: no"].into_iter();
+                let mut results = ["ok: a", result].into_iter();
                 move |_| Ok(vec![json!({ "type": "text", "text": results.next().unwrap() })])
             },
         );
+        assert_eq!(requests(&messages).len(), 1, "being sent back is no request");
+        assert!(!now(&messages, true).contains("Your last step"));
         (answer.unwrap(), n - 1)
     }
 
     #[test]
     fn done_after_a_failed_step_goes_back_once() {
         assert_eq!(
-            after_a_failed_step(&["Done.", "Now it is done."]),
+            after("FAILED: b: gone", &["Done.", "Now it is done."]),
             ("Now it is done.".into(), 2)
         );
         for honest in [
             "I could not save it.",
             "I couldn\u{2019}t find it.",
+            "There is no Save button here.",
             "Where do you click?",
         ] {
-            assert_eq!(after_a_failed_step(&[honest]), (honest.into(), 1));
+            assert_eq!(after("FAILED: b: gone", &[honest]), (honest.into(), 1));
+        }
+        // The user's no is final, and what cannot be confirmed may well be done.
+        for fine in ["FAILED: b: the user said no. Do not retry it", "UNCONFIRMED: b: sent"] {
+            assert_eq!(after(fine, &["It stays a draft."]), ("It stays a draft.".into(), 1));
         }
     }
 

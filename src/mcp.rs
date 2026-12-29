@@ -632,7 +632,7 @@ fn act(
     };
     let failed = done.lines().any(|l| l.starts_with("FAILED: "));
     let failed = if failed {
-        "\nSo it is not done yet. Do not say that it is."
+        "\nDo not say that it is done unless the screenshot shows it."
     } else {
         ""
     };
@@ -752,16 +752,17 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
             while platform::apps()? == before && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(100));
             }
-            let new = if platform::apps()? == before {
-                " No new app has shown up yet, so check that it is in the list."
+            // Its window is there, but still empty.
+            std::thread::sleep(Duration::from_millis(500));
+            let now = platform::apps()?;
+            let new = if now == before {
+                " No new app has shown up: it was open already, maybe under another name, or is still starting."
             } else {
                 ""
             };
-            // Its window is there, but still empty.
-            std::thread::sleep(Duration::from_millis(500));
             Ok(vec![text(format!(
                 "opened {name:?}.{new} Open apps now:\n{}",
-                platform::apps()?.join("\n")
+                now.join("\n")
             ))])
         }
         "look" => Ok(shown(s.hand.as_mut().ok_or(NOT_ATTACHED)?.look()?, images)),
