@@ -63,7 +63,14 @@ fn command(what: &str) -> String {
 fn in_terminal(me: &str, what: &str) -> String {
     // Between single quotes a shell leaves every other character as it is.
     match cfg!(windows) {
-        true => format!("& '{}' {what}", me.replace('\'', "''")),
+        // PowerShell takes the curly ones for the same.
+        true => {
+            let quotes = ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'];
+            let me = quotes
+                .iter()
+                .fold(me.to_string(), |me, q| me.replace(*q, &format!("{q}{q}")));
+            format!("& '{me}' {what}")
+        }
         false => format!("'{}' {what}", me.replace('\'', r"'\''")),
     }
 }
@@ -216,6 +223,8 @@ mod tests {
             false => r"'/R&D/Pat O'\''Brien/spacelaunch' orb",
         };
         assert_eq!(hint, wanted);
+        let curly = in_terminal("/O\u{2019}Brien", "orb");
+        assert_eq!(curly.matches('\u{2019}').count(), 1 + usize::from(cfg!(windows)));
     }
 
     #[test]
