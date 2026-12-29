@@ -1049,23 +1049,20 @@ impl Orb {
             self.say(&limits::answer());
             return true;
         }
-        self.note_asked(request);
         // Sessions need no screen, so this never waits for what is on it.
-        self.wait_for(request, overheard)
+        let took = self.wait_for(request, overheard)
             || self.order(request, overheard)
             || self.repeat(request, overheard)
-            || self.submit_here(request)
+            || self.submit_here(request);
+        if took {
+            self.note_asked(request);
+        }
+        took
     }
 
     /// For the page Activity.
     fn note_asked(&self, said: &str) {
-        let (front, said) = (self.front, said.to_string());
-        // Asking a browser whether its window is private takes a while.
-        std::thread::spawn(move || {
-            if front.is_none_or(platform::may_note) {
-                diary::note(What::Asked(said));
-            }
-        });
+        diary::note(self.front, What::Asked(said.into()));
     }
 
     /// Whether this was "every weekday at 9, refresh my report", for the app the user is in.
@@ -1408,7 +1405,7 @@ impl Orb {
         self.renew();
         self.unmark();
         self.show(State::Thinking, &e.task);
-        diary::note(What::Asked(format!("{}: {}", e.when, e.task)));
+        diary::note(None, What::Asked(format!("{}: {}", e.when, e.task)));
         request.learned = instant::in_window(&e.title, &request.learned);
         let message = self.for_quick(&request);
         match self.wake_quick().and_then(|q| q.ask(&message)) {
@@ -2091,7 +2088,7 @@ impl Orb {
     /// What a session says.
     fn hear(&mut self, n: News) {
         if !n.did.is_empty() {
-            diary::note(What::Did(n.text.clone(), n.did.clone(), !n.no_ai));
+            diary::note(None, What::Did(n.text.clone(), n.did.clone(), !n.no_ai));
             // What was done without the AI can be heard after it was asked.
             if !n.no_ai {
                 self.untouched = None;

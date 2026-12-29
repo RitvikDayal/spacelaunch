@@ -2,6 +2,8 @@
 //! hand itself and not from what an AI says it did. Only of today, only here.
 
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::sync::mpsc::{Sender, channel};
 
 use serde::{Deserialize, Serialize};
 
@@ -63,12 +65,33 @@ pub fn clear() -> Result<(), String> {
     }
 }
 
-pub fn note(what: What) {
+type Note = (u16, Option<isize>, What);
+
+/// One after the other, as asking a browser whether its window is private takes a
+/// while and the steps must not overtake what was asked.
+static NOTES: LazyLock<Sender<Note>> = LazyLock::new(|| {
+    let (tx, rx) = channel::<Note>();
+    std::thread::spawn(move || {
+        for (minute, window, what) in rx {
+            if window.is_none_or(platform::may_note) {
+                write(minute, what);
+            }
+        }
+    });
+    tx
+});
+
+/// `window`: where the user was when they asked. Nothing is kept of a private one.
+pub fn note(window: Option<isize>, what: What) {
+    let _ = NOTES.send((platform::clock().minute, window, what));
+}
+
+fn write(minute: u16, what: What) {
     let Some(file) = file() else { return };
     let _one = config::lock(&file);
-    let (mut diary, now) = (read_in(&file), platform::clock());
-    diary.day = now.day;
-    diary.add(now.minute, what);
+    let mut diary = read_in(&file);
+    diary.day = platform::clock().day;
+    diary.add(minute, what);
     if let Ok(text) = serde_json::to_string(&diary) {
         // Work goes on without it.
         let _ = link::write_private(&file, &text);
@@ -83,8 +106,8 @@ impl Diary {
         };
         match (self.all.last_mut(), what) {
             // Its first words were done while the user still spoke.
-            (Some((_, What::Asked(first))), What::Asked(all))
-                if all.len() > first.len() && all.starts_with(&*first) =>
+            (Some((at, What::Asked(first))), What::Asked(all))
+                if minute.abs_diff(*at) < 2 && all.len() > first.len() && all.starts_with(&*first) =>
             {
                 *first = all;
             }
@@ -150,7 +173,10 @@ mod tests {
         assert_eq!(hand::shown_as(r#"fill "Name" "Asha""#), r#"fill "Name""#);
         assert_eq!(hand::shown_as(r#"press "Sign in""#), r#"press "Sign in""#);
         assert_eq!(hand::shown_as("press ctrl+s"), "press ctrl+s");
-        assert_eq!(hand::shown_as("press s"), "another step");
+        assert_eq!(hand::shown_as("open"), "open");
+        for one_by_one in ["press s", "press shift+S", r#"press "4""#] {
+            assert_eq!(hand::shown_as(one_by_one), "another step");
+        }
         for (place, shown) in [
             ("scroll 10 20 0 605", "scroll"),
             ("Click 10 20", "click"),
@@ -170,6 +196,9 @@ mod tests {
         d.add(540, What::Asked("open notepad".into()));
         d.add(540, What::Asked("open notepad. then write a letter".into()));
         assert_eq!(d.all, [(540, What::Asked("open notepad. then write a letter".into()))]);
+        d.add(600, What::Asked("open notepad. then write a letter to Anna".into()));
+        assert_eq!(d.all.len(), 2, "an hour later is another request");
+        d.all.pop();
         d.add(540, did("notepad", r#"press "File""#));
         d.add(541, did("notepad", r#"press "Save""#));
         assert_eq!((d.all.len(), steps(&d)), (2, 2));

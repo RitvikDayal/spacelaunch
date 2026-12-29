@@ -76,9 +76,10 @@ fn app_of_pid(pid: u32) -> Option<String> {
     (!is_secret(&path)).then(|| sys::app_name(&path))
 }
 
-// shortcut: private windows are not told apart here; do it when the list of the day gets used here.
-pub fn may_note(_: isize) -> bool {
-    true
+/// Whether to keep what the user asks there. Not in a password manager.
+/// shortcut: private browser windows are not told apart; do it when `windows_of` does.
+pub fn may_note(window: isize) -> bool {
+    app_of(window).is_some()
 }
 
 /// The app a window belongs to, by the name `apps` gives it.

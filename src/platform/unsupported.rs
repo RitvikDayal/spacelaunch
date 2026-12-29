@@ -40,7 +40,7 @@ pub fn visit(_: &str, _: Option<&str>) -> Result<(), String> {
     Err(WHY.into())
 }
 
-// shortcut: private windows are not told apart here; do it when the list of the day gets used here.
+// shortcut: the window in front is not known here; look at it when `app_of` can.
 pub fn may_note(_: isize) -> bool {
     true
 }
