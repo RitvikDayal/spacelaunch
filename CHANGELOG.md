@@ -4,6 +4,9 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**Fixed**
+- When a list has moved since your AI saw it, such as files after one was cut and pasted, it no longer clicks, opens or drags what is at the old place now. It is told to look again.
+
 ## 0.15.1 (2026-12-30)
 
 Tasks that you taught it are done to their end, also when they take longer than 8 seconds.

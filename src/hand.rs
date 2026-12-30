@@ -2068,6 +2068,13 @@ impl Hand {
                     return Ok(None);
                 }
                 let (x, y) = line.point().ok_or("no point")?;
+                let ends = match *line {
+                    Line::Drag { x2, y2, .. } => vec![(x, y), (x2, y2)],
+                    _ => vec![(x, y)],
+                };
+                if ends.into_iter().any(|(x, y)| list_moved(&seen, &now, x, y)) {
+                    return Err("the list moved, so something else is at that point now; look again".into());
+                }
                 let under = now.at(x, y);
                 let drag = matches!(line, Line::Drag { .. });
                 self.in_text = !drag && under.first().is_some_and(|el| edits(el));
@@ -2315,6 +2322,22 @@ fn above(elements: &[AxElement]) -> impl Iterator<Item = &AxElement> {
 fn address(elements: &[AxElement]) -> Vec<Option<&str>> {
     let fields = above(elements).filter(|e| ["textfield", "combobox"].contains(&&*e.role));
     fields.map(|e| e.value.as_deref()).collect()
+}
+
+/// Whether a list went up or down under this point, so that another file or message is there.
+/// One that only has another name stays: some names hold a time that goes on.
+fn list_moved(was: &View, now: &View, x: i64, y: i64) -> bool {
+    let row = |v: &View| {
+        let mut under = v.at(x, y).into_iter();
+        let row = under.find(|e| e.role == "row" && !risk::names(e).is_empty());
+        row.map(risk::describe)
+    };
+    let has = |v: &View, name: &String| v.elements.iter().any(|e| e.role == "row" && risk::describe(e) == *name);
+    match (row(was), row(now)) {
+        (None, None) => false,
+        (Some(a), Some(b)) => a != b && (has(now, &a) || has(was, &b)),
+        _ => true,
+    }
 }
 
 /// Whether the browser says that a page is on its way: a button above the page

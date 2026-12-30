@@ -1509,3 +1509,33 @@ fn a_taught_task_is_done_to_its_end_however_long_it_takes() {
     let out = r.hand.act(&lines, Shown::Nothing).unwrap();
     assert!(out.contains("NOT RUN: press"), "{out}");
 }
+
+#[test]
+fn a_list_that_moved_is_not_clicked() {
+    let files = |names: &[&str]| {
+        let at = |(i, n): (usize, &&str)| node("row", n, [400, 100 + 30 * i as i64, 300, 30]);
+        names.iter().enumerate().map(at).collect::<Vec<_>>()
+    };
+    let try_it = |then: &[&str], line: &str| {
+        let mut r = rig_mode(true, |_| (), Consent::NoAsk);
+        r.fake.tree.borrow_mut()[0].children = files(&["a.pdf", "b.jpg", "Photos"]);
+        r.hand.look().unwrap();
+        r.fake.tree.borrow_mut()[0].children = files(then);
+        act(&mut r, &[line]).unwrap()
+    };
+    // The first file was moved away, so the one after the folder is where the folder was.
+    for line in ["double 500 175", "click 500 175", "drag 500 115 500 175"] {
+        let out = try_it(&["b.jpg", "Photos", "c.mp3"], line);
+        assert!(out.contains("the list moved"), "{line}: {out}");
+    }
+    assert!(
+        try_it(&["a.pdf", "b.jpg"], "double 500 175").contains("the list moved"),
+        "gone"
+    );
+    assert!(try_it(&["a.pdf", "b.jpg", "Photos"], "double 500 175").contains("ok: "));
+    assert!(try_it(&["a.pdf", "b.jpg", "Photos, 2 min ago"], "double 500 175").contains("ok: "));
+    assert!(
+        try_it(&["b.jpg", "Photos"], "click 60 460").contains("ok: "),
+        "not on the list"
+    );
+}
