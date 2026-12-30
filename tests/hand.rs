@@ -1567,7 +1567,7 @@ fn a_key_after_a_double_click_waits_until_the_folder_is_open() {
         r.fake.tree.borrow_mut()[0].children[0] = node(role, "Photos", [400, 100, 300, 30]);
         r.hand.look().unwrap();
         r.late.set(9);
-        let out = act(&mut r, &["double 500 115", "press ctrl+v"]).unwrap();
+        let out = act(&mut r, &["double 500 115", "press escape"]).unwrap();
         assert_eq!(out.matches("ok: ").count(), 2, "{out}");
         let all = r.fake.posted.borrow().len();
         (r.by_then.get() > 0 && r.by_then.get() < all, r.late.get())
