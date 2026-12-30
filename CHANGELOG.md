@@ -4,6 +4,9 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**Better**
+- Your AI moves groups of files in File Explorer in one go: it is told how with the app.
+
 **Fixed**
 - When a list of files or messages has changed since your AI saw it, such as after one file was cut and pasted, it no longer clicks, opens or drags what is at the old place now. It is told to look again. Not yet for tables.
 - Pressing a file or folder in a File Explorer window selects it, as a click does; a double-click opens it. Before, a press opened it, so an AI that moved files opened each of them on the way, and Shift+Down could go on from another file.
