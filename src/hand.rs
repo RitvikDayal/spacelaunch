@@ -687,6 +687,10 @@ pub fn shown_as(raw: &str) -> String {
     if ["open", "delegate", "sessions"].contains(&raw) {
         return raw.into();
     }
+    if let Some(file) = raw.strip_prefix("select ") {
+        let as_pressed = shown_as(&format!("press {file}"));
+        return as_pressed.replacen("press ", "select ", 1);
+    }
     if let Some((name, what)) = by_name(raw) {
         // The keys of a number pad on the screen: a PIN.
         if is_one(name.trim()) {
@@ -809,6 +813,8 @@ pub struct Hand {
     menu: bool,
     /// A task that the user taught runs, without an AI that sees what comes of it.
     taught: bool,
+    /// The last press only selected a file or folder.
+    only_selected: bool,
     /// Every line that worked since this was last taken, by name where there is one.
     pub did: Vec<String>,
     /// The user said no to something since this was last taken. The text of an
@@ -865,6 +871,7 @@ impl Hand {
             worked: VecDeque::new(),
             menu: false,
             taught: false,
+            only_selected: false,
             did: vec![],
             said_no: false,
             private: false,
@@ -1131,8 +1138,7 @@ impl Hand {
             }
             // Escape must not close a search that Enter only just started. Only now, as
             // an AI may still be writing the next line when this one runs.
-            // Another file to open is waited for by its name.
-            if !matches!(step, Step::Line(Line::Wait { .. }, _) | Step::Named(_, Do::Double))
+            if !matches!(step, Step::Line(Line::Wait { .. }, _))
                 && let Some((before, sent, opens)) = before_enter.take()
             {
                 self.let_work(&before, sent, opens.as_deref());
@@ -1288,7 +1294,11 @@ impl Hand {
         if arrived {
             *out += &format!("ok: {r}\n");
             self.note_worked(r);
-            self.did.push(t.by_name);
+            // As steps for later this would stop at the file, so it is not one to learn.
+            self.did.push(match std::mem::take(&mut self.only_selected) {
+                true => t.by_name.replacen("press ", "select ", 1),
+                false => t.by_name,
+            });
         } else {
             *out += &format!(
                 "UNCONFIRMED: {r}: sent, but the app does not show that text. Check the screenshot.\n{}",
@@ -1678,7 +1688,9 @@ impl Hand {
             return false;
         };
         let is = |n: u32, fits: fn(&AxElement) -> bool| view.elements.iter().any(|e| e.n == Some(n) && fits(e));
-        is(*n, risk::searches) && view.named(name, true).is_ok_and(|field| is(field, risk::is_search))
+        // A folder called "Search exports" is none.
+        let is_button = |e: &AxElement| e.role != "row" && risk::searches(e);
+        is(*n, is_button) && view.named(name, true).is_ok_and(|field| is(field, risk::is_search))
     }
 
     /// Keep what was typed since the last Return, for the shell-text rule.
@@ -1958,8 +1970,8 @@ impl Hand {
                 }
                 // Up to 0.15.1 a press opened it, and the lines after it are for in there:
                 // "delete" would take what is around it instead.
-                let selected = || result.observed.as_ref().is_some_and(|o| o["via"] == SELECTED_FILE);
-                return if result.ok && self.taught && selected() {
+                self.only_selected = result.observed.as_ref().is_some_and(|o| o["via"] == SELECTED_FILE);
+                return if result.ok && self.taught && self.only_selected {
                     Err("it is only selected; double opens it, if that is meant".into())
                 } else if result.ok {
                     Ok(())

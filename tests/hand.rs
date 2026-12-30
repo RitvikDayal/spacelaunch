@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use spacelaunch::draw::Stroke;
-use spacelaunch::hand::{Consent, Hand, Shown};
+use spacelaunch::hand::{Consent, Hand, Shown, needs_no_look, shown_as};
 use spacelaunch::platform::Opened;
 use spacelaunch_client_core::backend::{Accessibility, AxAction, Capture, Frame, SELECTED_FILE};
 use spacelaunch_client_core::fakes::{self, FakeHandles};
@@ -1608,4 +1608,28 @@ fn a_key_after_a_double_click_waits_until_the_folder_is_open() {
     assert_eq!(keys_wait("row"), (true, 0));
     // A word in a text opens nothing.
     assert_ne!(keys_wait("text").1, 0);
+}
+
+#[test]
+fn what_opens_a_folder_is_waited_for_before_a_double_click_too() {
+    // The folder before can have one with the same name.
+    let mut r = rig_mode(true, |_| (), Consent::NoAsk);
+    r.late.set(4);
+    let out = act(&mut r, &["press enter", r#"double "Bold""#]).unwrap();
+    assert_eq!(out.matches("ok: ").count(), 2, "{out}");
+    assert_eq!((r.late.get(), r.by_then.get()), (0, 2), "only Enter was sent by then");
+}
+
+#[test]
+fn a_file_that_is_only_selected_is_no_step_to_learn_and_no_search_button() {
+    let mut r = rig_mode(true, |_| (), Consent::NoAsk);
+    r.fake.tree.borrow_mut()[0].children[1] = node("row", "Search exports", [400, 100, 300, 30]);
+    r.hand.look().unwrap();
+    act(&mut r, &[r#"press "Search exports""#]).unwrap();
+    assert_eq!(r.hand.did, [r#"select "Search exports""#]);
+    assert!(!needs_no_look(&r.hand.did[0]));
+    assert_eq!(shown_as(&r.hand.did[0]), r#"select "Search exports""#);
+    let lines = [r#"press "Search exports""#, r#"fill "Search" "old""#].map(String::from);
+    let out = r.hand.act_taught(&lines).unwrap();
+    assert!(out.starts_with("FAILED: ") && !out.contains("not needed"), "{out}");
 }
