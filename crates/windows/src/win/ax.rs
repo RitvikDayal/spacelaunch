@@ -442,6 +442,17 @@ fn type_into(h: HWND, text: &str, replace: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// A press on a file or folder in File Explorer selects it, as a click does. Its own
+/// action would open it; that is what a double-click is for.
+fn select_file(live: &IUIAutomationElement, has: Patterns, act: UiaAct) -> UiaAct {
+    // SAFETY: a property read on a live element.
+    let class = || unsafe { live.CurrentClassName() }.unwrap_or_default().to_string();
+    match act {
+        UiaAct::Invoke if has.selection_item && class() == "UIItem" => UiaAct::Select,
+        act => act,
+    }
+}
+
 /// Do one chosen action on a live element of the bound target.
 unsafe fn perform(live: &IUIAutomationElement, act: &UiaAct) -> windows::core::Result<()> {
     // SAFETY: pattern calls on a live element; the caller checked whose it is.
@@ -577,7 +588,11 @@ impl Accessibility for WinAx {
         } else {
             None
         };
-        let act = uia::plan_act(&e, action, current.as_deref(), self.background)?;
+        let act = select_file(
+            &live,
+            e.patterns,
+            uia::plan_act(&e, action, current.as_deref(), self.background)?,
+        );
         // Background: text for a classic edit control goes to the control's
         // own window as messages, which leave the foreground alone; SetValue
         // would bring the app to the front (#747).
@@ -899,7 +914,7 @@ impl AtPoint {
                 patterns: WinAx::patterns(e),
                 ..Default::default()
             };
-            let act = surface::click(&found, Self::expanded(e))?;
+            let act = select_file(e, found.patterns, surface::click(&found, Self::expanded(e))?);
             perform(e, &act).map_err(|e| {
                 if e.code().0 as u32 == UIA_E_TIMEOUT {
                     // It may still happen: nobody must press a second time.
