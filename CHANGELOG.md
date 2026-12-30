@@ -6,8 +6,8 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 **Fixed**
 - When a list of files or messages has changed since your AI saw it, such as after one file was cut and pasted, it no longer clicks, opens or drags what is at the old place now. It is told to look again. Not yet for tables.
-- Pressing a file or folder in File Explorer selects it, as a click does. Before, it opened it too, so an AI that moved files opened each of them on the way. A double-click opens it: a task you taught that opens a folder by pressing it goes to your AI once and has to be learned again.
-- After that, Shift+Down goes on from this file. Before, it could go on from another one, so cutting or copying several could take the wrong ones.
+- Pressing a file or folder in a File Explorer window selects it, as a click does; a double-click opens it. Before, a press opened it, so an AI that moved files opened each of them on the way, and Shift+Down could go on from another file.
+- For that reason, a task you taught that presses a file or folder there goes to your AI from now on. It does not go on by itself, because "delete" or "paste" could then be for the wrong folder.
 
 ## 0.15.1 (2026-12-30)
 

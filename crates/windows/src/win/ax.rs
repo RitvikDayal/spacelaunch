@@ -18,7 +18,7 @@ use crate::background::{self, Msg};
 use crate::surface::{self, Axis, Gesture};
 use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
 use crate::winlist;
-use spacelaunch_client_core::backend::{Accessibility, AxAction};
+use spacelaunch_client_core::backend::{Accessibility, AxAction, SELECTED_FILE};
 use spacelaunch_client_core::plan::PlannedEvent;
 use spacelaunch_client_core::privacy::{AxNode, TargetBinding};
 use spacelaunch_client_core::protocol::AxElement;
@@ -442,15 +442,32 @@ fn type_into(h: HWND, text: &str, replace: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// A press on a file or folder in File Explorer selects it, as a click does. Its own
-/// action would open it; that is what a double-click is for.
-fn select_file(live: &IUIAutomationElement, has: Patterns, act: UiaAct) -> UiaAct {
-    // SAFETY: a property read on a live element.
-    let class = || unsafe { live.CurrentClassName() }.unwrap_or_default().to_string();
-    match act {
-        UiaAct::Invoke if has.selection_item && class() == "UIItem" => UiaAct::Select,
-        act => act,
+/// The File Explorer window that lists this file or folder. None for all else, also for the
+/// same list in a dialog, where a press has to choose the file.
+fn file_window(live: &IUIAutomationElement) -> Option<HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor};
+    // SAFETY: a property read on a live element, and a plain question about a window.
+    unsafe {
+        let is_file = live.CurrentClassName().is_ok_and(|c| c == "UIItem");
+        let inner = is_file.then(|| window_around(live)).flatten()?;
+        let window = GetAncestor(inner, GA_ROOT);
+        (probe::class_name(window) == "CabinetWClass").then_some(window)
     }
+}
+
+/// A press there selects, as a click does. Its own action would open the file; that is what
+/// a double-click is for.
+fn select_file(live: &IUIAutomationElement, window: HWND) -> Result<&'static str, String> {
+    // SAFETY: calls on a live element of the target.
+    unsafe {
+        perform(live, &UiaAct::Select).map_err(err("act"))?;
+        // Else Shift+Down goes on from another file. Not while the user is in another
+        // window, also one of Explorer's: this would bring it to the front.
+        if GetForegroundWindow() == window {
+            let _ = live.SetFocus();
+        }
+    }
+    Ok(SELECTED_FILE)
 }
 
 /// Do one chosen action on a live element of the bound target.
@@ -466,13 +483,7 @@ unsafe fn perform(live: &IUIAutomationElement, act: &UiaAct) -> windows::core::R
                 .and_then(|p| p.Toggle()),
             UiaAct::Select => live
                 .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
-                .and_then(|p| p.Select())
-                .map(|()| {
-                    // Else Shift+Down in File Explorer goes on from another file.
-                    if live.CurrentControlType().is_ok_and(|c| c.0 == uia::control::LIST_ITEM) {
-                        take_keyboard(live, live.CurrentProcessId().unwrap_or(0) as u32);
-                    }
-                }),
+                .and_then(|p| p.Select()),
             UiaAct::Expand => live
                 .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
                 .and_then(|p| p.Expand()),
@@ -490,13 +501,13 @@ unsafe fn perform(live: &IUIAutomationElement, act: &UiaAct) -> windows::core::R
     }
 }
 
-/// Setting a value or selecting a row leaves the keyboard where it was, so a Return after it
+/// Setting a value leaves the keyboard where it was, so a Return after it
 /// would miss the field. Only while the app is in front: focusing would bring
 /// it there. A field that refuses is found out before the next key.
-fn take_keyboard(live: &IUIAutomationElement, pid: u32) {
+fn take_keyboard(live: &IUIAutomationElement, target: TargetBinding) {
     // SAFETY: a plain query, and a call on a live element of the target.
     unsafe {
-        if probe::owner_of(GetForegroundWindow()).0 == pid {
+        if probe::owner_of(GetForegroundWindow()).0 == target.pid {
             let _ = live.SetFocus();
         }
     }
@@ -588,11 +599,13 @@ impl Accessibility for WinAx {
         } else {
             None
         };
-        let act = select_file(
-            &live,
-            e.patterns,
-            uia::plan_act(&e, action, current.as_deref(), self.background)?,
-        );
+        let act = uia::plan_act(&e, action, current.as_deref(), self.background)?;
+        if act == UiaAct::Invoke
+            && e.patterns.selection_item
+            && let Some(window) = file_window(&live)
+        {
+            return select_file(&live, window);
+        }
         // Background: text for a classic edit control goes to the control's
         // own window as messages, which leave the foreground alone; SetValue
         // would bring the app to the front (#747).
@@ -611,7 +624,7 @@ impl Accessibility for WinAx {
             }
             if let Some(h) = edit {
                 type_into(h, text, matches!(action, AxAction::Replace(_)))?;
-                take_keyboard(&live, target.pid);
+                take_keyboard(&live, target);
                 return Ok("ax-insert");
             }
         }
@@ -632,7 +645,7 @@ impl Accessibility for WinAx {
             if dialog.is_some() && now.is_ok_and(|v| v != wanted.as_str()) {
                 return Err("the field did not take the text; press it and type instead".into());
             }
-            take_keyboard(&live, target.pid);
+            take_keyboard(&live, target);
         }
         Ok(act.via())
     }
@@ -914,7 +927,7 @@ impl AtPoint {
                 patterns: WinAx::patterns(e),
                 ..Default::default()
             };
-            let act = select_file(e, found.patterns, surface::click(&found, Self::expanded(e))?);
+            let act = surface::click(&found, Self::expanded(e))?;
             perform(e, &act).map_err(|e| {
                 if e.code().0 as u32 == UIA_E_TIMEOUT {
                     // It may still happen: nobody must press a second time.

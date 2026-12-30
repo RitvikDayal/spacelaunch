@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use spacelaunch_client_core::backend::Capture;
+use spacelaunch_client_core::backend::{Capture, SELECTED_FILE};
 use spacelaunch_client_core::lines::{self, Line};
 use spacelaunch_client_core::media;
 use spacelaunch_client_core::privacy::{CaptureScope, TargetBinding};
@@ -804,6 +804,8 @@ pub struct Hand {
     worked: VecDeque<String>,
     /// A menu that takes letters was opened with Alt.
     menu: bool,
+    /// A task that the user taught runs, without an AI that sees what comes of it.
+    taught: bool,
     /// Every line that worked since this was last taken, by name where there is one.
     pub did: Vec<String>,
     /// The user said no to something since this was last taken. The text of an
@@ -859,6 +861,7 @@ impl Hand {
             count: 0,
             worked: VecDeque::new(),
             menu: false,
+            taught: false,
             did: vec![],
             said_no: false,
             private: false,
@@ -1016,7 +1019,10 @@ impl Hand {
 
     /// The same for a task that was taught: all of it, however long it takes.
     pub fn act_taught(&mut self, raw: &[String]) -> Result<String, String> {
-        self.act_within(TAUGHT, raw, Shown::Nothing)
+        self.taught = true;
+        let done = self.act_within(TAUGHT, raw, Shown::Nothing);
+        self.taught = false;
+        done
     }
 
     fn act_within(&mut self, limit: Duration, raw: &[String], shown: Shown) -> Result<String, String> {
@@ -1935,7 +1941,12 @@ impl Hand {
                         self.just_typed = self.just_filled || matches!(line, Line::Type { .. });
                     }
                 }
-                return if result.ok {
+                // Up to 0.15.1 a press opened it, and the lines after it are for in there:
+                // "delete" would take what is around it instead.
+                let selected = || result.observed.as_ref().is_some_and(|o| o["via"] == SELECTED_FILE);
+                return if result.ok && self.taught && selected() {
+                    Err("it is only selected; double opens it, if that is meant".into())
+                } else if result.ok {
                     Ok(())
                 } else {
                     Err(explain(&result.error.unwrap_or_default()))

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use spacelaunch::draw::Stroke;
 use spacelaunch::hand::{Consent, Hand, Shown};
 use spacelaunch::platform::Opened;
-use spacelaunch_client_core::backend::{Accessibility, AxAction, Capture, Frame};
+use spacelaunch_client_core::backend::{Accessibility, AxAction, Capture, Frame, SELECTED_FILE};
 use spacelaunch_client_core::fakes::{self, FakeHandles};
 use spacelaunch_client_core::privacy::{AxNode, CapturePlan, TargetBinding, WindowInfo};
 use spacelaunch_client_core::protocol::{AxElement, DisplayInfo};
@@ -95,7 +95,9 @@ impl Accessibility for Interrupted {
         if let Some(text) = self.4.get() {
             self.5.borrow_mut()[0].children[0].value = Some(text.into());
         }
-        self.0.act(target, element, action)
+        let via = self.0.act(target, element, action)?;
+        // As File Explorer's files do.
+        Ok(if element.role == "row" { SELECTED_FILE } else { via })
     }
 }
 
@@ -1557,4 +1559,24 @@ fn a_list_that_changed_is_not_clicked() {
     r.fake.tree.borrow_mut()[0].children = files(&["Photos", "b.jpg"]);
     r.hand.point("Nowhere", "here", &[], Shown::Picture).unwrap_err();
     assert!(act(&mut r, &["double 500 145"]).unwrap().contains("the list changed"));
+}
+
+#[test]
+fn a_taught_task_does_not_go_on_beside_a_folder_that_it_meant_to_open() {
+    let lines = [r#"press "Temp""#, "press delete"].map(String::from);
+    let folder = || {
+        let mut r = rig_mode(true, |_| (), Consent::NoAsk);
+        r.fake.tree.borrow_mut()[0].children[0] = node("row", "Temp", [400, 100, 300, 30]);
+        r.hand.look().unwrap();
+        r
+    };
+    let mut r = folder();
+    let out = r.hand.act_taught(&lines).unwrap();
+    assert!(
+        out.starts_with("FAILED: press \"Temp\"") && r.fake.posted.borrow().is_empty(),
+        "{out}"
+    );
+    // An AI knows that it is only selected, and sees it.
+    let out = folder().hand.act(&lines, Shown::Picture).unwrap();
+    assert_eq!(out.matches("ok: ").count(), 2, "{out}");
 }
