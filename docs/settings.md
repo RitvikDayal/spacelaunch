@@ -2,7 +2,7 @@
 
 [SpaceLaunch](../README.md) · [Install](install.md) · [The orb](orb.md) · [Connect an AI](connect-an-ai.md) · [Settings](settings.md) · [Safety and limits](safety.md) · [Tested](tested.md)
 
-Right-click the orb and choose Settings, or run `spacelaunch settings`: connect AIs, save their keys, and choose the microphone, what it may do without asking, the folders for AI sessions, and whether it opens when you sign in. "Show me how it works" in the same menu repeats the first run.
+Right-click the orb and choose Settings, or run `spacelaunch settings`: connect AIs, save their keys, and choose the microphone, what it may do without asking, the folders for AI sessions, and whether it opens when you sign in (not in the copy from the Microsoft Store). "Show me how it works" in the same menu repeats the first run.
 
 A key you save there (Windows and macOS):
 
