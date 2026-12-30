@@ -72,6 +72,9 @@ const SOON: Duration = Duration::from_millis(40);
 const YOUNG: Duration = Duration::from_millis(100);
 /// How long Enter may take to do something, such as a search.
 const ENTER_WORKS: Duration = Duration::from_millis(500);
+/// How long a folder may take to open before the next line goes on. A file that opens in
+/// another app changes nothing here, and then all of it passes.
+const FOLDER_OPENS: Duration = Duration::from_millis(1500);
 /// How long a page may take to come, once the browser is at it.
 const PAGE_COMES: Duration = Duration::from_secs(4);
 /// How long to wait for the user to let go of Ctrl and the like.
@@ -1103,7 +1106,7 @@ impl Hand {
         let mut out = String::new();
         let started = Instant::now();
         let mut steps = steps.peekable();
-        let mut before_enter = None;
+        let mut before_enter: Option<(View, Instant, Option<String>)> = None;
         // What was there before the last line, when that can lead to another page.
         let mut leaves: Option<(Vec<AxElement>, Option<platform::Bar>)> = None;
         // Typed text that showed up once: the next look tells whether it stayed.
@@ -1128,10 +1131,11 @@ impl Hand {
             }
             // Escape must not close a search that Enter only just started. Only now, as
             // an AI may still be writing the next line when this one runs.
-            if !matches!(step, Step::Line(Line::Wait { .. }, _))
-                && let Some((before, sent)) = before_enter.take()
+            // Another file to open is waited for by its name.
+            if !matches!(step, Step::Line(Line::Wait { .. }, _) | Step::Named(_, Do::Double))
+                && let Some((before, sent, opens)) = before_enter.take()
             {
-                self.let_work(&before, sent);
+                self.let_work(&before, sent, opens.as_deref());
             }
             let step = match step {
                 Step::Draw(strokes) => match self.draw(&strokes) {
@@ -1191,15 +1195,21 @@ impl Hand {
             let bar = leads.then(|| platform::bar(&self.app)).flatten();
             let allowed = self.permit(&line, &cmd);
             let may = allowed.is_ok();
-            let look = match is_enter && may {
+            // Of the row, so that a word that is double-clicked waits for nothing.
+            let opens = match (&line, &self.seen) {
+                (Line::Double { x, y }, Some(v)) => v.at(*x, *y).into_iter().find(|e| e.role == "row"),
+                _ => None,
+            };
+            let opens = opens.map(risk::describe);
+            let look = match (is_enter || opens.is_some()) && may {
                 // Another look here would leave time for a dialog that nobody checked.
                 true if seq(self) != last => self.last_view().ok(),
                 true => self.now().ok(),
                 false => None,
             };
             let leaves_page = match &look {
-                Some(look) => Some(look.elements.clone()),
-                None => on_link,
+                Some(look) if is_enter => Some(look.elements.clone()),
+                _ => on_link,
             };
             leaves = leaves_page.filter(|_| may && leads).map(|before| (before, bar));
             let ran = allowed.and_then(|()| self.run(&sent, &line, &cmd));
@@ -1208,7 +1218,7 @@ impl Hand {
             }
             // A short wait in between does not replace it.
             if let Some(look) = look {
-                before_enter = Some((look, Instant::now()));
+                before_enter = Some((look, Instant::now(), opens));
             }
             // Only a line that ran opens or closes a menu.
             if ran.is_ok()
@@ -1326,9 +1336,10 @@ impl Hand {
     }
 
     /// Wait until Enter did something and the app is quiet again. An app takes
-    /// keys in later than a look, so one look says nothing.
-    fn let_work(&mut self, before: &View, sent: Instant) {
-        let until = sent + ENTER_WORKS;
+    /// keys in later than a look, so one look says nothing. `opens`: it was a double-click
+    /// on this row, which is gone once the folder shows what is in it.
+    fn let_work(&mut self, before: &View, sent: Instant, opens: Option<&str>) {
+        let until = sent + opens.map_or(ENTER_WORKS, |_| FOLDER_OPENS);
         let mut last = before.clone();
         while Instant::now() < until {
             std::thread::sleep(SOON);
@@ -1337,7 +1348,11 @@ impl Hand {
                 Err(_) if self.client.stopped() => return,
                 Err(_) => continue,
             };
-            if !now.same_as(before) && now.same_as(&last) {
+            let worked = match opens {
+                Some(row) => !now.elements.iter().any(|e| risk::describe(e) == row),
+                None => !now.same_as(before),
+            };
+            if worked && now.same_as(&last) {
                 return;
             }
             last = now;

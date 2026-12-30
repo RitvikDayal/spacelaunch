@@ -81,6 +81,16 @@ impl Accessibility for Interrupted {
         let posted = (self.8)();
         if posted > 0 && self.6.get() > 0 {
             self.6.set(self.6.get() - 1);
+            let mut tree = self.5.borrow_mut();
+            let is_row = tree[0].children[0].role == "row";
+            if is_row && self.6.get() == 7 {
+                // Something else in the list, before the folder opens.
+                tree[0].children[1].title = Some("another file".into());
+            }
+            if is_row && self.6.get() == 0 {
+                tree[0].children[0].title = Some("in the folder".into());
+            }
+            drop(tree);
             if self.6.get() == 0 {
                 self.5.borrow_mut()[0].children[0].value = Some("found".into());
                 self.7.set(posted);
@@ -1579,4 +1589,23 @@ fn a_taught_task_does_not_go_on_beside_a_folder_that_it_meant_to_open() {
     // An AI knows that it is only selected, and sees it.
     let out = folder().hand.act(&lines, Shown::Picture).unwrap();
     assert_eq!(out.matches("ok: ").count(), 2, "{out}");
+}
+
+#[test]
+fn a_key_after_a_double_click_waits_until_the_folder_is_open() {
+    // The fake shows what is in the folder at that look after the double-click.
+    let keys_wait = |role: &str| {
+        let mut r = rig_mode(true, |_| (), Consent::NoAsk);
+        r.fake.tree.borrow_mut()[0].children[0] = node(role, "Photos", [400, 100, 300, 30]);
+        r.fake.tree.borrow_mut()[0].children[1] = node(role, "file 9%", [400, 130, 300, 30]);
+        r.hand.look().unwrap();
+        r.late.set(9);
+        let out = act(&mut r, &["double 500 115", "press escape"]).unwrap();
+        assert_eq!(out.matches("ok: ").count(), 2, "{out}");
+        let all = r.fake.posted.borrow().len();
+        (r.by_then.get() > 0 && r.by_then.get() < all, r.late.get())
+    };
+    assert_eq!(keys_wait("row"), (true, 0));
+    // A word in a text opens nothing.
+    assert_ne!(keys_wait("text").1, 0);
 }
