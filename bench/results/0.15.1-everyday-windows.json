@@ -99,13 +99,6 @@
    "seconds": 6.55
   },
   {
-   "task": "open-document",
-   "run": 1,
-   "said": "open the meeting notes",
-   "ok": true,
-   "seconds": 9.66
-  },
-  {
    "task": "open-youtube",
    "run": 2,
    "said": "open YouTube",
@@ -174,13 +167,6 @@
    "said": "sort these files into the folders Invoices, Photos and Music, only by their names",
    "ok": true,
    "seconds": 60.54
-  },
-  {
-   "task": "open-document",
-   "run": 2,
-   "said": "open the meeting notes",
-   "ok": true,
-   "seconds": 11.45
   },
   {
    "task": "open-youtube",
@@ -253,13 +239,6 @@
    "seconds": 166.69
   },
   {
-   "task": "open-document",
-   "run": 3,
-   "said": "open the meeting notes",
-   "ok": true,
-   "seconds": 10.99
-  },
-  {
    "task": "word-replace",
    "run": 1,
    "said": "replace London with Lisbon everywhere in this document",
@@ -279,6 +258,27 @@
    "said": "replace London with Lisbon everywhere in this document",
    "ok": true,
    "seconds": 30.32
+  },
+  {
+   "task": "open-document",
+   "run": 1,
+   "said": "open the meeting notes",
+   "ok": true,
+   "seconds": 11.71
+  },
+  {
+   "task": "open-document",
+   "run": 2,
+   "said": "open the meeting notes",
+   "ok": true,
+   "seconds": 13.43
+  },
+  {
+   "task": "open-document",
+   "run": 3,
+   "said": "open the meeting notes",
+   "ok": true,
+   "seconds": 8.76
   }
  ],
  "not_counted": [
@@ -305,6 +305,30 @@
    "ok": true,
    "seconds": 25.87,
    "why": "first round of this task: the check took a message box of Word for a wrong result, so the check was corrected and all three runs were done again"
+  },
+  {
+   "task": "open-document",
+   "run": 1,
+   "said": "open the meeting notes",
+   "ok": true,
+   "seconds": 9.66,
+   "why": "the clock stopped at the window of Word, while Word still showed an old preview, so the check now reads the text in Word and all three runs were done again"
+  },
+  {
+   "task": "open-document",
+   "run": 2,
+   "said": "open the meeting notes",
+   "ok": true,
+   "seconds": 11.45,
+   "why": "the clock stopped at the window of Word, while Word still showed an old preview, so the check now reads the text in Word and all three runs were done again"
+  },
+  {
+   "task": "open-document",
+   "run": 3,
+   "said": "open the meeting notes",
+   "ok": true,
+   "seconds": 10.99,
+   "why": "the clock stopped at the window of Word, while Word still showed an old preview, so the check now reads the text in Word and all three runs were done again"
   }
  ],
  "teaching": [
