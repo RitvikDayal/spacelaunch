@@ -1558,3 +1558,21 @@ fn a_list_that_changed_is_not_clicked() {
     r.hand.point("Nowhere", "here", &[], Shown::Picture).unwrap_err();
     assert!(act(&mut r, &["double 500 145"]).unwrap().contains("the list changed"));
 }
+
+#[test]
+fn a_key_after_a_double_click_waits_until_the_folder_is_open() {
+    // The fake shows "found" in the first row at that look after the double-click.
+    let keys_wait = |role: &str| {
+        let mut r = rig_mode(true, |_| (), Consent::NoAsk);
+        r.fake.tree.borrow_mut()[0].children[0] = node(role, "Photos", [400, 100, 300, 30]);
+        r.hand.look().unwrap();
+        r.late.set(9);
+        let out = act(&mut r, &["double 500 115", "press ctrl+v"]).unwrap();
+        assert_eq!(out.matches("ok: ").count(), 2, "{out}");
+        let all = r.fake.posted.borrow().len();
+        (r.by_then.get() > 0 && r.by_then.get() < all, r.late.get())
+    };
+    assert_eq!(keys_wait("row"), (true, 0));
+    // A word in a text opens nothing.
+    assert_ne!(keys_wait("text").1, 0);
+}
