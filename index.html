@@ -9,78 +9,99 @@
 <link rel="preload" as="font" type="font/woff2" crossorigin href="/spacelaunch/assets/mona-sans-latin-wdth-normal-BMVx8nn_.woff2">
 <script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "WebSite", "@id": "https://ritvikdayal.github.io/spacelaunch/#site", "name": "SpaceLaunch", "alternateName": "SpaceLaunch AI", "url": "https://ritvikdayal.github.io/spacelaunch/", "inLanguage": "en"}, {"@type": "SoftwareApplication", "@id": "https://ritvikdayal.github.io/spacelaunch/#app", "name": "SpaceLaunch", "alternateName": "SpaceLaunch AI", "url": "https://ritvikdayal.github.io/spacelaunch/", "description": "Free, open source alternative to OpenAI Skydive for Windows and Mac. Talk to your computer: it works in your apps, runs your AI sessions and learns your tasks.", "applicationCategory": "UtilitiesApplication", "operatingSystem": "Windows 11, macOS 14 or newer", "softwareVersion": "0.15.1", "license": "https://opensource.org/license/mit", "isAccessibleForFree": true, "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "featureList": ["Control apps by voice or text", "Run Claude Code, Codex and OpenCode sessions from one place", "Give AI sessions work for later", "Save the steps of a task and repeat simple ones without an AI", "Use Claude Code, a ChatGPT plan, an API key or a local model", "Ask before risky steps"], "downloadUrl": "https://github.com/RitvikDayal/spacelaunch/releases/latest/download/spacelaunch-setup-x64.exe", "image": "https://ritvikdayal.github.io/spacelaunch/card-5.png", "screenshot": ["https://ritvikdayal.github.io/spacelaunch/orb-draws-flowchart.webp", "https://ritvikdayal.github.io/spacelaunch/claude-code-codex-opencode-sessions.webp", "https://ritvikdayal.github.io/spacelaunch/teach-spreadsheet-sort.webp"], "sameAs": ["https://github.com/RitvikDayal/spacelaunch"], "author": {"@type": "Person", "name": "Ritvik Dayal", "url": "https://github.com/RitvikDayal"}}]}</script>
 <script>if (/^Mac/.test(navigator.platform)) document.documentElement.classList.add('on-mac');</script>
-<script>/* pick the 3D layout before the first paint, or the text jumps when main.js starts. Only sizes where every part fits; measure() in main.js has the last word */ try { if (matchMedia('(min-width:1280px) and (min-height:640px),(min-width:390px) and (max-width:480px) and (min-height:800px),(min-height:1000px)').matches && document.createElement('canvas').getContext('webgl2')) document.documentElement.classList.add('live'); } catch {}</script>
-  <script type="module" crossorigin src="/spacelaunch/assets/index-CfUQheJC.js"></script>
+<script>/* room for the 3D orb beside the words: decided before the first paint, so nothing jumps */ try { if (matchMedia('(min-width:64rem) and (min-height:36rem)').matches && document.createElement('canvas').getContext('webgl2')) document.documentElement.classList.add('live'); } catch {}</script>
+  <script type="module" crossorigin src="/spacelaunch/assets/index-Bc6J8xDP.js"></script>
   <link rel="modulepreload" crossorigin href="/spacelaunch/assets/modulepreload-polyfill-BnyTyFZV.js">
-  <link rel="stylesheet" crossorigin href="/spacelaunch/assets/index-DJLOlaZU.css">
+  <link rel="modulepreload" crossorigin href="/spacelaunch/assets/ais-BGXMzvUq.js">
+  <link rel="stylesheet" crossorigin href="/spacelaunch/assets/index-CkZv36xR.css">
 </head>
 <body>
-<canvas id="gl" aria-hidden="true"></canvas>
-<a class="skip" href="#see">Skip to how it works</a>
-<nav class="top" aria-label="Main"><a class="name" href="#top"><img src="/spacelaunch/icon-96.png" alt="" width="32" height="32">SpaceLaunch</a><a class="roomy" href="./changelog/">What is new</a><a href="./skydive-alternative/">vs Skydive</a><a class="roomy" href="./claude-code-sessions/">AI sessions</a><a class="btn small star roomy" data-goatcounter-click="star-menu" href="https://github.com/RitvikDayal/spacelaunch"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 .9l2.2 4.5 5 .7-3.600 3.500.850 4.900L8 12.200l-4.450 2.300.850-4.900L.8 6.100l5-.7z"/></svg><span>Star on GitHub</span></a><a class="btn small" href="#get">Download</a></nav>
+<a class="skip" href="#only">Skip to what it does</a>
+<nav class="top" aria-label="Main"><a class="name" href="#top"><img src="/spacelaunch/icon-96.png" alt="" width="32" height="32">SpaceLaunch</a><a class="roomy" href="#does">What it does</a><a class="roomy" href="#tests">Tests</a><a href="./skydive-alternative/">vs Skydive</a><a class="roomy" href="./claude-code-sessions/">AI sessions</a><a class="btn small star roomy" data-goatcounter-click="star-menu" href="https://github.com/RitvikDayal/spacelaunch"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 .9l2.2 4.5 5 .7-3.600 3.500.850 4.900L8 12.200l-4.450 2.300.850-4.900L.8 6.100l5-.7z"/></svg><span>Star on GitHub</span></a><a class="btn small" href="#get">Download</a></nav>
 <main>
-<header class="stage hero" id="top" data-scene="desk"><div class="pane">
+<header class="hero" id="top"><canvas id="gl" aria-hidden="true"></canvas><div class="pane">
   <h1>Get the most out of your computer</h1>
   <p class="lead">Talk to it. SpaceLaunch works in your apps, keeps track of your AI sessions and repeats what you teach it.</p>
   <p class="quiet">Free and open source. An alternative to OpenAI Skydive for Windows and Mac, with the AI you choose.</p>
   <p class="acts"><a class="btn win" data-goatcounter-click="download-spacelaunch-setup-x64.exe" href="https://github.com/RitvikDayal/spacelaunch/releases/latest/download/spacelaunch-setup-x64.exe"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M1 1h6.6v6.6H1zM8.4 1H15v6.6H8.4zM1 8.4h6.6V15H1zM8.4 8.4H15V15H8.4z"/></svg><span>Download for Windows</span></a><a class="btn mac" data-goatcounter-click="download-spacelaunch-macos-arm64.zip" href="https://github.com/RitvikDayal/spacelaunch/releases/latest/download/spacelaunch-macos-arm64.zip"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" d="M3 3h10v7.2H3zM1 13h14"/></svg><span>Download for Mac</span></a><a href="./intro/" class="film">Watch the film, 86 seconds</a></p>
-  <figure class="flat-only"><img src="/spacelaunch/orb-draws-flowchart.webp" alt="The SpaceLaunch orb was told “Draw a flowchart”, and a coffee order flowchart appears in an app window" width="900" height="783" loading="lazy" decoding="async"></figure>
+  <figure class="still"><img src="/spacelaunch/orb-draws-flowchart.webp" alt="The SpaceLaunch orb was told “Draw a flowchart”, and a coffee order flowchart appears in an app window" width="900" height="783" loading="lazy" decoding="async"></figure>
 </div></header>
 
-<section class="stage" id="see" data-scene="film" aria-labelledby="t1"><div class="pane">
-  <h2 id="t1">Ask once. It does the steps.</h2>
-  <p>The window is a real recording, sped up. The real run took under 40 seconds, from one typed request to a finished flowchart.</p>
-  <p class="quiet">Measured on one Windows 11 laptop with Claude Code, version 0.5.0. The orb and its words are redrawn in 3D.</p>
-  <p class="acts live-only"><button class="btn" id="replay"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3 8a5 5 0 1 0 1.600-3.700M3 2v3h3"/></svg><span>Play it again</span></button></p>
-  <figure class="flat-only"><video src="/spacelaunch/job.mp4" poster="/spacelaunch/chart.webp" controls muted playsinline preload="none" width="405" height="720" aria-label="SpaceLaunch opens a menu in Excalidraw, types the diagram and inserts a flowchart"></video><figcaption>The request: “Draw a flowchart of a coffee order app: 8 short boxes, one yes or no choice. Use Mermaid to Excalidraw. Don’t save it.”</figcaption></figure>
+<section class="part" id="only" aria-labelledby="t1"><div class="pane">
+<h2 id="t1">What you won’t find in Skydive</h2>
+<p class="intro">We looked through OpenAI’s own pages on 27 December 2026 and found none of these. <a href="./skydive-alternative/">See the full comparison</a>.</p>
+<article class="feat" id="teach"><div><h3>Teach it once, then it needs no AI</h3><p>Add “and remember how to do this”. The steps that worked are saved in a small file you can read and change. After that, simple tasks in one app run without an AI, so they cost nothing.</p><p class="say">“Sort the table by revenue, and remember how to do this”</p></div><figure><img src="/spacelaunch/teach-spreadsheet-sort.webp" alt="A sales table sorted by revenue, next to the text file with the saved steps" width="900" height="783" loading="lazy" decoding="async"></figure></article>
+<article class="feat" id="sessions"><div><h3>All your Claude Code sessions in one place</h3><p>Codex and OpenCode too, by voice or by typing. Ask who needs you, start one, tell it more, or hear what it said. <a href="./claude-code-sessions/">How to manage several Claude Code sessions</a>.</p><p class="say">“Who needs me?”</p></div><figure><img src="/spacelaunch/claude-code-codex-opencode-sessions.webp" alt="Codex, Claude Code and OpenCode sessions side by side. The Claude Code session is marked “Needs you”" width="900" height="783" loading="lazy" decoding="async"></figure></article>
+<article class="feat" id="later"><div><h3>Work for later, and every weekday</h3><p>Start a session in two hours, when another one is done, or every weekday at 9. What repeats survives a restart, and if the computer slept, it runs later that day.</p><p class="say">“Every weekday at 9, start Claude in web to run the tests”</p></div><figure><img src="/spacelaunch/schedule-claude-code.webp" alt="A clock that has reached two hours, and a Claude Code session that has run the tests" width="900" height="783" loading="lazy" decoding="async"></figure></article>
+<article class="plain"><h3>Your choice of AI, with no weekly hours</h3>
+<p>SpaceLaunch is free and sets no time limit of its own. You pay only for the AI you choose, and nothing for <a href="./local-skydive/">a local AI model</a>.</p>
+<div class="picks" id="ais" role="group" aria-label="Choose an AI"></div>
+<p class="answer" id="how" aria-live="polite">Your own Claude Code, a ChatGPT plan through Codex, OpenAI, DeepSeek, Grok, OpenRouter and others by key, or a local model.</p></article>
 </div></section>
-
-<section class="stage" id="voice" data-scene="tabs" aria-labelledby="t2"><div class="pane">
-  <h2 id="t2">Say it and it happens</h2>
-  <p>“Scroll down”, “next tab”, “mute”, “search Amazon for a desk lamp”. These voice commands run at once, without an AI.</p>
-  <p class="quiet">Hold the orb and speak, or type. Your voice is turned into text on your own computer.</p>
-  <figure class="flat-only"><img src="/spacelaunch/voice-control-browser.webp" alt="Voice control of a browser: the orb was told “Search Amazon for a desk lamp” and the page shows lamps" width="900" height="783" loading="lazy" decoding="async"></figure>
+<section class="part light" id="tests" aria-labelledby="t2"><div class="pane">
+<!--bench--><h2 id="t2">Timed and filmed: 38 of 39 runs right</h2>
+<p class="intro">13 everyday tasks, each done 3 times with SpaceLaunch 0.15.1. Pick one to see it happen.</p>
+<div class="bench"><table class="runs"><caption>Everyday tasks: runs that were right, and the median time</caption><thead><tr><th scope="col">What was asked</th><th scope="col">Right</th><th scope="col">Median time</th></tr></thead>
+<tbody><tr><th colspan="3" scope="rowgroup">Without an AI</th></tr>
+<tr><th scope="row"><button data-film="open-app" data-said="“Open Calculator”" aria-pressed="false"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 2.8v10.4L12.500 8z"/></svg><span>Open Calculator</span></button></th><td>3 of 3</td><td><b>2.8 s</b></td></tr>
+<tr><th scope="row"><button data-film="open-folder" data-said="“Open the music folder”" aria-pressed="false"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 2.8v10.4L12.500 8z"/></svg><span>Open the music folder</span></button></th><td>3 of 3</td><td><b>2.3 s</b></td></tr>
+<tr><th scope="row"><button data-film="open-youtube" data-said="“Open YouTube”" aria-pressed="false"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 2.8v10.4L12.500 8z"/></svg><span>Open YouTube</span></button></th><td>3 of 3</td><td><b>2.0 s</b></td></tr>
+<tr><th scope="row"><button data-film="search-amazon" data-said="“Search Amazon for a desk lamp”" aria-pressed="false"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 2.8v10.4L12.500 8z"/></svg><span>Search Amazon for a desk lamp</span></button></th><td>3 of 3</td><td><b>0.8 s</b></td></tr>
+<tr><th scope="row"><button data-film="dictate" data-said="“Dictate thanks, see you tomorrow”" aria-pressed="false"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 2.8v10.4L12.500 8z"/></svg><span>Dictate thanks, see you tomorrow</span></button></th><td>3 of 3</td><td><b>1.7 s</b></td></tr>
+<tr><th scope="row"><button data-film="claude-session" data-said="“Start claude in shop site to answer only with the word ready”" aria-pressed="false"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 2.8v10.4L12.500 8z"/></svg><span>Start claude in shop site to answer only with the word ready</span></button></th><td>3 of 3</td><td><b>2.6 s</b></td></tr>
+</tbody>
+<tbody><tr><th colspan="3" scope="rowgroup">Taught once, then without an AI</th></tr>
+<tr><th scope="row"><button data-film="excel-taught" data-said="“Sort the table by revenue, highest to lowest”" aria-pressed="false"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 2.8v10.4L12.500 8z"/></svg><span>Sort the table by revenue, highest to lowest</span></button></th><td>3 of 3</td><td><b>6.0 s</b></td></tr>
+</tbody>
+<tbody><tr><th colspan="3" scope="rowgroup">With an AI, the first time</th></tr>
+<tr><th scope="row"><button data-film="form" data-said="“Fill in the form: name Asha Rao, city Pune, with gift wrap, note thank you, then save the draft”" aria-pressed="false"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 2.8v10.4L12.500 8z"/></svg><span>Fill in the form: name Asha Rao, city Pune, with gift wrap, note thank you, then save the draft</span></button></th><td>3 of 3</td><td><b>6.0 s</b></td></tr>
+<tr><th scope="row"><button data-film="excel-sort" data-said="“Sort the table by revenue, highest to lowest”" aria-pressed="false"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 2.8v10.4L12.500 8z"/></svg><span>Sort the table by revenue, highest to lowest</span></button></th><td>3 of 3</td><td><b>8.5 s</b></td></tr>
+<tr><th scope="row"><button data-film="excel-total" data-said="“Add a total under the revenue column”" aria-pressed="false"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 2.8v10.4L12.500 8z"/></svg><span>Add a total under the revenue column</span></button></th><td>3 of 3</td><td><b>9.2 s</b></td></tr>
+<tr><th scope="row"><button data-film="open-document" data-said="“Open the meeting notes”" aria-pressed="false"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 2.8v10.4L12.500 8z"/></svg><span>Open the meeting notes</span></button></th><td>3 of 3</td><td><b>11.7 s</b></td></tr>
+<tr><th scope="row"><button data-film="word-replace" data-said="“Replace London with Lisbon everywhere in this document”" aria-pressed="false"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 2.8v10.4L12.500 8z"/></svg><span>Replace London with Lisbon everywhere in this document</span></button></th><td>3 of 3</td><td><b>28.7 s</b></td></tr>
+<tr><th scope="row"><button data-film="sort-files" data-said="“Sort these files into the folders Invoices, Photos and Music, only by their names”" aria-pressed="false"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 2.8v10.4L12.500 8z"/></svg><span>Sort these files into the folders Invoices, Photos and Music, only by their names</span></button></th><td class=miss>2 of 3</td><td>61 and 167 s</td></tr>
+</tbody>
+</table>
+<figure class="film-box"><video id="player" controls muted playsinline preload="none" width="1600" height="850"></video><figcaption><span id="playing"></span>Real speed, not cut. The clock starts when the request is sent and stops when the result is really there, checked from outside SpaceLaunch.</figcaption></figure></div>
+<p class="fine">One Windows 11 laptop on 30 December 2026, with nobody at it. Requests were typed, not spoken. The AI was Claude Code with Claude Opus 5.5, and SpaceLaunch was set to act without asking. The films show the middle run, and for sorting files the faster of the two that were right. The third opened a song by accident and got stuck. Private details are blurred.</p>
+<p class="fine"><a href="https://github.com/RitvikDayal/spacelaunch/blob/main/BENCHMARKS.md">Every run, how it was measured, and what it does not tell you</a>.</p><!--/bench-->
 </div></section>
-
-<section class="stage" id="teach" data-scene="file" aria-labelledby="t3"><div class="pane">
-  <h2 id="t3">Teach it once</h2>
-  <p>Add “and remember how to do this”. The steps that worked are saved in a small file you can read and change. Simple tasks in one app can then run without an AI.</p>
-  <p class="picks live-only" id="runs" role="group" aria-label="Choose a run"><button aria-pressed="true">First time</button><button aria-pressed="false">Next time</button></p>
-  <p class="answer live-only" id="runline" aria-live="polite"></p>
-  <figure class="flat-only"><img src="/spacelaunch/teach-spreadsheet-sort.webp" alt="A sales table sorted by revenue, next to the text file with the saved steps" width="900" height="783" loading="lazy" decoding="async"></figure>
+<section class="part" id="does" aria-labelledby="t3"><div class="pane">
+<h2 id="t3">What you can say to it</h2>
+<div class="groups">
+<div class="group"><h3>In any app</h3><dl>
+<div><dt>“Draw a flowchart of a coffee order app”</dt><dd>Your AI does the steps in the window: it clicks, types, scrolls, drags and draws.</dd></div>
+<div><dt>“Move this one below that one”</dt><dd>It knows what your pointer rested on while you spoke. <small>Windows only so far.</small></dd></div>
+<div><dt>“Where do I save this?”</dt><dd>It draws a ring around the place and presses nothing. Choose “Only show me where to click”, and it always works that way.</dd></div>
+<div><dt>“No, press Library first”</dt><dd>Correct it once, and it does it your way from then on.</dd></div>
+</dl></div>
+<div class="group"><h3>At once, without an AI</h3><dl>
+<div><dt>“Scroll down”</dt><dd>Also “next tab”, “go back”, “mute”, “click Settings” and “undo that”.</dd></div>
+<div><dt>“Search Amazon for a desk lamp”</dt><dd>About 50 websites, opened or searched by name.</dd></div>
+<div><dt>“Dictate thanks, see you tomorrow”</dt><dd>Types your words where the cursor is.</dd></div>
+<div><dt>“Go to cell C7”</dt><dd>It comes with skills for 22 apps, from Excel and Gmail to VS Code and Spotify.</dd></div>
+</dl></div>
+<div class="group"><h3>While you do something else</h3><dl>
+<div><dt>“Tell me when this is done”</dt><dd>It watches a window for up to 12 hours, without an AI. <small>Windows only so far.</small></dd></div>
+<div><dt>“When this is done, mail it to Anna”</dt><dd>It waits, and then does the next step. <small>Windows only so far.</small></dd></div>
+<div><dt>Paste a whole list</dt><dd>Up to 20 tasks, done one after another.</dd></div>
+<div><dt>“In 2 hours, start Claude in web”</dt><dd>Good for when a usage limit resets.</dd></div>
+<div><dt>“Tell the web session to add a test”</dt><dd>It goes on, and still knows what you talked about.</dd></div>
+</dl></div>
+<div class="group"><h3>By voice</h3><dl>
+<div><dt>Hands-free</dt><dd>Press once and just talk. Say “stop” and the work ends.</dd></div>
+<div><dt>Talk over its answer</dt><dd>It gets quieter, listens, and takes what you said as the next request.</dd></div>
+<div><dt>Your own names and terms</dt><dd>List them, and it writes them right far more often: 119 of 144, and 47 without the list.</dd></div>
+<div><dt>25 European languages</dt><dd>Your voice becomes text on your own computer.</dd></div>
+</dl></div>
+</div>
+<figure class="wide"><video src="/spacelaunch/job.mp4" poster="/spacelaunch/chart.webp" controls muted playsinline preload="none" width="405" height="720" aria-label="SpaceLaunch opens a menu in Excalidraw, types the diagram and inserts a flowchart"></video><figcaption><b>“Draw a flowchart of a coffee order app.”</b> A real recording, sped up. The real run took under 40 seconds, on one Windows 11 laptop with Claude Code, version 0.5.0.</figcaption></figure>
 </div></section>
-
-<section class="stage" id="sessions" data-scene="crew" aria-labelledby="t4"><div class="pane">
-  <h2 id="t4">All your AI sessions in one place</h2>
-  <p>Claude Code, Codex and OpenCode, by voice or by typing. Ask who needs you, start one, tell it more, or hear what it said.</p>
-  <p class="quiet">They work in the folders you name. <a href="./claude-code-sessions/">How to manage several Claude Code sessions</a>.</p>
-  <figure class="flat-only"><img src="/spacelaunch/claude-code-codex-opencode-sessions.webp" alt="Codex, Claude Code and OpenCode sessions side by side. The Claude Code session is marked “Needs you”" width="900" height="783" loading="lazy" decoding="async"></figure>
-</div></section>
-
-<section class="stage" id="later" data-scene="later" aria-labelledby="t5"><div class="pane">
-  <h2 id="t5">Give it work for later</h2>
-  <p>Tell your AI sessions what to do in two hours, or when another one is done. Good for when a usage limit resets.</p>
-  <p class="quiet">“When the web session is done, start Codex in api.” Leave the orb open. If the computer slept, it starts on waking.</p>
-  <figure class="flat-only"><img src="/spacelaunch/schedule-claude-code.webp" alt="A clock that has reached two hours, and a Claude Code session that has run the tests" width="900" height="783" loading="lazy" decoding="async"></figure>
-</div></section>
-
-<section class="stage" id="ai" data-scene="ai" aria-labelledby="t6"><div class="pane">
-  <h2 id="t6">Bring the AI you already use</h2>
-  <p>SpaceLaunch costs nothing and sets no weekly hours. You pay only for the AI you choose, and nothing for <a href="./local-skydive/">a local AI model</a>.</p>
-  <p class="picks" id="ais" role="group" aria-label="Choose an AI"></p>
-  <p class="answer" id="how" aria-live="polite">Your own Claude Code, a ChatGPT plan through Codex, OpenAI, DeepSeek, Grok, OpenRouter and others by key, or a local model.</p>
-</div></section>
-
-<section class="stage" id="asks" data-scene="ask" aria-labelledby="t7"><div class="pane">
-  <h2 id="t7">It waits for your yes</h2>
-  <p>Send, delete, pay, sign in and close need your yes. So does each app, before the AI sees it.</p>
-  <p class="yn live-only"><button class="btn white" id="yes">Yes, press it</button><button class="btn" id="no">No</button></p>
-  <p class="answer live-only" id="verdict" aria-live="polite"></p>
-  <p class="quiet">Press Esc twice and everything stops. An AI can make mistakes, so stay close for anything you cannot undo.</p>
-  <figure class="flat-only"><img src="/spacelaunch/asks-before-pay.webp" alt="The orb waits beside a Pay button until you say yes" width="900" height="783" loading="lazy" decoding="async"></figure>
-</div></section>
-
-<section class="stage last" id="get" data-scene="get" aria-labelledby="t8"><div class="pane">
+<section class="part" id="asks" aria-labelledby="t4"><div class="pane"><article class="feat"><div><h2 id="t4">It waits for your yes</h2>
+<p>Send, delete, pay, sign in and close need your yes. So does each app, before the AI sees it.</p>
+<p>Password fields are never read or typed into. There is no account and no telemetry.</p>
+<p>Press Esc twice and everything stops. An AI can make mistakes, so stay close for anything you cannot undo.</p></div><figure><img src="/spacelaunch/asks-before-pay.webp" alt="The orb waits beside a Pay button until you say yes" width="900" height="783" loading="lazy" decoding="async"></figure></article></div></section>
+<section class="part get" id="get" aria-labelledby="t8"><div class="pane">
   <h2 id="t8">Get it running</h2>
   <div class="os">
     <div><h3>Windows 11</h3><p>Open <b>spacelaunch-setup-x64.exe</b>. It is not signed, so Windows may warn you. Choose “More info”, then “Run anyway”.</p><a class="btn win" data-goatcounter-click="download-spacelaunch-setup-x64.exe" href="https://github.com/RitvikDayal/spacelaunch/releases/latest/download/spacelaunch-setup-x64.exe"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M1 1h6.6v6.6H1zM8.4 1H15v6.6H8.4zM1 8.4h6.6V15H1zM8.4 8.4H15V15H8.4z"/></svg><span>Download for Windows</span></a></div>
@@ -88,17 +109,13 @@
   </div>
   <p>Then the orb shows you around: your microphone, your AI, and a first try in a text app.</p>
   <div class="cmd"><p role="group" aria-label="Other ways to install"><button type="button" aria-pressed="true" data-cmd="Set up SpaceLaunch from https://ritvikdayal.github.io/spacelaunch/llms.txt">Or ask your AI agent</button><button type="button" aria-pressed="false" data-cmd="irm https://ritvikdayal.github.io/spacelaunch/install.ps1 | iex">Or use PowerShell</button></p><code id="cmd" aria-live="polite">Set up SpaceLaunch from https://ritvikdayal.github.io/spacelaunch/llms.txt</code><button type="button" class="btn small" id="copy" data-goatcounter-click="copy-setup" aria-live="polite">Copy</button></div>
-  <footer><a class="btn small star tight" data-goatcounter-click="star-end" href="https://github.com/RitvikDayal/spacelaunch"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 .9l2.2 4.5 5 .7-3.600 3.500.850 4.900L8 12.200l-4.450 2.300.850-4.900L.8 6.100l5-.7z"/></svg><span>Star on GitHub</span></a><p class="links"><button type="button" popovertarget="what">What is SpaceLaunch?</button><a class="tight" href="./skydive-alternative/">vs Skydive</a><a href="./local-skydive/">Use a local AI model</a><a class="tight" href="./changelog/">What is new</a><a href="https://github.com/RitvikDayal/spacelaunch/blob/main/docs/safety.md#limits">Limits</a><a href="./privacy/">Privacy</a></p>
+  <div class="like"><p>Free and open source. A star helps other people find it.</p><a class="btn small star" data-goatcounter-click="star-end" href="https://github.com/RitvikDayal/spacelaunch"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 .9l2.2 4.5 5 .7-3.600 3.500.850 4.900L8 12.200l-4.450 2.300.850-4.900L.8 6.100l5-.7z"/></svg><span>Star on GitHub</span></a></div>
+  <div class="what"><h2>What is SpaceLaunch?</h2>
+  <p>SpaceLaunch AI is a free, open source AI agent for Windows and Mac. You talk or type, and it works in the apps on your computer. It is an alternative to OpenAI Skydive, and you choose the AI it uses.</p></div>
+  <footer><p class="links"><a href="./skydive-alternative/">Compared with OpenAI Skydive</a><a href="./local-skydive/">Use a local AI model</a><a class="tight" href="./changelog/">What is new</a><a class="tight" href="https://github.com/RitvikDayal/spacelaunch">GitHub</a><a href="https://github.com/RitvikDayal/spacelaunch/blob/main/docs/safety.md#limits">Limits</a><a href="./privacy/">Privacy</a></p>
   <p>Version 0.15.1, MIT licence. No account and no telemetry. Made by <a href="https://github.com/RitvikDayal">Ritvik Dayal</a>. Not affiliated with OpenAI, Anthropic, Excalidraw or any AI named here. <a href="https://www.opensourcealternatives.to"><img src="https://www.opensourcealternatives.to/badge-osa.svg" alt="As seen on Open Source Alternatives" height="20" loading="lazy" style="vertical-align:middle"></a></p></footer>
 </div></section>
 </main>
-<div id="what" popover role="dialog" aria-labelledby="what-t">
-  <h2 id="what-t">What is SpaceLaunch?</h2>
-  <p>SpaceLaunch AI is a free, open source AI agent for Windows and Mac. You talk or type, and it works in the apps on your computer. It is an alternative to OpenAI Skydive, and you choose the AI it uses.</p>
-  <p class="quiet">Looking for rocket launches? This is not that kind of space launch.</p>
-  <button type="button" class="btn small" popovertarget="what" popovertargetaction="hide">Close</button>
-</div>
-<div class="bar" role="group" aria-label="Walkthrough"><button id="pause" aria-label="Pause" title="Pause"><svg class="icon on" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M5.500 3.500v9M10.500 3.500v9"/></svg><svg class="icon off" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M5 2.800v10.400L13.500 8z"/></svg></button><button id="back" aria-label="Back" title="Back"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3.500 10 8 5.500l4.500 4.500"/></svg></button><span id="count" aria-hidden="true"></span><button id="next" aria-label="Next" title="Next"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M3.500 6 8 10.500 12.500 6"/></svg></button></div>
 <script>{ const c = document.querySelector('#cmd'), copy = document.querySelector('#copy'), ways = [...document.querySelectorAll('[data-cmd]')];
 ways.forEach(b => b.onclick = () => { ways.forEach(w => w.setAttribute('aria-pressed', w === b)); c.textContent = b.dataset.cmd; copy.textContent = 'Copy'; });
 copy.onclick = () => navigator.clipboard.writeText(c.textContent).then(() => copy.textContent = 'Copied', () => copy.textContent = 'Press Ctrl+C'); }</script>
