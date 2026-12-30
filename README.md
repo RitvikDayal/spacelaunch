@@ -78,6 +78,7 @@ Claude Code, Codex and OpenCode in one place. See who needs you, tell a session 
 | Sort an Excel table, taught once, then without an AI | 6.0 s |
 | Sort the same table the first time, with Claude | 8.5 s |
 | Replace a word everywhere in Word, with Claude | 28.7 s |
+| Sort 12 files into three folders, with Claude (version 0.15.2) | 47.3 s |
 
 [Watch every task at real speed](https://ritvikdayal.github.io/spacelaunch/#tests). [Every task, what went wrong and how it was measured](BENCHMARKS.md), and [what else was tested](docs/tested.md).
 
