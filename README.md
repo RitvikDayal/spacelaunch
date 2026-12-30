@@ -28,6 +28,8 @@ Hold the orb or **Ctrl+Space**, speak, and let go. Or click the orb and type.
 | "Scroll down", "open YouTube", "next tab" | Done at once, without an AI |
 | "Fill in this form and save it" | Your AI does it in the app in front of you |
 | "Where do I save this?" | Your AI points at the place and presses nothing |
+| "Email bob@example.com, saying see you at noon" | A draft opens in your mail app. It is never sent for you |
+| A pasted list, "1. ... 2. ..." | Up to 20 tasks, done one after another |
 | "When this is done, mail it to Anna" | It waits for that window, then does it (Windows) |
 | "Who needs me?" | It names the AI sessions that wait for you |
 | "Every weekday at 9, start claude in web to run the tests" | A new session starts on time |
@@ -52,7 +54,7 @@ Use the plan you already pay for, your own key, or [a local AI model](https://ri
 
 <picture><source media="(prefers-reduced-motion: reduce)" srcset="docs/media/ask-still.webp"><img src="docs/media/ask.webp" width="100%" alt="The request stops at a gate until Allow is pressed: first to use the app, then before Place order"></picture>
 
-You allow each app before your AI sees it. It asks again before a button that may send, pay or delete, and Esc twice stops everything.
+You allow each app before your AI sees it. It asks again before a button that may send, pay or delete, and Esc twice stops everything. Or choose "Only show me where to click": then it points and explains, and you do the clicking.
 
 ## Teach it once
 
@@ -81,6 +83,8 @@ Our own test with one form in Edge on one Windows 11 PC, version 0.11.2, without
    If Windows warns you the first time, choose "More info", then "Run anyway". On a Mac, allow it in System Settings, under Privacy & Security. [All systems, and building it yourself](docs/install.md).
 2. **Follow the orb.** It tries your microphone, asks which AI to use, and has you practise once.
 3. **Say something.** "Scroll down" is a good start.
+
+Something does not work? [One command](docs/install.md#something-does-not-work) says what is missing and how to fix it.
 
 **Or let your AI agent set it up.** Paste this into Claude Code, Codex or Cursor:
 
