@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use spacelaunch_lines::keys::normalize_key;
 
 use crate::agent::said_in;
-use crate::hand::{Hand, MAX_LINES, SAID_NO, STOPPED, Shown, named, needs_no_look};
+use crate::hand::{Hand, MAX_LINES, SAID_NO, STOPPED, named, needs_no_look};
 use crate::link;
 use crate::mcp::{Session, is_installed, open_exactly, visit};
 use crate::platform;
@@ -245,6 +245,7 @@ pub fn is_plain_no(said: &str) -> bool {
         ))
     });
     static GO_ON: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:don't|do not|never) (?:stop|cancel)\b"));
+    let said = said.replace('\u{2019}', "'");
     let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
     PLAIN.is_match(&said) && !GO_ON.is_match(&said)
 }
@@ -548,7 +549,14 @@ impl Runner {
         let from_home = ribbon.then(|| from_home(lines, |n| hand.count(n))).flatten();
         // The lines can open the private window, or close it.
         let before = platform::has_private(app);
-        let done = hand.act(from_home.as_deref().unwrap_or(lines), Shown::Nothing);
+        let done = match from_home {
+            // On its own, as a task can have all the lines that go in one call.
+            Some(all) => hand.act_taught(&all[..1]).and_then(|out| match all_ok(&out) {
+                true => hand.act_taught(&all[1..]),
+                false => Ok(out),
+            }),
+            None => hand.act_taught(lines),
+        };
         let did = std::mem::take(&mut hand.did);
         if !did.is_empty() {
             link::did(app, &did, before || platform::has_private(app));
@@ -564,9 +572,13 @@ impl Runner {
         if out.contains(SAID_NO) {
             return Ok(NOT_DONE.into());
         }
-        let ok = |l: &str| l.starts_with("ok: ") || l.starts_with("not needed: ");
-        if out.lines().all(ok) { Ok(answer) } else { Err(out) }
+        if all_ok(&out) { Ok(answer) } else { Err(out) }
     }
+}
+
+fn all_ok(out: &str) -> bool {
+    out.lines()
+        .all(|l| l.starts_with("ok: ") || l.starts_with("not needed: "))
 }
 
 /// For what repeats: use this window or none. It goes in front of what was learned.
@@ -721,6 +733,7 @@ mod tests {
             "No, thanks!",
             "No,  thanks!",
             "No, do not do it",
+            "No, don\u{2019}t do it.",
             "Nope",
             "don't do that",
             "Cancel it, please",
@@ -731,6 +744,7 @@ mod tests {
         for goes_on in [
             "No, don't stop",
             "No, don't  stop",
+            "No, don\u{2019}t stop.",
             "Don't cancel it",
             "No, tomorrow",
             "No, the other one",

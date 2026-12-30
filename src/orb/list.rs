@@ -98,10 +98,11 @@ pub fn tasks(request: &str) -> Option<Vec<String>> {
     }
     all.retain(|t| !t.to_lowercase().starts_with("[x]"));
     for t in &mut all {
-        if let Some(open) = t.strip_prefix("[ ] ") {
-            *t = open.into();
+        if let Some(open) = t.strip_prefix("[ ]") {
+            *t = clean(open);
         }
     }
+    all.retain(|t| !t.is_empty());
     Some(all)
 }
 
@@ -130,6 +131,7 @@ mod tests {
                 Some(vec!["go to slide 2.", "delete it"]),
             ),
             ("1. [x] pay rent 2. [ ] mail Bob", Some(vec!["mail Bob"])),
+            ("1. [ ] open Notepad 2. [ ]", Some(vec!["open Notepad"])),
             ("Can you do these: 1. mute 2. scroll", Some(vec!["mute", "scroll"])),
             (
                 "Please do the following: 1. mute 2. scroll",

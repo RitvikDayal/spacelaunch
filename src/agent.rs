@@ -24,6 +24,8 @@ const LEARN_IT: &str = "The user just told you how this is done. If it worked, c
 const MAX_STEPS: usize = 40;
 /// After this many tries in a row that failed, the user is asked instead.
 const MAX_FAILED: usize = 4;
+/// So often in a row it may be told that nothing changes; the first time is after three steps.
+const MAX_STILL: usize = 4;
 /// Old screens are cut to this, so a small context window lasts.
 const OLD_RESULT: usize = 300;
 
@@ -436,6 +438,19 @@ pub(crate) fn is_unfinished(result: &Result<Vec<Value>, String>) -> bool {
     }
 }
 
+/// Whether several steps in a row changed nothing by now. None: it only waited, checked or failed.
+fn is_still(result: &Result<Vec<Value>, String>) -> Option<bool> {
+    let texts = || result.iter().flatten().filter_map(|p| p["text"].as_str());
+    if texts().any(|t| t == crate::mcp::NO_EFFECT) {
+        return Some(true);
+    }
+    let acts = |l: &str| {
+        l.strip_prefix("ok: ")
+            .is_some_and(|l| !l.starts_with("wait") && !l.starts_with("check"))
+    };
+    texts().flat_map(str::lines).any(acts).then_some(false)
+}
+
 /// Whether an answer asks something or says that it did not work, so it claims nothing.
 /// shortcut: in English only; in other languages it costs one more turn.
 fn admits(said: &str) -> bool {
@@ -461,14 +476,14 @@ fn work(
     let (mut why, mut failed) = (None::<String>, 0);
     let mut acted = false;
     let mut unsaved = 0;
-    let (mut unfinished, mut sent_back) = (false, false);
+    let (mut unfinished, mut sent_back, mut still) = (false, false, 0);
     for step in 1..=MAX_STEPS {
         let before = messages.len();
         let mut reply = chat(messages)?;
         if messages.len() > before {
             // The user said more, so what failed or was done twice counts anew.
             (last, why, failed) = ((Value::Null, 0), None, 0);
-            unfinished = false;
+            (unfinished, still) = (false, 0);
         }
         let mut results = Vec::new();
         let (mut only_learned, mut only_lessons) = (true, true);
@@ -511,6 +526,13 @@ fn work(
                 acted |= name == "act" && result.is_ok();
                 if name == "act" {
                     unfinished = !refused && is_unfinished(result);
+                    still = match is_still(result) {
+                        // The user took part.
+                        _ if refused => 0,
+                        Some(true) => still + 1,
+                        Some(false) => 0,
+                        None => still,
+                    };
                 } else if name == "open" && result.is_ok() {
                     unfinished = false;
                 }
@@ -545,7 +567,9 @@ fn work(
         // It answered and saved what it learned in one go, so asking again would add nothing.
         let said = message["content"].as_str().unwrap_or_default().trim().to_string();
         let done = only_learned && !said.is_empty();
-        let again = done && goes_back(&said);
+        // Enough tries to save it.
+        let quits = only_lessons && (unsaved > 1 && !said.is_empty() || unsaved > MAX_FAILED);
+        let again = (done || quits && !said.is_empty()) && goes_back(&said);
         forget(messages);
         messages.push(message);
         let mut screen = None;
@@ -572,9 +596,21 @@ fn work(
                 { "type": "text", "text": now(messages, acted) },
                 { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{data}") } } ] }));
         }
-        if only_lessons && (unsaved > 1 && !said.is_empty() || unsaved > MAX_FAILED) {
+        if quits {
             let sorry = "I could not save the steps for next time. Please check that what you asked for is done.";
             let said = if said.is_empty() { sorry.into() } else { said };
+            messages.push(json!({ "role": "assistant", "content": said }));
+            return Ok(said);
+        }
+        if still >= MAX_STILL {
+            // They can have worked: a saved file or the volume is not in the picture.
+            // What was sent but not seen to arrive did not fail.
+            let why = why.filter(|_| unfinished);
+            let why = why.map_or(String::new(), |w| format!(", and the last one did not work: {w}"));
+            // Not a question that a plain "no" answers: that ends a list of tasks.
+            let said = format!(
+                "My last steps changed nothing that I can see{why}. So I stopped. What do you see, or how do you do this?"
+            );
             messages.push(json!({ "role": "assistant", "content": said }));
             return Ok(said);
         }
@@ -1233,6 +1269,73 @@ mod tests {
     }
 
     #[test]
+    fn steps_that_change_nothing_end_in_a_question() {
+        // What each `act` says, and whether the note is there.
+        let run_with = |say: fn(usize) -> (&'static str, bool)| {
+            let (mut n, mut done) = (0, 0);
+            let answer = run(
+                &mut vec![],
+                false,
+                |_| {
+                    n += 1;
+                    let args = json!({ "app": "x", "lines": [format!("press a{n}")] });
+                    says(match n {
+                        15 => json!({ "content": "It is done." }),
+                        _ => json!({ "tool_calls": [{ "id": "1", "function": { "name": "act", "arguments": args } }] }),
+                    })
+                },
+                |_| {
+                    done += 1;
+                    let (said, noted) = say(done);
+                    let mut parts = vec![json!({ "type": "text", "text": said })];
+                    if noted {
+                        parts.push(json!({ "type": "text", "text": crate::mcp::NO_EFFECT }));
+                    }
+                    if said.contains("the user said no") {
+                        parts.push(json!({ "type": NO }));
+                    }
+                    Ok(parts)
+                },
+            );
+            (answer.unwrap(), n)
+        };
+        let (said, n) = run_with(|_| ("ok: press a", true));
+        assert!(said.ends_with('?') && !said.contains("did not work"), "{said}");
+        assert_eq!(n, MAX_STILL);
+        let n = run_with(|i| ("ok: press a", i != 3)).1;
+        assert_eq!(n, 3 + MAX_STILL, "it changed, so it counts anew");
+        let n = run_with(|i| {
+            if i % 2 == 0 {
+                ("ok: wait 500", false)
+            } else {
+                ("ok: press a", true)
+            }
+        })
+        .1;
+        assert_eq!(n, 2 * MAX_STILL - 1, "waiting changes nothing");
+        let said = run_with(|i| {
+            if i == MAX_STILL {
+                ("ok: a\nFAILED: press b: gone", true)
+            } else {
+                ("ok: a", true)
+            }
+        })
+        .0;
+        assert!(said.contains("did not work: press b: gone"), "{said}");
+        let said = run_with(|_| ("ok: a\nUNCONFIRMED: type x: sent", true)).0;
+        assert!(!said.contains("did not work"), "{said}");
+        let said = run_with(|i| {
+            if i == MAX_STILL {
+                ("FAILED: the user said no", true)
+            } else {
+                ("ok: a", i < MAX_STILL)
+            }
+        })
+        .0;
+        assert_eq!(said, "It is done.", "a no is no reason to ask that");
+    }
+
+    #[test]
     fn other_tools_cannot_fail_forever() {
         let mut n = 0;
         let answer = run(
@@ -1343,6 +1446,33 @@ mod tests {
             },
         );
         assert_eq!((answer.unwrap(), n), ("It is open now.".into(), 3));
+    }
+
+    #[test]
+    fn done_with_a_lesson_that_cannot_be_saved_goes_back_too() {
+        let call =
+            |name: &str| json!({ "id": name, "function": { "name": name, "arguments": "{\"lines\":[\"press a\"]}" } });
+        let mut n = 0;
+        let answer = run(
+            &mut vec![],
+            false,
+            |_| {
+                n += 1;
+                says(match n {
+                    1 => json!({ "tool_calls": [call("act")] }),
+                    2 => json!({ "tool_calls": [call("learn")] }),
+                    3 => {
+                        json!({ "content": "Done! Let me know if you need anything else.", "tool_calls": [call("learn")] })
+                    }
+                    _ => json!({ "content": "It is open now." }),
+                })
+            },
+            |what| match what {
+                Use::Tool("learn", _) => Err("steps must be text".into()),
+                _ => Ok(vec![json!({ "type": "text", "text": "FAILED: press a: gone" })]),
+            },
+        );
+        assert_eq!((answer.unwrap(), n), ("It is open now.".into(), 4));
     }
 
     #[test]
