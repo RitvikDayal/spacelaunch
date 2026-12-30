@@ -51,6 +51,30 @@ fn app(name: &str, found: Result<bool, String>, program: &str, needs: Option<&st
     }
 }
 
+/// Where a hint can be pasted.
+const SHELL: &str = if cfg!(windows) { " in PowerShell" } else { "" };
+
+/// How to run this in a terminal. The installer does not put the program on the PATH.
+fn command(what: &str) -> String {
+    let me = std::env::current_exe().map_or("spacelaunch".into(), |p| p.display().to_string());
+    in_terminal(&me, what)
+}
+
+fn in_terminal(me: &str, what: &str) -> String {
+    // Between single quotes a shell leaves every other character as it is.
+    match cfg!(windows) {
+        // PowerShell takes the curly ones for the same.
+        true => {
+            let quotes = ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'];
+            let me = quotes
+                .iter()
+                .fold(me.to_string(), |me, q| me.replace(*q, &format!("{q}{q}")));
+            format!("& '{me}' {what}")
+        }
+        false => format!("'{}' {what}", me.replace('\'', r"'\''")),
+    }
+}
+
 fn ai(settings: &Config, name: &str) -> Finding {
     let agent = match settings.agent(name) {
         Ok((_, a)) => a,
@@ -149,7 +173,10 @@ pub fn run() -> (String, bool) {
     let settings = match config::load() {
         Ok(s) => s,
         Err(e) => {
-            all.push(wrong("Settings", format!("{e}. Open them with: spacelaunch settings")));
+            all.push(wrong(
+                "Settings",
+                format!("{e}. Open them{} with: {}", SHELL, command("settings")),
+            ));
             return report(&all);
         }
     };
@@ -170,8 +197,8 @@ pub fn run() -> (String, bool) {
         ));
     }
     all.push(fine(match link::is_open() {
-        true => "The orb is open",
-        false => "The orb is closed. Open it with: spacelaunch orb",
+        true => "The orb is open".to_string(),
+        false => format!("The orb is closed. Open it{} with: {}", SHELL, command("orb")),
     }));
     report(&all)
 }
@@ -186,6 +213,18 @@ mod tests {
         assert!(!ok && text.ends_with("1 thing to fix."), "{text}");
         assert!(text.contains("ok       Settings\nMISSING  Microphone\n         Connect one.\n"));
         assert!(report(&[fine("Settings")]).1);
+    }
+
+    #[test]
+    fn a_hint_can_be_pasted_into_a_terminal() {
+        let hint = in_terminal("/R&D/Pat O'Brien/spacelaunch", "orb");
+        let wanted = match cfg!(windows) {
+            true => "& '/R&D/Pat O''Brien/spacelaunch' orb",
+            false => r"'/R&D/Pat O'\''Brien/spacelaunch' orb",
+        };
+        assert_eq!(hint, wanted);
+        let curly = in_terminal("/O\u{2019}Brien", "orb");
+        assert_eq!(curly.matches('\u{2019}').count(), 1 + usize::from(cfg!(windows)));
     }
 
     #[test]

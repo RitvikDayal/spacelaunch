@@ -4,7 +4,20 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+## 0.15.1 (2026-12-30)
+
+Tasks that you taught it are done to their end, also when they take longer than 8 seconds.
+
+**Better**
+- When several steps in a row change nothing that it can see, an AI with an API key or a local model stops and asks you what you see or how to do it.
+
 **Fixed**
+- What you ask while the last task of a list runs now waits for it, as the rest of the list does. An empty box in a numbered list is no task, and "No, don’t do it" ends the list with a curly apostrophe too.
+- "Open mailto:bob@example.com saying ..." waits until you have finished speaking before it opens the draft.
+- An AI with an API key that says "done" after a failed step is sent back also when it could not save what it learned.
+- The hints of `spacelaunch doctor` can be pasted into PowerShell, or a terminal on Mac and Linux, as they are: they name the full path, because the installer does not make `spacelaunch` a command of its own.
+- A task it has learned is done to its end when it takes longer than 8 seconds. Before, the rest was left out and the request went to your AI, for example when sorting a table in Excel.
+- What you say with a pause while a learned task runs waits until it is done. Before, your AI could begin in the middle of it.
 - Linux: a newer zbus, the library for talking to the desktop, with a fix for a security notice (RUSTSEC-2026-0740). Before, another program of yours could cut that connection.
 
 ## 0.15.0 (2026-12-30)

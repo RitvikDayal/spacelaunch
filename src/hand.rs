@@ -30,6 +30,8 @@ const LINE_TIMEOUT: Duration = Duration::from_secs(10);
 /// No new line starts after this, so a call ends before clients give up on it.
 /// Clients wait 60 s: this, one question (40 s) and one line (10 s) fit.
 const BATCH: Duration = Duration::from_secs(8);
+/// For a task the user taught: nobody gives up on it, and each line has its own limit.
+const TAUGHT: Duration = Duration::from_secs(600);
 /// How long a named control may take to show up.
 const APPEARS: Duration = Duration::from_secs(3);
 /// How long a page may take to list its controls.
@@ -1009,6 +1011,15 @@ impl Hand {
     /// Run lines in order; stops at the first that fails. Returns what happened.
     /// `shown`: the model has the last screen, so #N and coordinates mean something.
     pub fn act(&mut self, raw: &[String], shown: Shown) -> Result<String, String> {
+        self.act_within(BATCH, raw, shown)
+    }
+
+    /// The same for a task that was taught: all of it, however long it takes.
+    pub fn act_taught(&mut self, raw: &[String]) -> Result<String, String> {
+        self.act_within(TAUGHT, raw, Shown::Nothing)
+    }
+
+    fn act_within(&mut self, limit: Duration, raw: &[String], shown: Shown) -> Result<String, String> {
         if raw.is_empty() || raw.len() > MAX_LINES {
             return Err(format!("send 1 to {MAX_LINES} lines"));
         }
@@ -1017,7 +1028,7 @@ impl Hand {
         let steps = steps
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("{e}. Nothing was run"))?;
-        self.run_all(steps.into_iter().map(Ok), BATCH)
+        self.run_all(steps.into_iter().map(Ok), limit)
     }
 
     /// The same for lines that are still being written: each runs once it is there.
