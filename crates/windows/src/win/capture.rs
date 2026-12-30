@@ -195,6 +195,9 @@ impl Stream {
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d.winrt, FORMAT, FRAMES, size)
             .map_err(err("frame pool"))?;
         let session = pool.CreateCaptureSession(&item).map_err(err("session"))?;
+        // Its busy ring would count as a change in the app. Windows before 2004 has no such
+        // switch, and there it stays.
+        let _ = session.SetIsCursorCaptureEnabled(false);
         session.StartCapture().map_err(err("start"))?;
         Ok(Stream {
             item,
