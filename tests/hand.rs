@@ -1494,3 +1494,18 @@ fn a_line_that_could_not_be_read_counts_as_not_done() {
     let out = r.hand.act_as_written(&mut lines, Shown::Picture).unwrap();
     assert!(out.contains("ok: wait 1\nFAILED: "), "{out}");
 }
+
+#[test]
+fn a_taught_task_is_done_to_its_end_however_long_it_takes() {
+    let lines = ["wait 4500", "wait 4500", "press \"Bold\""].map(String::from);
+    let mut r = rig(true);
+    let out = r.hand.act_taught(&lines).unwrap();
+    assert!(
+        out.ends_with("ok: press \"Bold\"\n") && !out.contains("NOT RUN"),
+        "{out}"
+    );
+    // An AI's app would give up on such a call.
+    let mut r = rig(true);
+    let out = r.hand.act(&lines, Shown::Nothing).unwrap();
+    assert!(out.contains("NOT RUN: press"), "{out}");
+}

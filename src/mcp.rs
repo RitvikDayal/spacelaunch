@@ -157,7 +157,7 @@ pub struct Session {
     /// The process that the hand is for.
     process: u32,
     /// The app after the last steps, and how many in a row left it like that.
-    still: Option<(Look, usize)>,
+    still: Option<(Look, Look, usize)>,
     /// The app where `share` ended up in another window than before, until the AI is told.
     moved: Option<String>,
     /// The apps with a window when this request first acted, and those the AI was told of since.
@@ -829,12 +829,20 @@ fn beside(new: &[String]) -> Option<String> {
 /// Whether this many steps in a row have changed nothing.
 const MOST_STILL: usize = 3;
 /// Not "FAILED": copying or saving changes nothing that can be seen.
-const NO_EFFECT: &str = "NOTE: the last steps changed nothing that can be seen in this window. If they should have, do not repeat them: try another way, or tell the user what stops you.";
+pub const NO_EFFECT: &str = "NOTE: the last steps changed nothing that can be seen in this window. If they should have, do not repeat them: try another way, or tell the user what stops you.";
 
-fn count_still(still: &mut Option<(Look, usize)>, now: &Look) -> bool {
-    let same = still.as_ref().filter(|(l, _)| l.is_same(now)).map_or(0, |(_, n)| n + 1);
-    *still = Some((now.clone(), same));
-    same >= MOST_STILL
+fn count_still(still: &mut Option<(Look, Look, usize)>, now: &Look) -> bool {
+    // Held against the first one too, so small changes add up.
+    if let Some((_, last, same)) = still
+        .as_mut()
+        .filter(|(first, last, _)| last.is_same(now) && first.is_same(now))
+    {
+        last.clone_from(now);
+        *same += 1;
+        return *same >= MOST_STILL;
+    }
+    *still = Some((now.clone(), now.clone(), 0));
+    false
 }
 
 /// `act`, while the model still writes the lines.
@@ -909,7 +917,7 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
                     let now = platform::apps()?;
                     done += &format!(" It is in the browser. Open apps now:\n{}", now.join("\n"));
                     if let Some(known) = &mut s.around {
-                        known.extend(now);
+                        *known = now;
                     }
                 }
                 return Ok(vec![text(done)]);
@@ -930,9 +938,9 @@ fn use_tool(s: &mut Session, images: bool, name: &str, args: &Value) -> Result<V
             // Its window is there, but still empty.
             std::thread::sleep(Duration::from_millis(500));
             let now = platform::apps()?;
-            // This answer tells of them.
+            // This answer tells of them, and one that was closed is news again.
             if let Some(known) = &mut s.around {
-                known.extend(now.iter().cloned());
+                known.clone_from(&now);
             }
             let new = if now == before {
                 " No new app has shown up: it was open already, maybe under another name, or is still starting."
