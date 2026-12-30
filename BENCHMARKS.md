@@ -27,6 +27,20 @@ SpaceLaunch 0.15.1, the public Windows file, on 30 December 2026. 38 of 39 runs 
 
 Every run is in [`bench/results/0.15.1-everyday-windows.json`](bench/results/0.15.1-everyday-windows.json).
 
+### Sorting files again, with 0.15.2
+
+Sorting files failed once with 0.15.1. Version 0.15.2 fixes how SpaceLaunch presses files in File Explorer, so we did this task three more times on the same day, with the public Windows file:
+
+| What was asked | Right | Median | Fastest | Slowest |
+|---|---:|---:|---:|---:|
+| Sort these files into the folders Bills, Shots and Songs, only by their names | 3 of 3 | 47.3 s | 37.4 s | 50.8 s |
+
+- The 12 files are the same. The folder names are new, so the request is not word for word the one above.
+- In the 47.3-second run, the AI said that it had moved five photos and five songs. There were four of each, and all were in the right folder.
+- We stopped one more run after about a minute, because the PC was needed. It is in the results file, marked as not counted.
+
+Every run is in [`bench/results/0.15.2-sort-files-windows.json`](bench/results/0.15.2-sort-files-windows.json).
+
 ### How it was done
 
 - One laptop: Windows 11, Intel Core Ultra 9 275HX. Nobody touched it during the runs, and every run was filmed.
@@ -37,7 +51,7 @@ Every run is in [`bench/results/0.15.1-everyday-windows.json`](bench/results/0.1
 
 ### What went wrong
 
-- **Sorting files failed once in three runs.** A double-click opened a song instead of a folder, and the AI could not close the player. In another run it opened files by accident too, and needed 167 seconds. The best run took 61.
+- **Sorting files failed once in three runs.** A double-click opened a song instead of a folder, and the AI could not close the player. In another run it opened files by accident too, and needed 167 seconds. The best run took 61. [Fixed in 0.15.2](#sorting-files-again-with-0152).
 - **The Word task was done twice.** In the first round, our check took a message box of Word for a wrong result in one of three runs, although all words were replaced. We corrected the check and did all three runs again. The first round is in the results file, marked as not counted.
 - **The document task was done twice too.** In the first round, our clock stopped when the window of Word appeared, while Word still showed an old preview. The check now reads the text in Word, and the times here are from three new runs.
 - **Putting something in the cart at Amazon was left out.** The site asked for a check that is meant for people.

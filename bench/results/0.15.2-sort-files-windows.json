@@ -1,0 +1,42 @@
+{
+ "date": "2026-12-30",
+ "version": "0.15.2",
+ "sha256": "8543d39498aae2610a3fc5809b80ca582267119d54f40b4075a6a4512bbc135b",
+ "windows": "10.0.26300",
+ "cpu": "Intel(R) Core(TM) Ultra 9 275HX",
+ "ai": "Claude Code 2.1.351, default model Claude Opus 5.5",
+ "mode": "no-ask",
+ "runs": [
+  {
+   "task": "sort-files",
+   "run": 1,
+   "said": "sort these files into the folders Bills, Shots and Songs, only by their names",
+   "ok": true,
+   "seconds": 50.78
+  },
+  {
+   "task": "sort-files",
+   "run": 2,
+   "said": "sort these files into the folders Bills, Shots and Songs, only by their names",
+   "ok": true,
+   "seconds": 47.28
+  },
+  {
+   "task": "sort-files",
+   "run": 3,
+   "said": "sort these files into the folders Bills, Shots and Songs, only by their names",
+   "ok": true,
+   "seconds": 37.38
+  }
+ ],
+ "not_counted": [
+  {
+   "task": "sort-files",
+   "run": 2,
+   "said": "sort these files into the folders Bills, Shots and Songs, only by their names",
+   "ok": null,
+   "seconds": null,
+   "why": "stopped by us after about a minute, because the PC was needed; done again as run 2"
+  }
+ ]
+}
