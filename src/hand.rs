@@ -1451,11 +1451,9 @@ impl Hand {
             return Err(format!("at most {} marks", link::MOST_MARKS));
         }
         let now = self.view()?;
-        let old = self.seen.take().ok_or("look first")?;
-        let view = self.seen.insert(now);
         let of = Places {
-            old: &old,
-            view,
+            old: self.seen.as_ref().ok_or("look first")?,
+            view: &now,
             shown,
             thousandths: self.thousandths,
         };
@@ -1463,6 +1461,8 @@ impl Hand {
         let middle = [(left + right) / 2.0, (top + bottom) / 2.0];
         let ring = (right - middle[0]).max(bottom - middle[1]);
         let marks = more.iter().map(|m| of.mark(m)).collect::<Result<Vec<_>, _>>()?;
+        // Not before: with an error the AI gets no new picture.
+        self.seen = Some(now);
         link::point(&shorten(text), middle, ring, &marks);
         Ok((middle, ring))
     }
@@ -2073,7 +2073,10 @@ impl Hand {
                     _ => vec![(x, y)],
                 };
                 if ends.into_iter().any(|(x, y)| list_moved(&seen, &now, x, y)) {
-                    return Err("the list moved, so something else is at that point now; look again".into());
+                    return Err(
+                        "the list changed, so something else can be at that point now; look again, or use its name"
+                            .into(),
+                    );
                 }
                 let under = now.at(x, y);
                 let drag = matches!(line, Line::Drag { .. });
@@ -2324,20 +2327,17 @@ fn address(elements: &[AxElement]) -> Vec<Option<&str>> {
     fields.map(|e| e.value.as_deref()).collect()
 }
 
-/// Whether a list went up or down under this point, so that another file or message is there.
-/// One that only has another name stays: some names hold a time that goes on.
+/// Whether something else of a list is under this point than before, such as the next file.
+/// Also one of two with the same name, when there is another number of them now.
 fn list_moved(was: &View, now: &View, x: i64, y: i64) -> bool {
     let row = |v: &View| {
         let mut under = v.at(x, y).into_iter();
         let row = under.find(|e| e.role == "row" && !risk::names(e).is_empty());
         row.map(risk::describe)
     };
-    let has = |v: &View, name: &String| v.elements.iter().any(|e| e.role == "row" && risk::describe(e) == *name);
-    match (row(was), row(now)) {
-        (None, None) => false,
-        (Some(a), Some(b)) => a != b && (has(now, &a) || has(was, &b)),
-        _ => true,
-    }
+    let (a, b) = (row(was), row(now));
+    let count = |v: &View| v.elements.iter().filter(|e| Some(risk::describe(e)) == a).count();
+    a != b || a.is_some() && count(was) != count(now)
 }
 
 /// Whether the browser says that a page is on its way: a button above the page
