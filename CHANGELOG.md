@@ -4,6 +4,10 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+## 0.15.2 (2026-12-30)
+
+Working with files in File Explorer: nothing is opened by accident, and whole groups are moved at once.
+
 **Better**
 - Your AI moves groups of files in File Explorer in one go: it is told how with the app.
 
