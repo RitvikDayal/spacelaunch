@@ -1,6 +1,8 @@
 # file-explorer
 
-The address bar takes a path or a name such as shell:Downloads: `press ctrl+l`, `type`, `press Enter`. `double "Name"` opens a file or folder.
+The address bar takes a path or a name such as shell:Downloads: `press ctrl+l`, `type`, `press Enter`. `double "Name"` opens a file or folder; `press "Name"` only selects it.
+
+To move files, put whole groups into one call, up to 20 lines, and look once after it. In details view (`press ctrl+shift+6`) the files are below each other: `press "first file"`, `press shift+down` for each file right below it that goes along, `press ctrl+x`, `double "Folder"`, `press ctrl+v`, `press alt+up`, then the next group the same way. A group is at most 15 files; make as many as you need. Make missing folders first.
 
 ## new folder / make new folder / create new folder
 press ctrl+shift+n

@@ -37,8 +37,18 @@ The tools for an AI app start in about 30 ms and take 3 MB of memory before they
 
 ## Something does not work
 
+On Windows, after the installer, in PowerShell:
+
 ```
-spacelaunch doctor
+& "$env:LOCALAPPDATA\Programs\SpaceLaunch\spacelaunch.exe" doctor
 ```
+
+On a Mac, in Terminal:
+
+```
+/Applications/SpaceLaunch.app/Contents/MacOS/spacelaunch doctor
+```
+
+If it is somewhere else, for example because you built it yourself (on a Mac that is `target/macos/SpaceLaunch.app/Contents/MacOS/spacelaunch`), use that path. Version 0.15.0 writes only `spacelaunch` in its hints, such as `spacelaunch settings`: put the same full path there.
 
 It says what is missing and how to fix it: the settings, your AI and whether its key or server answers, the microphone, the speech model and, on a Mac, the permissions. It sends no picture of your screen and asks no AI anything. Whether Claude Code or Codex is signed in, it cannot see: start them once in a terminal.

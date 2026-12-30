@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use spacelaunch_lines::keys::normalize_key;
 
 use crate::agent::said_in;
-use crate::hand::{Hand, MAX_LINES, SAID_NO, STOPPED, named, needs_no_look};
+use crate::hand::{Hand, MAX_LINES, SAID_NO, STOPPED, Shown, named, needs_no_look};
 use crate::link;
 use crate::mcp::{Session, is_installed, open_exactly, visit};
 use crate::platform;
@@ -481,7 +481,10 @@ impl Runner {
             Plan::Press(names) => {
                 let name = self.on_screen(app, &names, |n| n == 1, LISTED)?.ok_or("")?;
                 let line = format!("press {}", json!(name));
-                return self.act(app, &[line], format!("Pressed {name}."));
+                // The user said just this, so a file that is only selected is done.
+                return self.act_with(app, format!("Pressed {name}."), |hand| {
+                    hand.act(&[line], Shown::Nothing)
+                });
             }
             Plan::Open(name) => {
                 if !is_installed(&name) {
@@ -543,20 +546,31 @@ impl Runner {
     }
 
     fn act(&mut self, app: &str, lines: &[String], answer: String) -> Result<String, String> {
+        let ribbon = RIBBON.iter().any(|r| app.eq_ignore_ascii_case(r));
+        self.act_with(app, answer, |hand| {
+            let ribbon = ribbon && hand.look().is_ok();
+            match ribbon.then(|| from_home(lines, |n| hand.count(n))).flatten() {
+                // On its own, as a task can have all the lines that go in one call.
+                Some(all) => hand.act_taught(&all[..1]).and_then(|out| match all_ok(&out) {
+                    true => hand.act_taught(&all[1..]),
+                    false => Ok(out),
+                }),
+                None => hand.act_taught(lines),
+            }
+        })
+    }
+
+    fn act_with(
+        &mut self,
+        app: &str,
+        answer: String,
+        run: impl FnOnce(&mut Hand) -> Result<String, String>,
+    ) -> Result<String, String> {
         // Only names are used, so nothing depends on an older screen.
         let hand = attach(&mut self.session, &self.only, app)?;
-        let ribbon = RIBBON.iter().any(|r| app.eq_ignore_ascii_case(r)) && hand.look().is_ok();
-        let from_home = ribbon.then(|| from_home(lines, |n| hand.count(n))).flatten();
         // The lines can open the private window, or close it.
         let before = platform::has_private(app);
-        let done = match from_home {
-            // On its own, as a task can have all the lines that go in one call.
-            Some(all) => hand.act_taught(&all[..1]).and_then(|out| match all_ok(&out) {
-                true => hand.act_taught(&all[1..]),
-                false => Ok(out),
-            }),
-            None => hand.act_taught(lines),
-        };
+        let done = run(hand);
         let did = std::mem::take(&mut hand.did);
         if !did.is_empty() {
             link::did(app, &did, before || platform::has_private(app));

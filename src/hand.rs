@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use spacelaunch_client_core::backend::Capture;
+use spacelaunch_client_core::backend::{Capture, SELECTED_FILE};
 use spacelaunch_client_core::lines::{self, Line};
 use spacelaunch_client_core::media;
 use spacelaunch_client_core::privacy::{CaptureScope, TargetBinding};
@@ -72,6 +72,9 @@ const SOON: Duration = Duration::from_millis(40);
 const YOUNG: Duration = Duration::from_millis(100);
 /// How long Enter may take to do something, such as a search.
 const ENTER_WORKS: Duration = Duration::from_millis(500);
+/// How long a folder may take to open before the next line goes on. A file that opens in
+/// another app changes nothing here, and then all of it passes.
+const FOLDER_OPENS: Duration = Duration::from_millis(1500);
 /// How long a page may take to come, once the browser is at it.
 const PAGE_COMES: Duration = Duration::from_secs(4);
 /// How long to wait for the user to let go of Ctrl and the like.
@@ -684,6 +687,10 @@ pub fn shown_as(raw: &str) -> String {
     if ["open", "delegate", "sessions"].contains(&raw) {
         return raw.into();
     }
+    if let Some(file) = raw.strip_prefix("select ") {
+        let as_pressed = shown_as(&format!("press {file}"));
+        return as_pressed.replacen("press ", "select ", 1);
+    }
     if let Some((name, what)) = by_name(raw) {
         // The keys of a number pad on the screen: a PIN.
         if is_one(name.trim()) {
@@ -804,6 +811,10 @@ pub struct Hand {
     worked: VecDeque<String>,
     /// A menu that takes letters was opened with Alt.
     menu: bool,
+    /// A task that the user taught runs, without an AI that sees what comes of it.
+    taught: bool,
+    /// The last press only selected a file or folder.
+    only_selected: bool,
     /// Every line that worked since this was last taken, by name where there is one.
     pub did: Vec<String>,
     /// The user said no to something since this was last taken. The text of an
@@ -859,6 +870,8 @@ impl Hand {
             count: 0,
             worked: VecDeque::new(),
             menu: false,
+            taught: false,
+            only_selected: false,
             did: vec![],
             said_no: false,
             private: false,
@@ -1016,7 +1029,10 @@ impl Hand {
 
     /// The same for a task that was taught: all of it, however long it takes.
     pub fn act_taught(&mut self, raw: &[String]) -> Result<String, String> {
-        self.act_within(TAUGHT, raw, Shown::Nothing)
+        self.taught = true;
+        let done = self.act_within(TAUGHT, raw, Shown::Nothing);
+        self.taught = false;
+        done
     }
 
     fn act_within(&mut self, limit: Duration, raw: &[String], shown: Shown) -> Result<String, String> {
@@ -1097,7 +1113,7 @@ impl Hand {
         let mut out = String::new();
         let started = Instant::now();
         let mut steps = steps.peekable();
-        let mut before_enter = None;
+        let mut before_enter: Option<(View, Instant, Option<String>)> = None;
         // What was there before the last line, when that can lead to another page.
         let mut leaves: Option<(Vec<AxElement>, Option<platform::Bar>)> = None;
         // Typed text that showed up once: the next look tells whether it stayed.
@@ -1123,9 +1139,9 @@ impl Hand {
             // Escape must not close a search that Enter only just started. Only now, as
             // an AI may still be writing the next line when this one runs.
             if !matches!(step, Step::Line(Line::Wait { .. }, _))
-                && let Some((before, sent)) = before_enter.take()
+                && let Some((before, sent, opens)) = before_enter.take()
             {
-                self.let_work(&before, sent);
+                self.let_work(&before, sent, opens.as_deref());
             }
             let step = match step {
                 Step::Draw(strokes) => match self.draw(&strokes) {
@@ -1185,15 +1201,21 @@ impl Hand {
             let bar = leads.then(|| platform::bar(&self.app)).flatten();
             let allowed = self.permit(&line, &cmd);
             let may = allowed.is_ok();
-            let look = match is_enter && may {
+            // Of the row, so that a word that is double-clicked waits for nothing.
+            let opens = match (&line, &self.seen) {
+                (Line::Double { x, y }, Some(v)) => v.at(*x, *y).into_iter().find(|e| e.role == "row"),
+                _ => None,
+            };
+            let opens = opens.map(risk::describe);
+            let look = match (is_enter || opens.is_some()) && may {
                 // Another look here would leave time for a dialog that nobody checked.
                 true if seq(self) != last => self.last_view().ok(),
                 true => self.now().ok(),
                 false => None,
             };
             let leaves_page = match &look {
-                Some(look) => Some(look.elements.clone()),
-                None => on_link,
+                Some(look) if is_enter => Some(look.elements.clone()),
+                _ => on_link,
             };
             leaves = leaves_page.filter(|_| may && leads).map(|before| (before, bar));
             let ran = allowed.and_then(|()| self.run(&sent, &line, &cmd));
@@ -1202,7 +1224,7 @@ impl Hand {
             }
             // A short wait in between does not replace it.
             if let Some(look) = look {
-                before_enter = Some((look, Instant::now()));
+                before_enter = Some((look, Instant::now(), opens));
             }
             // Only a line that ran opens or closes a menu.
             if ran.is_ok()
@@ -1272,7 +1294,11 @@ impl Hand {
         if arrived {
             *out += &format!("ok: {r}\n");
             self.note_worked(r);
-            self.did.push(t.by_name);
+            // As steps for later this would stop at the file, so it is not one to learn.
+            self.did.push(match std::mem::take(&mut self.only_selected) {
+                true => t.by_name.replacen("press ", "select ", 1),
+                false => t.by_name,
+            });
         } else {
             *out += &format!(
                 "UNCONFIRMED: {r}: sent, but the app does not show that text. Check the screenshot.\n{}",
@@ -1320,9 +1346,10 @@ impl Hand {
     }
 
     /// Wait until Enter did something and the app is quiet again. An app takes
-    /// keys in later than a look, so one look says nothing.
-    fn let_work(&mut self, before: &View, sent: Instant) {
-        let until = sent + ENTER_WORKS;
+    /// keys in later than a look, so one look says nothing. `opens`: it was a double-click
+    /// on this row, which is gone once the folder shows what is in it.
+    fn let_work(&mut self, before: &View, sent: Instant, opens: Option<&str>) {
+        let until = sent + opens.map_or(ENTER_WORKS, |_| FOLDER_OPENS);
         let mut last = before.clone();
         while Instant::now() < until {
             std::thread::sleep(SOON);
@@ -1331,7 +1358,11 @@ impl Hand {
                 Err(_) if self.client.stopped() => return,
                 Err(_) => continue,
             };
-            if !now.same_as(before) && now.same_as(&last) {
+            let worked = match opens {
+                Some(row) => !now.elements.iter().any(|e| risk::describe(e) == row),
+                None => !now.same_as(before),
+            };
+            if worked && now.same_as(&last) {
                 return;
             }
             last = now;
@@ -1451,11 +1482,9 @@ impl Hand {
             return Err(format!("at most {} marks", link::MOST_MARKS));
         }
         let now = self.view()?;
-        let old = self.seen.take().ok_or("look first")?;
-        let view = self.seen.insert(now);
         let of = Places {
-            old: &old,
-            view,
+            old: self.seen.as_ref().ok_or("look first")?,
+            view: &now,
             shown,
             thousandths: self.thousandths,
         };
@@ -1463,6 +1492,8 @@ impl Hand {
         let middle = [(left + right) / 2.0, (top + bottom) / 2.0];
         let ring = (right - middle[0]).max(bottom - middle[1]);
         let marks = more.iter().map(|m| of.mark(m)).collect::<Result<Vec<_>, _>>()?;
+        // Not before: with an error the AI gets no new picture.
+        self.seen = Some(now);
         link::point(&shorten(text), middle, ring, &marks);
         Ok((middle, ring))
     }
@@ -1657,7 +1688,9 @@ impl Hand {
             return false;
         };
         let is = |n: u32, fits: fn(&AxElement) -> bool| view.elements.iter().any(|e| e.n == Some(n) && fits(e));
-        is(*n, risk::searches) && view.named(name, true).is_ok_and(|field| is(field, risk::is_search))
+        // A folder called "Search exports" is none.
+        let is_button = |e: &AxElement| e.role != "row" && risk::searches(e);
+        is(*n, is_button) && view.named(name, true).is_ok_and(|field| is(field, risk::is_search))
     }
 
     /// Keep what was typed since the last Return, for the shell-text rule.
@@ -1935,7 +1968,12 @@ impl Hand {
                         self.just_typed = self.just_filled || matches!(line, Line::Type { .. });
                     }
                 }
-                return if result.ok {
+                // Up to 0.15.1 a press opened it, and the lines after it are for in there:
+                // "delete" would take what is around it instead.
+                self.only_selected = result.observed.as_ref().is_some_and(|o| o["via"] == SELECTED_FILE);
+                return if result.ok && self.taught && self.only_selected {
+                    Err("it is only selected; double opens it, if that is meant".into())
+                } else if result.ok {
                     Ok(())
                 } else {
                     Err(explain(&result.error.unwrap_or_default()))
@@ -2068,6 +2106,16 @@ impl Hand {
                     return Ok(None);
                 }
                 let (x, y) = line.point().ok_or("no point")?;
+                let ends = match *line {
+                    Line::Drag { x2, y2, .. } => vec![(x, y), (x2, y2)],
+                    _ => vec![(x, y)],
+                };
+                if ends.into_iter().any(|(x, y)| list_moved(&seen, &now, x, y)) {
+                    return Err(
+                        "the list changed, so something else can be at that point now; look again, or use its name"
+                            .into(),
+                    );
+                }
                 let under = now.at(x, y);
                 let drag = matches!(line, Line::Drag { .. });
                 self.in_text = !drag && under.first().is_some_and(|el| edits(el));
@@ -2315,6 +2363,19 @@ fn above(elements: &[AxElement]) -> impl Iterator<Item = &AxElement> {
 fn address(elements: &[AxElement]) -> Vec<Option<&str>> {
     let fields = above(elements).filter(|e| ["textfield", "combobox"].contains(&&*e.role));
     fields.map(|e| e.value.as_deref()).collect()
+}
+
+/// Whether something else of a list is under this point than before, such as the next file.
+/// Also one of two with the same name, when there is another number of them now.
+fn list_moved(was: &View, now: &View, x: i64, y: i64) -> bool {
+    let row = |v: &View| {
+        let mut under = v.at(x, y).into_iter();
+        let row = under.find(|e| e.role == "row" && !risk::names(e).is_empty());
+        row.map(risk::describe)
+    };
+    let (a, b) = (row(was), row(now));
+    let count = |v: &View| v.elements.iter().filter(|e| Some(risk::describe(e)) == a).count();
+    a != b || a.is_some() && count(was) != count(now)
 }
 
 /// Whether the browser says that a page is on its way: a button above the page
