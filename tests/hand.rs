@@ -81,6 +81,16 @@ impl Accessibility for Interrupted {
         let posted = (self.8)();
         if posted > 0 && self.6.get() > 0 {
             self.6.set(self.6.get() - 1);
+            let mut tree = self.5.borrow_mut();
+            let is_row = tree[0].children[0].role == "row";
+            if is_row && self.6.get() == 7 {
+                // Something else in the list, before the folder opens.
+                tree[0].children[1].title = Some("another file".into());
+            }
+            if is_row && self.6.get() == 0 {
+                tree[0].children[0].title = Some("in the folder".into());
+            }
+            drop(tree);
             if self.6.get() == 0 {
                 self.5.borrow_mut()[0].children[0].value = Some("found".into());
                 self.7.set(posted);
@@ -1561,10 +1571,11 @@ fn a_list_that_changed_is_not_clicked() {
 
 #[test]
 fn a_key_after_a_double_click_waits_until_the_folder_is_open() {
-    // The fake shows "found" in the first row at that look after the double-click.
+    // The fake shows what is in the folder at that look after the double-click.
     let keys_wait = |role: &str| {
         let mut r = rig_mode(true, |_| (), Consent::NoAsk);
         r.fake.tree.borrow_mut()[0].children[0] = node(role, "Photos", [400, 100, 300, 30]);
+        r.fake.tree.borrow_mut()[0].children[1] = node(role, "file 9%", [400, 130, 300, 30]);
         r.hand.look().unwrap();
         r.late.set(9);
         let out = act(&mut r, &["double 500 115", "press escape"]).unwrap();

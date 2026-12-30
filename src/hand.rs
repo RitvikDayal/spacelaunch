@@ -1100,7 +1100,7 @@ impl Hand {
         let mut out = String::new();
         let started = Instant::now();
         let mut steps = steps.peekable();
-        let mut before_enter = None;
+        let mut before_enter: Option<(View, Instant, Option<String>)> = None;
         // What was there before the last line, when that can lead to another page.
         let mut leaves: Option<(Vec<AxElement>, Option<platform::Bar>)> = None;
         // Typed text that showed up once: the next look tells whether it stayed.
@@ -1125,10 +1125,11 @@ impl Hand {
             }
             // Escape must not close a search that Enter only just started. Only now, as
             // an AI may still be writing the next line when this one runs.
-            if !matches!(step, Step::Line(Line::Wait { .. }, _))
+            // Another file to open is waited for by its name.
+            if !matches!(step, Step::Line(Line::Wait { .. }, _) | Step::Named(_, Do::Double))
                 && let Some((before, sent, opens)) = before_enter.take()
             {
-                self.let_work(&before, sent, opens);
+                self.let_work(&before, sent, opens.as_deref());
             }
             let step = match step {
                 Step::Draw(strokes) => match self.draw(&strokes) {
@@ -1189,12 +1190,12 @@ impl Hand {
             let allowed = self.permit(&line, &cmd);
             let may = allowed.is_ok();
             // Of the row, so that a word that is double-clicked waits for nothing.
-            let opens = matches!(line, Line::Double { .. })
-                && line
-                    .point()
-                    .zip(self.seen.as_ref())
-                    .is_some_and(|((x, y), v)| v.at(x, y).iter().any(|e| e.role == "row"));
-            let look = match (is_enter || opens) && may {
+            let opens = match (&line, &self.seen) {
+                (Line::Double { x, y }, Some(v)) => v.at(*x, *y).into_iter().find(|e| e.role == "row"),
+                _ => None,
+            };
+            let opens = opens.map(risk::describe);
+            let look = match (is_enter || opens.is_some()) && may {
                 // Another look here would leave time for a dialog that nobody checked.
                 true if seq(self) != last => self.last_view().ok(),
                 true => self.now().ok(),
@@ -1330,13 +1331,9 @@ impl Hand {
 
     /// Wait until Enter did something and the app is quiet again. An app takes
     /// keys in later than a look, so one look says nothing. `opens`: it was a double-click
-    /// on a row, which first only selects that, and then shows what is in it.
-    fn let_work(&mut self, before: &View, sent: Instant, opens: bool) {
-        let until = sent + if opens { FOLDER_OPENS } else { ENTER_WORKS };
-        let rows = |v: &View| {
-            let rows = v.elements.iter().filter(|e| e.role == "row");
-            rows.map(|e| (risk::describe(e), e.value.clone())).collect::<Vec<_>>()
-        };
+    /// on this row, which is gone once the folder shows what is in it.
+    fn let_work(&mut self, before: &View, sent: Instant, opens: Option<&str>) {
+        let until = sent + opens.map_or(ENTER_WORKS, |_| FOLDER_OPENS);
         let mut last = before.clone();
         while Instant::now() < until {
             std::thread::sleep(SOON);
@@ -1346,8 +1343,8 @@ impl Hand {
                 Err(_) => continue,
             };
             let worked = match opens {
-                true => rows(&now) != rows(before),
-                false => !now.same_as(before),
+                Some(row) => !now.elements.iter().any(|e| risk::describe(e) == row),
+                None => !now.same_as(before),
             };
             if worked && now.same_as(&last) {
                 return;

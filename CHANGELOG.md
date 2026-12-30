@@ -6,7 +6,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 **Fixed**
 - When a list of files or messages has changed since your AI saw it, such as after one file was cut and pasted, it no longer clicks, opens or drags what is at the old place now. It is told to look again. Not yet for tables.
-- After opening a folder with a double-click, the next key waits until the folder is there. Before, "paste" could go to the folder it came from.
+- After opening a folder with a double-click, the next key waits until the folder is there, for up to 1.5 seconds. Before, "paste" could go to the folder it came from.
 
 ## 0.15.1 (2026-12-30)
 
