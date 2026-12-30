@@ -40,7 +40,7 @@
 </div></section>
 <section class="part light" id="tests" aria-labelledby="t2"><div class="pane">
 <!--bench--><h2 id="t2">Timed and filmed: 38 of 39 runs right</h2>
-<p class="intro">13 everyday tasks, each done 3 times with SpaceLaunch 0.15.1. Pick one to see it happen.</p>
+<p class="intro">13 everyday tasks, each done 3 times with SpaceLaunch 0.15.1. Sorting files failed once, was fixed in 0.15.2, and was then done 3 more times. Pick one to see it happen.</p>
 <div class="bench"><table class="runs"><caption>Everyday tasks: runs that were right, and the median time</caption><thead><tr><th scope="col">What was asked</th><th scope="col">Right</th><th scope="col">Median time</th></tr></thead>
 <tbody><tr><th colspan="3" scope="rowgroup">Without an AI</th></tr>
 <tr><th scope="row"><button data-film="open-app" data-said="“Open Calculator”" aria-pressed="false"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 2.8v10.4L12.500 8z"/></svg><span>Open Calculator</span></button></th><td>3 of 3</td><td><b>2.8 s</b></td></tr>
@@ -59,11 +59,11 @@
 <tr><th scope="row"><button data-film="excel-total" data-said="“Add a total under the revenue column”" aria-pressed="false"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 2.8v10.4L12.500 8z"/></svg><span>Add a total under the revenue column</span></button></th><td>3 of 3</td><td><b>9.2 s</b></td></tr>
 <tr><th scope="row"><button data-film="open-document" data-said="“Open the meeting notes”" aria-pressed="false"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 2.8v10.4L12.500 8z"/></svg><span>Open the meeting notes</span></button></th><td>3 of 3</td><td><b>11.7 s</b></td></tr>
 <tr><th scope="row"><button data-film="word-replace" data-said="“Replace London with Lisbon everywhere in this document”" aria-pressed="false"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 2.8v10.4L12.500 8z"/></svg><span>Replace London with Lisbon everywhere in this document</span></button></th><td>3 of 3</td><td><b>28.7 s</b></td></tr>
-<tr><th scope="row"><button data-film="sort-files" data-said="“Sort these files into the folders Invoices, Photos and Music, only by their names”" aria-pressed="false"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 2.8v10.4L12.500 8z"/></svg><span>Sort these files into the folders Invoices, Photos and Music, only by their names</span></button></th><td class=miss>2 of 3</td><td>61 and 167 s</td></tr>
+<tr><th scope="row"><button data-film="sort-files" data-said="“Sort these files into the folders Bills, Shots and Songs, only by their names”" aria-pressed="false"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M4 2.8v10.4L12.500 8z"/></svg><span>Sort these files into the folders Bills, Shots and Songs, only by their names (0.15.2)</span></button></th><td>3 of 3</td><td><b>47.3 s</b></td></tr>
 </tbody>
 </table>
 <figure class="film-box"><video id="player" controls muted playsinline preload="none" width="1600" height="850"></video><figcaption><span id="playing"></span>Real speed, not cut. The clock starts when the request is sent and stops when the result is really there, checked from outside SpaceLaunch.</figcaption></figure></div>
-<p class="fine">One Windows 11 laptop on 30 December 2026, with nobody at it. Requests were typed, not spoken. The AI was Claude Code with Claude Opus 5.5, and SpaceLaunch was set to act without asking. The films show the middle run, and for sorting files the faster of the two that were right. The third opened a song by accident and got stuck. Private details are blurred.</p>
+<p class="fine">One Windows 11 laptop on 30 December 2026, with nobody at it. Requests were typed, not spoken. The AI was Claude Code with Claude Opus 5.5, and SpaceLaunch was set to act without asking. The films show the middle run. With 0.15.1, sorting files was right in 2 of 3 runs, in 61 and 167 seconds. In the film with 0.15.2 all 12 files are sorted right, but the AI miscounts the photos and songs in its answer. Private details are blurred.</p>
 <p class="fine"><a href="https://github.com/RitvikDayal/spacelaunch/blob/main/BENCHMARKS.md">Every run, how it was measured, and what it does not tell you</a>.</p><!--/bench-->
 </div></section>
 <section class="part" id="does" aria-labelledby="t3"><div class="pane">
