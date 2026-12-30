@@ -1,0 +1,319 @@
+{
+ "date": "2026-12-30",
+ "version": "0.15.1",
+ "sha256": "9ee6a3d311e95baf40d8130872dc4b6e1601b75f54b49080b51e06386440d707",
+ "windows": "10.0.26300",
+ "cpu": "Intel(R) Core(TM) Ultra 9 275HX",
+ "ai": "Claude Code 2.1.351, default model Claude Opus 5.5",
+ "mode": "no-ask",
+ "runs": [
+  {
+   "task": "open-youtube",
+   "run": 1,
+   "said": "open YouTube",
+   "ok": true,
+   "seconds": 1.94
+  },
+  {
+   "task": "search-amazon",
+   "run": 1,
+   "said": "search Amazon for a desk lamp",
+   "ok": true,
+   "seconds": 0.81
+  },
+  {
+   "task": "open-app",
+   "run": 1,
+   "said": "open Calculator",
+   "ok": true,
+   "seconds": 2.66
+  },
+  {
+   "task": "open-folder",
+   "run": 1,
+   "said": "open the music folder",
+   "ok": true,
+   "seconds": 2.28
+  },
+  {
+   "task": "dictate",
+   "run": 1,
+   "said": "dictate thanks, see you tomorrow",
+   "ok": true,
+   "seconds": 1.69
+  },
+  {
+   "task": "claude-session",
+   "run": 1,
+   "said": "start claude in shop site to answer only with the word ready",
+   "ok": true,
+   "seconds": 2.49
+  },
+  {
+   "task": "form",
+   "run": 1,
+   "said": "fill in the form: name Asha Rao, city Pune, with gift wrap, note thank you, then save the draft",
+   "ok": true,
+   "seconds": 6.2
+  },
+  {
+   "task": "excel-sort",
+   "run": 1,
+   "said": "sort the table by revenue, highest to lowest",
+   "ok": true,
+   "seconds": 7.0
+  },
+  {
+   "task": "excel-total",
+   "run": 1,
+   "said": "add a total under the revenue column",
+   "ok": true,
+   "seconds": 9.19
+  },
+  {
+   "task": "sort-files",
+   "run": 1,
+   "said": "sort these files into the folders Invoices, Photos and Music, only by their names",
+   "ok": false,
+   "seconds": null
+  },
+  {
+   "task": "excel-taught",
+   "run": 1,
+   "said": "sort the table by revenue, highest to lowest",
+   "ok": true,
+   "seconds": 6.02
+  },
+  {
+   "task": "excel-taught",
+   "run": 2,
+   "said": "sort the table by revenue, highest to lowest",
+   "ok": true,
+   "seconds": 6.03
+  },
+  {
+   "task": "excel-taught",
+   "run": 3,
+   "said": "sort the table by revenue, highest to lowest",
+   "ok": true,
+   "seconds": 6.55
+  },
+  {
+   "task": "open-document",
+   "run": 1,
+   "said": "open the meeting notes",
+   "ok": true,
+   "seconds": 9.66
+  },
+  {
+   "task": "open-youtube",
+   "run": 2,
+   "said": "open YouTube",
+   "ok": true,
+   "seconds": 2.48
+  },
+  {
+   "task": "search-amazon",
+   "run": 2,
+   "said": "search Amazon for a desk lamp",
+   "ok": true,
+   "seconds": 0.88
+  },
+  {
+   "task": "open-app",
+   "run": 2,
+   "said": "open Calculator",
+   "ok": true,
+   "seconds": 2.77
+  },
+  {
+   "task": "open-folder",
+   "run": 2,
+   "said": "open the music folder",
+   "ok": true,
+   "seconds": 1.85
+  },
+  {
+   "task": "dictate",
+   "run": 2,
+   "said": "dictate thanks, see you tomorrow",
+   "ok": true,
+   "seconds": 1.66
+  },
+  {
+   "task": "claude-session",
+   "run": 2,
+   "said": "start claude in shop site to answer only with the word ready",
+   "ok": true,
+   "seconds": 2.73
+  },
+  {
+   "task": "form",
+   "run": 2,
+   "said": "fill in the form: name Asha Rao, city Pune, with gift wrap, note thank you, then save the draft",
+   "ok": true,
+   "seconds": 6.05
+  },
+  {
+   "task": "excel-sort",
+   "run": 2,
+   "said": "sort the table by revenue, highest to lowest",
+   "ok": true,
+   "seconds": 8.54
+  },
+  {
+   "task": "excel-total",
+   "run": 2,
+   "said": "add a total under the revenue column",
+   "ok": true,
+   "seconds": 8.15
+  },
+  {
+   "task": "sort-files",
+   "run": 2,
+   "said": "sort these files into the folders Invoices, Photos and Music, only by their names",
+   "ok": true,
+   "seconds": 60.54
+  },
+  {
+   "task": "open-document",
+   "run": 2,
+   "said": "open the meeting notes",
+   "ok": true,
+   "seconds": 11.45
+  },
+  {
+   "task": "open-youtube",
+   "run": 3,
+   "said": "open YouTube",
+   "ok": true,
+   "seconds": 2.05
+  },
+  {
+   "task": "search-amazon",
+   "run": 3,
+   "said": "search Amazon for a desk lamp",
+   "ok": true,
+   "seconds": 0.83
+  },
+  {
+   "task": "open-app",
+   "run": 3,
+   "said": "open Calculator",
+   "ok": true,
+   "seconds": 2.94
+  },
+  {
+   "task": "open-folder",
+   "run": 3,
+   "said": "open the music folder",
+   "ok": true,
+   "seconds": 2.55
+  },
+  {
+   "task": "dictate",
+   "run": 3,
+   "said": "dictate thanks, see you tomorrow",
+   "ok": true,
+   "seconds": 1.28
+  },
+  {
+   "task": "claude-session",
+   "run": 3,
+   "said": "start claude in shop site to answer only with the word ready",
+   "ok": true,
+   "seconds": 2.6
+  },
+  {
+   "task": "form",
+   "run": 3,
+   "said": "fill in the form: name Asha Rao, city Pune, with gift wrap, note thank you, then save the draft",
+   "ok": true,
+   "seconds": 5.57
+  },
+  {
+   "task": "excel-sort",
+   "run": 3,
+   "said": "sort the table by revenue, highest to lowest",
+   "ok": true,
+   "seconds": 10.22
+  },
+  {
+   "task": "excel-total",
+   "run": 3,
+   "said": "add a total under the revenue column",
+   "ok": true,
+   "seconds": 10.8
+  },
+  {
+   "task": "sort-files",
+   "run": 3,
+   "said": "sort these files into the folders Invoices, Photos and Music, only by their names",
+   "ok": true,
+   "seconds": 166.69
+  },
+  {
+   "task": "open-document",
+   "run": 3,
+   "said": "open the meeting notes",
+   "ok": true,
+   "seconds": 10.99
+  },
+  {
+   "task": "word-replace",
+   "run": 1,
+   "said": "replace London with Lisbon everywhere in this document",
+   "ok": true,
+   "seconds": 28.74
+  },
+  {
+   "task": "word-replace",
+   "run": 2,
+   "said": "replace London with Lisbon everywhere in this document",
+   "ok": true,
+   "seconds": 25.79
+  },
+  {
+   "task": "word-replace",
+   "run": 3,
+   "said": "replace London with Lisbon everywhere in this document",
+   "ok": true,
+   "seconds": 30.32
+  }
+ ],
+ "not_counted": [
+  {
+   "task": "word-replace",
+   "run": 1,
+   "said": "replace London with Lisbon everywhere in this document",
+   "ok": true,
+   "seconds": 25.35,
+   "why": "first round of this task: the check took a message box of Word for a wrong result, so the check was corrected and all three runs were done again"
+  },
+  {
+   "task": "word-replace",
+   "run": 2,
+   "said": "replace London with Lisbon everywhere in this document",
+   "ok": false,
+   "seconds": null,
+   "why": "first round of this task: the check took a message box of Word for a wrong result, so the check was corrected and all three runs were done again"
+  },
+  {
+   "task": "word-replace",
+   "run": 3,
+   "said": "replace London with Lisbon everywhere in this document",
+   "ok": true,
+   "seconds": 25.87,
+   "why": "first round of this task: the check took a message box of Word for a wrong result, so the check was corrected and all three runs were done again"
+  }
+ ],
+ "teaching": [
+  {
+   "task": "excel-teach",
+   "run": 1,
+   "said": "sort the table by revenue, highest to lowest and remember how to do this",
+   "ok": true,
+   "seconds": 7.78
+  }
+ ]
+}
