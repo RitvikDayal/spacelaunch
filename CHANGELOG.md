@@ -6,6 +6,7 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 **Fixed**
 - When a list of files or messages has changed since your AI saw it, such as after one file was cut and pasted, it no longer clicks, opens or drags what is at the old place now. It is told to look again. Not yet for tables.
+- Pressing a file in File Explorer moves the keyboard there too. Before, Shift+Down went on from another file, so cutting or copying several could take the wrong ones.
 
 ## 0.15.1 (2026-12-30)
 

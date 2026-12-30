@@ -455,7 +455,13 @@ unsafe fn perform(live: &IUIAutomationElement, act: &UiaAct) -> windows::core::R
                 .and_then(|p| p.Toggle()),
             UiaAct::Select => live
                 .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
-                .and_then(|p| p.Select()),
+                .and_then(|p| p.Select())
+                .map(|()| {
+                    // Else Shift+Down in File Explorer goes on from another file.
+                    if live.CurrentControlType().is_ok_and(|c| c.0 == uia::control::LIST_ITEM) {
+                        take_keyboard(live, live.CurrentProcessId().unwrap_or(0) as u32);
+                    }
+                }),
             UiaAct::Expand => live
                 .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
                 .and_then(|p| p.Expand()),
@@ -473,13 +479,13 @@ unsafe fn perform(live: &IUIAutomationElement, act: &UiaAct) -> windows::core::R
     }
 }
 
-/// Setting a value leaves the keyboard where it was, so a Return after it
+/// Setting a value or selecting a row leaves the keyboard where it was, so a Return after it
 /// would miss the field. Only while the app is in front: focusing would bring
 /// it there. A field that refuses is found out before the next key.
-fn take_keyboard(live: &IUIAutomationElement, target: TargetBinding) {
+fn take_keyboard(live: &IUIAutomationElement, pid: u32) {
     // SAFETY: a plain query, and a call on a live element of the target.
     unsafe {
-        if probe::owner_of(GetForegroundWindow()).0 == target.pid {
+        if probe::owner_of(GetForegroundWindow()).0 == pid {
             let _ = live.SetFocus();
         }
     }
@@ -590,7 +596,7 @@ impl Accessibility for WinAx {
             }
             if let Some(h) = edit {
                 type_into(h, text, matches!(action, AxAction::Replace(_)))?;
-                take_keyboard(&live, target);
+                take_keyboard(&live, target.pid);
                 return Ok("ax-insert");
             }
         }
@@ -611,7 +617,7 @@ impl Accessibility for WinAx {
             if dialog.is_some() && now.is_ok_and(|v| v != wanted.as_str()) {
                 return Err("the field did not take the text; press it and type instead".into());
             }
-            take_keyboard(&live, target);
+            take_keyboard(&live, target.pid);
         }
         Ok(act.via())
     }
