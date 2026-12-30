@@ -68,13 +68,9 @@ Add "and remember how to do this", or let it work twice. The steps go into a sma
 
 Claude Code, Codex and OpenCode in one place. See who needs you, tell a session what to do next, or queue work for later. [What you can say](docs/orb.md#your-other-ai-sessions), and [more about AI sessions](https://ritvikdayal.github.io/spacelaunch/claude-code-sessions/).
 
-## Fast once your AI has decided
+## Timed on everyday tasks
 
-<img src="docs/media/speed.webp" width="100%" alt="All 40 runs of our test as dots. The short form took 0.70 seconds and the long form 1.12 seconds in the middle, and 40 of 40 were right">
-
-Our own test with one form in Edge on one Windows 11 PC, version 0.11.2, without the time an AI needs to think.
-
-**With everything included,** 38 of 39 runs of everyday tasks were right with version 0.15.1. Times are medians of three runs, from the request to the result:
+38 of 39 runs were right with version 0.15.1. Times are medians of three runs, from the request to the result, on one Windows 11 PC:
 
 | Task | Time |
 |---|---:|
@@ -83,7 +79,11 @@ Our own test with one form in Edge on one Windows 11 PC, version 0.11.2, without
 | Sort the same table the first time, with Claude | 8.5 s |
 | Replace a word everywhere in Word, with Claude | 28.7 s |
 
-[Every task, what went wrong and how it was measured](BENCHMARKS.md), and [what else was tested](docs/tested.md).
+[Watch every task at real speed](https://ritvikdayal.github.io/spacelaunch/#tests). [Every task, what went wrong and how it was measured](BENCHMARKS.md), and [what else was tested](docs/tested.md).
+
+**Without the time an AI needs to think,** SpaceLaunch fills in and saves a form in about a second. Our own test with one form in Edge, version 0.11.2:
+
+<img src="docs/media/speed.webp" width="100%" alt="All 40 runs of our test as dots. The short form took 0.70 seconds and the long form 1.12 seconds in the middle, and 40 of 40 were right">
 
 ## Get started
 
