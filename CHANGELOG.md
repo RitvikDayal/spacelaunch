@@ -4,8 +4,18 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+## 0.15.2 (2026-12-30)
+
+Working with files in File Explorer: nothing is opened by accident, and whole groups are moved at once.
+
+**Better**
+- Your AI moves groups of files in File Explorer in one go: it is told how with the app.
+
 **Fixed**
 - When a list of files or messages has changed since your AI saw it, such as after one file was cut and pasted, it no longer clicks, opens or drags what is at the old place now. It is told to look again. Not yet for tables.
+- Pressing a file or folder in a File Explorer window selects it, as a click does; a double-click opens it. Before, a press opened it, so an AI that moved files opened each of them on the way, and Shift+Down could go on from another file.
+- For that reason, a task you taught that presses a file or folder there goes to your AI from now on, and one that repeats by itself is reported as not done. It does not go on, because "delete" or "paste" could then be for the wrong folder.
+- After opening a folder with a double-click, the next key waits until the folder is there, for up to 1.5 seconds. Before, "paste" could go to the folder it came from.
 
 ## 0.15.1 (2026-12-30)
 

@@ -50,6 +50,9 @@ pub enum AxAction {
     Replace(String),
 }
 
+/// What `Accessibility::act` returns when a press only selected a file or folder.
+pub const SELECTED_FILE: &str = "ax-select-file";
+
 pub trait Accessibility {
     /// The bound target's accessibility tree, rects in pixels of the frame
     /// that shows `region` at `frame` size. Reads only that process.
@@ -60,7 +63,8 @@ pub trait Accessibility {
         false
     }
     /// Act on an element without the pointer (invoke, focus, set value).
-    /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value.
+    /// Returns the `observed.via` value: ax-press, ax-focus, ax-insert, ax-value, or
+    /// `SELECTED_FILE`.
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
 }
 

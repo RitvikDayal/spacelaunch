@@ -18,7 +18,7 @@ use crate::background::{self, Msg};
 use crate::surface::{self, Axis, Gesture};
 use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
 use crate::winlist;
-use spacelaunch_client_core::backend::{Accessibility, AxAction};
+use spacelaunch_client_core::backend::{Accessibility, AxAction, SELECTED_FILE};
 use spacelaunch_client_core::plan::PlannedEvent;
 use spacelaunch_client_core::privacy::{AxNode, TargetBinding};
 use spacelaunch_client_core::protocol::AxElement;
@@ -442,6 +442,34 @@ fn type_into(h: HWND, text: &str, replace: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// The File Explorer window that lists this file or folder. None for all else, also for the
+/// same list in a dialog, where a press has to choose the file.
+fn file_window(live: &IUIAutomationElement) -> Option<HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor};
+    // SAFETY: a property read on a live element, and a plain question about a window.
+    unsafe {
+        let is_file = live.CurrentClassName().is_ok_and(|c| c == "UIItem");
+        let inner = is_file.then(|| window_around(live)).flatten()?;
+        let window = GetAncestor(inner, GA_ROOT);
+        (probe::class_name(window) == "CabinetWClass").then_some(window)
+    }
+}
+
+/// A press there selects, as a click does. Its own action would open the file; that is what
+/// a double-click is for.
+fn select_file(live: &IUIAutomationElement, window: HWND) -> Result<&'static str, String> {
+    // SAFETY: calls on a live element of the target.
+    unsafe {
+        perform(live, &UiaAct::Select).map_err(err("act"))?;
+        // Else Shift+Down goes on from another file. Not while the user is in another
+        // window, also one of Explorer's: this would bring it to the front.
+        if GetForegroundWindow() == window {
+            let _ = live.SetFocus();
+        }
+    }
+    Ok(SELECTED_FILE)
+}
+
 /// Do one chosen action on a live element of the bound target.
 unsafe fn perform(live: &IUIAutomationElement, act: &UiaAct) -> windows::core::Result<()> {
     // SAFETY: pattern calls on a live element; the caller checked whose it is.
@@ -572,6 +600,12 @@ impl Accessibility for WinAx {
             None
         };
         let act = uia::plan_act(&e, action, current.as_deref(), self.background)?;
+        if act == UiaAct::Invoke
+            && e.patterns.selection_item
+            && let Some(window) = file_window(&live)
+        {
+            return select_file(&live, window);
+        }
         // Background: text for a classic edit control goes to the control's
         // own window as messages, which leave the foreground alone; SetValue
         // would bring the app to the front (#747).

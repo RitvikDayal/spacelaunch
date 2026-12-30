@@ -4,9 +4,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use spacelaunch::draw::Stroke;
-use spacelaunch::hand::{Consent, Hand, Shown};
+use spacelaunch::hand::{Consent, Hand, Shown, needs_no_look, shown_as};
 use spacelaunch::platform::Opened;
-use spacelaunch_client_core::backend::{Accessibility, AxAction, Capture, Frame};
+use spacelaunch_client_core::backend::{Accessibility, AxAction, Capture, Frame, SELECTED_FILE};
 use spacelaunch_client_core::fakes::{self, FakeHandles};
 use spacelaunch_client_core::privacy::{AxNode, CapturePlan, TargetBinding, WindowInfo};
 use spacelaunch_client_core::protocol::{AxElement, DisplayInfo};
@@ -81,6 +81,16 @@ impl Accessibility for Interrupted {
         let posted = (self.8)();
         if posted > 0 && self.6.get() > 0 {
             self.6.set(self.6.get() - 1);
+            let mut tree = self.5.borrow_mut();
+            let is_row = tree[0].children[0].role == "row";
+            if is_row && self.6.get() == 7 {
+                // Something else in the list, before the folder opens.
+                tree[0].children[1].title = Some("another file".into());
+            }
+            if is_row && self.6.get() == 0 {
+                tree[0].children[0].title = Some("in the folder".into());
+            }
+            drop(tree);
             if self.6.get() == 0 {
                 self.5.borrow_mut()[0].children[0].value = Some("found".into());
                 self.7.set(posted);
@@ -95,7 +105,9 @@ impl Accessibility for Interrupted {
         if let Some(text) = self.4.get() {
             self.5.borrow_mut()[0].children[0].value = Some(text.into());
         }
-        self.0.act(target, element, action)
+        let via = self.0.act(target, element, action)?;
+        // As File Explorer's files do.
+        Ok(if element.role == "row" { SELECTED_FILE } else { via })
     }
 }
 
@@ -1557,4 +1569,67 @@ fn a_list_that_changed_is_not_clicked() {
     r.fake.tree.borrow_mut()[0].children = files(&["Photos", "b.jpg"]);
     r.hand.point("Nowhere", "here", &[], Shown::Picture).unwrap_err();
     assert!(act(&mut r, &["double 500 145"]).unwrap().contains("the list changed"));
+}
+
+#[test]
+fn a_taught_task_does_not_go_on_beside_a_folder_that_it_meant_to_open() {
+    let lines = [r#"press "Temp""#, "press delete"].map(String::from);
+    let folder = || {
+        let mut r = rig_mode(true, |_| (), Consent::NoAsk);
+        r.fake.tree.borrow_mut()[0].children[0] = node("row", "Temp", [400, 100, 300, 30]);
+        r.hand.look().unwrap();
+        r
+    };
+    let mut r = folder();
+    let out = r.hand.act_taught(&lines).unwrap();
+    assert!(
+        out.starts_with("FAILED: press \"Temp\"") && r.fake.posted.borrow().is_empty(),
+        "{out}"
+    );
+    // An AI knows that it is only selected, and sees it.
+    let out = folder().hand.act(&lines, Shown::Picture).unwrap();
+    assert_eq!(out.matches("ok: ").count(), 2, "{out}");
+}
+
+#[test]
+fn a_key_after_a_double_click_waits_until_the_folder_is_open() {
+    // The fake shows what is in the folder at that look after the double-click.
+    let keys_wait = |role: &str| {
+        let mut r = rig_mode(true, |_| (), Consent::NoAsk);
+        r.fake.tree.borrow_mut()[0].children[0] = node(role, "Photos", [400, 100, 300, 30]);
+        r.fake.tree.borrow_mut()[0].children[1] = node(role, "file 9%", [400, 130, 300, 30]);
+        r.hand.look().unwrap();
+        r.late.set(9);
+        let out = act(&mut r, &["double 500 115", "press escape"]).unwrap();
+        assert_eq!(out.matches("ok: ").count(), 2, "{out}");
+        let all = r.fake.posted.borrow().len();
+        (r.by_then.get() > 0 && r.by_then.get() < all, r.late.get())
+    };
+    assert_eq!(keys_wait("row"), (true, 0));
+    // A word in a text opens nothing.
+    assert_ne!(keys_wait("text").1, 0);
+}
+
+#[test]
+fn what_opens_a_folder_is_waited_for_before_a_double_click_too() {
+    // The folder before can have one with the same name.
+    let mut r = rig_mode(true, |_| (), Consent::NoAsk);
+    r.late.set(4);
+    let out = act(&mut r, &["press enter", r#"double "Bold""#]).unwrap();
+    assert_eq!(out.matches("ok: ").count(), 2, "{out}");
+    assert_eq!((r.late.get(), r.by_then.get()), (0, 2), "only Enter was sent by then");
+}
+
+#[test]
+fn a_file_that_is_only_selected_is_no_step_to_learn_and_no_search_button() {
+    let mut r = rig_mode(true, |_| (), Consent::NoAsk);
+    r.fake.tree.borrow_mut()[0].children[1] = node("row", "Search exports", [400, 100, 300, 30]);
+    r.hand.look().unwrap();
+    act(&mut r, &[r#"press "Search exports""#]).unwrap();
+    assert_eq!(r.hand.did, [r#"select "Search exports""#]);
+    assert!(!needs_no_look(&r.hand.did[0]));
+    assert_eq!(shown_as(&r.hand.did[0]), r#"select "Search exports""#);
+    let lines = [r#"press "Search exports""#, r#"fill "Search" "old""#].map(String::from);
+    let out = r.hand.act_taught(&lines).unwrap();
+    assert!(out.starts_with("FAILED: ") && !out.contains("not needed"), "{out}");
 }
