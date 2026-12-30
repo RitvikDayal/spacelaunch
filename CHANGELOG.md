@@ -4,6 +4,9 @@ What changed for users, newest first. A pull request that users notice adds a li
 
 ## Unreleased
 
+**Fixed**
+- The pictures that an AI gets on Windows no longer show your mouse pointer. Its busy ring counted as a change in the app, so an AI that got nowhere could take twice as long to ask you.
+
 ## 0.15.2 (2026-12-30)
 
 Working with files in File Explorer: nothing is opened by accident, and whole groups are moved at once.
